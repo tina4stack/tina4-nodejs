@@ -227,6 +227,23 @@ interface Answer {
   firstByteMs: number | null;
 }
 
+/** Split raw response bytes into status, headers and body. */
+function parseAnswer(text: string, firstByteMs: number | null): Answer {
+  const headEnd = text.indexOf("\r\n\r\n");
+  const answer: Answer = { status: null, headers: {}, body: "", raw: text, firstByteMs };
+  if (headEnd >= 0) {
+    const lines = text.slice(0, headEnd).split("\r\n");
+    answer.status = Number(lines.shift()!.split(" ")[1]);
+    for (const line of lines) {
+      const colon = line.indexOf(":");
+      const name = line.slice(0, colon).trim().toLowerCase();
+      (answer.headers[name] ??= []).push(line.slice(colon + 1).trim());
+    }
+    answer.body = text.slice(headEnd + 4);
+  }
+  return answer;
+}
+
 /** Send raw bytes, read until the server closes the connection or `timeoutMs` passes. */
 function exchange(port: number, raw: string | Buffer, timeoutMs = 8000): Promise<Answer> {
   return new Promise((resolveAnswer) => {
@@ -236,20 +253,7 @@ function exchange(port: number, raw: string | Buffer, timeoutMs = 8000): Promise
     const socket = net.connect(port, "127.0.0.1");
     const finish = (): void => {
       socket.destroy();
-      const text = data.toString("latin1");
-      const headEnd = text.indexOf("\r\n\r\n");
-      const answer: Answer = { status: null, headers: {}, body: "", raw: text, firstByteMs };
-      if (headEnd >= 0) {
-        const lines = text.slice(0, headEnd).split("\r\n");
-        answer.status = Number(lines.shift()!.split(" ")[1]);
-        for (const line of lines) {
-          const colon = line.indexOf(":");
-          const name = line.slice(0, colon).trim().toLowerCase();
-          (answer.headers[name] ??= []).push(line.slice(colon + 1).trim());
-        }
-        answer.body = text.slice(headEnd + 4);
-      }
-      resolveAnswer(answer);
+      resolveAnswer(parseAnswer(data.toString("latin1"), firstByteMs));
     };
     socket.on("data", (chunk) => {
       firstByteMs ??= Date.now() - started;
@@ -262,6 +266,65 @@ function exchange(port: number, raw: string | Buffer, timeoutMs = 8000): Promise
     socket.setTimeout(timeoutMs, finish);
     socket.write(raw);
   });
+}
+
+/** One HTTP/1.1 connection kept open across requests, watched for the server closing it. */
+interface KeptAlive {
+  /** Send a keep-alive GET; resolve once its whole answer is in. */
+  request: (path: string) => Promise<{ answer: Answer; at: number }>;
+  /** Every byte the server sent on this connection. */
+  received: () => string;
+  /** When the server closed the connection, or null while it is open. */
+  closedAt: () => number | null;
+  destroy: () => void;
+}
+
+function openKeptAlive(port: number): Promise<KeptAlive> {
+  return new Promise((resolveOpen, rejectOpen) => {
+    let buffer = "";
+    let closedAt: number | null = null;
+    let onChange: (() => void) | null = null;
+    const socket = net.connect(port, "127.0.0.1", () => resolveOpen(kept));
+    socket.on("data", (chunk) => {
+      buffer += chunk.toString("latin1");
+      onChange?.();
+    });
+    socket.on("close", () => {
+      closedAt = Date.now();
+      onChange?.();
+    });
+    socket.on("error", rejectOpen);
+    const kept: KeptAlive = {
+      request: (path) =>
+        new Promise((resolveAnswer, rejectAnswer) => {
+          const start = buffer.length;
+          onChange = () => {
+            const text = buffer.slice(start);
+            const headEnd = text.indexOf("\r\n\r\n");
+            const length = Number(/\r\ncontent-length: *(\d+)/i.exec(text.slice(0, headEnd + 2))?.[1]);
+            if (headEnd >= 0 && text.length >= headEnd + 4 + length) {
+              onChange = null;
+              resolveAnswer({ answer: parseAnswer(text, null), at: Date.now() });
+            } else if (closedAt !== null) {
+              onChange = null;
+              rejectAnswer(new Error(`the connection was closed before ${path} was answered: ${JSON.stringify(text)}`));
+            }
+          };
+          socket.write(`GET ${path} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n`);
+          onChange();
+        }),
+      received: () => buffer,
+      closedAt: () => closedAt,
+      destroy: () => socket.destroy(),
+    };
+  });
+}
+
+/** Wait up to `ms` for the server to close the connection; the close time, or null if it stayed open. */
+async function awaitClose(kept: KeptAlive, ms: number): Promise<number | null> {
+  const deadline = Date.now() + ms;
+  while (kept.closedAt() === null && Date.now() < deadline) await sleep(50);
+  return kept.closedAt();
 }
 
 const get = (path: string): string => `GET ${path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n`;
@@ -756,4 +819,85 @@ describe("malformed framing", () => {
     expectShape(await exchange(server.port, "GET / HTTP/1.1\r\nX-Big: " + "a".repeat(9000) + "\r\n\r\n"), 431, headerLimitBody);
     expectShape(await exchange(server.port, get("/direct-append")), 500, '{"error":"Invalid response header"}');
   }, 30_000);
+});
+
+// ── builtin-server-http11-persistence ────────────────────────────────────────
+//
+// ADR-0068 section 3a: silence between two requests is an idle connection and
+// closes quietly after TINA4_REQUEST_TIMEOUT (0 switches the timer off), the
+// same in Python, PHP and Ruby. node:http has its own idle keep-alive timer,
+// server.keepAliveTimeout, and left at its 5s default it closed every idle
+// connection after 5s (plus node's 1s keepAliveTimeoutBuffer) whatever
+// TINA4_REQUEST_TIMEOUT said, and advertised `Keep-Alive: timeout=5`.
+
+describe("HTTP/1.1 persistence", () => {
+  it("an idle keep alive connection closes quietly after TINA4_REQUEST_TIMEOUT", async () => {
+    const kept = await openKeptAlive(server.port);
+    try {
+      const { answer, at } = await kept.request("/hello");
+      expect(answer.status, describeAnswer(answer)).toBe(200);
+      expect(answer.headers.connection, describeAnswer(answer)).toEqual(["keep-alive"]);
+      const sent = kept.received().length;
+
+      const closedAt = await awaitClose(kept, (IDLE_SECONDS + 6) * 1000);
+      expect(closedAt, "an idle connection must be closed").not.toBeNull();
+      const idleMs = closedAt! - at;
+      expect(idleMs, `closed after ${idleMs}ms of idle`).toBeGreaterThanOrEqual((IDLE_SECONDS - 0.5) * 1000);
+      expect(idleMs, `closed after ${idleMs}ms of idle`).toBeLessThan((IDLE_SECONDS + 2) * 1000);
+      expect(kept.received().slice(sent), "an idle connection is closed without an answer (no 408)").toBe("");
+      expect(answer.headers["keep-alive"], "the idle timeout the server advertises" + describeAnswer(answer)).toEqual([
+        `timeout=${IDLE_SECONDS}`,
+      ]);
+    } finally {
+      kept.destroy();
+    }
+    await expectServing();
+  }, 30_000);
+
+  it("an idle keep alive connection stays open for a longer TINA4_REQUEST_TIMEOUT", async () => {
+    const longIdle = await bootServer("TINA4_REQUEST_TIMEOUT=8\n");
+    try {
+      const kept = await openKeptAlive(longIdle.port);
+      try {
+        const first = await kept.request("/hello");
+        expect(first.answer.status, describeAnswer(first.answer)).toBe(200);
+
+        // Past node:http's own 5s default (+1s buffer), well inside 8s.
+        expect(await awaitClose(kept, 6500), "the connection must outlive node's 5s default").toBeNull();
+        const second = await kept.request("/hello");
+        expect(second.answer.status, "the next request on the same connection" + describeAnswer(second.answer)).toBe(200);
+
+        const closedAt = await awaitClose(kept, 14_000);
+        expect(closedAt, "the idle connection must still be closed at the longer timeout").not.toBeNull();
+        const idleMs = closedAt! - second.at;
+        expect(idleMs, `closed after ${idleMs}ms of idle`).toBeGreaterThanOrEqual(7500);
+        expect(idleMs, `closed after ${idleMs}ms of idle`).toBeLessThan(10_000);
+        expect(first.answer.headers["keep-alive"], describeAnswer(first.answer)).toEqual(["timeout=8"]);
+      } finally {
+        kept.destroy();
+      }
+    } finally {
+      stopServer(longIdle);
+    }
+  }, 90_000);
+
+  it("TINA4_REQUEST_TIMEOUT=0 leaves an idle keep alive connection open", async () => {
+    const noTimer = await bootServer("TINA4_REQUEST_TIMEOUT=0\n");
+    try {
+      const kept = await openKeptAlive(noTimer.port);
+      try {
+        const first = await kept.request("/hello");
+        expect(first.answer.status, describeAnswer(first.answer)).toBe(200);
+
+        expect(await awaitClose(kept, 7000), "0 switches the idle timer off").toBeNull();
+        const second = await kept.request("/hello");
+        expect(second.answer.status, "the next request on the same connection" + describeAnswer(second.answer)).toBe(200);
+        expect(first.answer.headers["keep-alive"], "no idle timeout to advertise" + describeAnswer(first.answer)).toBeUndefined();
+      } finally {
+        kept.destroy();
+      }
+    } finally {
+      stopServer(noTimer);
+    }
+  }, 90_000);
 });
