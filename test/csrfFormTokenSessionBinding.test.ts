@@ -49,6 +49,22 @@ function claims(token: string): Record<string, unknown> {
   return JSON.parse(Buffer.from(token.split(".")[1] ?? "", "base64url").toString());
 }
 
+/**
+ * Run `fn` with the session layer unavailable: an unknown TINA4_SESSION_BACKEND
+ * is refused when the request's Session is built, and the request degrades to
+ * no session at all (ADR-0021), exactly as a real backend outage does.
+ */
+async function withoutSessions<T>(fn: () => Promise<T>): Promise<T> {
+  const before = process.env.TINA4_SESSION_BACKEND;
+  process.env.TINA4_SESSION_BACKEND = "unavailable-backend";
+  try {
+    return await fn();
+  } finally {
+    if (before === undefined) delete process.env.TINA4_SESSION_BACKEND;
+    else process.env.TINA4_SESSION_BACKEND = before;
+  }
+}
+
 /** One cookie jar, sent with every request through the real dispatcher. */
 class Browser {
   readonly cookies = new Map<string, string>();
@@ -98,6 +114,9 @@ async function main() {
   get("/fresh", async (_req: Tina4Request, res: Tina4Response) => res.html(render()));
   get("/cached", async (_req: Tina4Request, res: Tina4Response) => res.html(render()), [responseCache({ ttl: 60 })]);
   post("/save", async (_req: Tina4Request, res: Tina4Response) => res.json({ saved: true }));
+  // A public form: open to anonymous visitors (no identity needed, so it is
+  // reachable with no session at all) and still CSRF-gated (CSRF-DEC-03).
+  post("/contact", async (_req: Tina4Request, res: Tina4Response) => res.json({ sent: true })).noAuth();
 
   try {
     {
@@ -145,6 +164,49 @@ async function main() {
     {
       await new Browser().get("/form");
       assert("a render outside a request is unbound", !("session_id" in claims(render())));
+    }
+    {
+      // A bound token is only as good as the session it is checked against:
+      // when the request's session cannot be resolved (the session layer is
+      // down and the request degrades to no session), the binding must refuse
+      // the write, not switch itself off.
+      const victim = new Browser();
+      await victim.get("/login");
+      const own = await victim.token();
+      const status = await withoutSessions(async () => (await victim.post("/contact", own)).status);
+      assert("a bound token with no resolvable session is refused", status === 403, `got ${status}`);
+    }
+    {
+      // A token rendered outside any request carries no session_id. Every
+      // dispatched request has a session, and Frond binds every token rendered
+      // in one, so an unbound token on a request WITH a session is a replay.
+      const unbound = render();
+      const victim = new Browser();
+      await victim.get("/login");
+      const status = (await victim.post("/save", unbound)).status;
+      assert("an unbound token is refused on a request that has a session", status === 403, `got ${status}`);
+    }
+    {
+      // With no session at all (degraded) Frond itself renders unbound tokens,
+      // so an unbound token still passes there: forms keep working.
+      const unbound = render();
+      const status = await withoutSessions(async () => (await new Browser().post("/contact", unbound)).status);
+      assert("an unbound token passes when the request has no session", status === 200, `got ${status}`);
+    }
+    {
+      // TINA4_CSRF=false switches the whole check off, binding included.
+      const attacker = new Browser();
+      const victim = new Browser();
+      const stolen = await attacker.token();
+      await victim.get("/login");
+      process.env.TINA4_CSRF = "false";
+      let status: number;
+      try {
+        status = (await victim.post("/save", stolen)).status;
+      } finally {
+        process.env.TINA4_CSRF = "true";
+      }
+      assert("with CSRF disabled a token from another session is not checked", status === 200, `got ${status}`);
     }
     {
       // The live server registers the session source on its own path, apart

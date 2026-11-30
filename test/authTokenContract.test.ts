@@ -23,7 +23,7 @@ import {
 } from "../packages/core/src/auth.ts";
 import { wsAuthorized } from "../packages/core/src/websocket.ts";
 import { isLoopback, isRequestAllowed } from "../packages/core/src/mcp.ts";
-import { startServer } from "../packages/core/src/index.ts";
+import { startServer, get } from "../packages/core/src/index.ts";
 import { Frond, setFormTokenSessionId } from "../packages/frond/src/engine.ts";
 import { freePort } from "./freePort.ts";
 import { TSX_LOADER_URL, moduleUrl } from "./_portableSpawn.ts";
@@ -346,6 +346,7 @@ try {
     "}\n");
   writeFileSync(join(csrfRoot, "src/routes/contract/csrf/post.ts"),
     "export default async function (req: any, res: any) { res.json({ user: req.user ?? null }); }\n");
+  get("/contract/form", async (_req: any, res: any) => res.html(formToken()));
   process.env.TINA4_CSRF = "true";
   const csrfPort = await freePort();
   const csrfServer = await startServer({ port: csrfPort, routesDir: join(csrfRoot, "src/routes"),
@@ -354,10 +355,14 @@ try {
     await check("a form token still passes csrf", async () => {
       // A logged-in user (auth token in the session) posting a rendered form:
       // the form token satisfies CSRF and the session token provides identity.
-      const stored = await request(csrfPort, "POST", "/contract/session", { "X-Form-Token": formToken() },
+      // The form is rendered by the server, so its token is bound to the
+      // browser's session, as every token rendered during a request is.
+      const page = await request(csrfPort, "GET", "/contract/form", {});
+      const cookie = (page.headers["set-cookie"] ?? []).map((c) => c.split(";")[0]).join("; ");
+      const stored = await request(csrfPort, "POST", "/contract/session", { Cookie: cookie, "X-Form-Token": page.body.trim() },
         { token: getToken({ user_id: 11 }) });
-      const cookie = (stored.headers["set-cookie"] ?? []).map((c) => c.split(";")[0]).join("; ");
-      const passedCsrf = await request(csrfPort, "POST", "/contract/csrf", { Cookie: cookie }, { formToken: formToken() });
+      const form = await request(csrfPort, "GET", "/contract/form", { Cookie: cookie });
+      const passedCsrf = await request(csrfPort, "POST", "/contract/csrf", { Cookie: cookie }, { formToken: form.body.trim() });
       const refused = await request(csrfPort, "POST", "/contract/csrf", { Cookie: cookie }, { x: 1 });
       // A form token in the Bearer slot is not an API-client identity, so it
       // does not skip the CSRF check either.
