@@ -93,17 +93,35 @@ assert("Response has framework 'tina4-nodejs'", health.data.framework === "tina4
 assert("Response has uptime as number", typeof health.data.uptime === "number");
 assert("Uptime is positive", health.data.uptime > 0);
 
-// The wire contract: EXACTLY these four keys, identical in all four frameworks
-// (ADR-0016, plan/v3/fixtures/health_contract.json). Kubernetes never reads the
+// The wire contract, identical in all four frameworks (ADR-0016 as amended by
+// ADR-0078, plan/v3/fixtures/health_contract.json). Kubernetes never reads the
 // body - HTTPGetAction has no body-matching field and decides on the status code
-// alone - so every extra key is weight on a probe path with no consumer. Python
-// carried `errors`/`latest_error` until feature 8; this stops Node growing them.
+// alone - so every extra key is weight on a probe path with no consumer.
+//
+// In debug the body adds the exact release version; outside debug it is exactly
+// {status, uptime, framework}, because disclosing the version in production only
+// helps match the instance to known vulnerabilities. The handler reads
+// TINA4_DEBUG per request, so both modes are exercised against this one server.
 {
   const keys = Object.keys(health.data).sort().join(",");
   assert(
-    "the body is exactly the four contract keys",
-    keys === "framework,status,uptime,version",
-    `got: ${keys}`,
+    "the debug body also carries the version",
+    keys === "framework,status,uptime,version" && /^\d+\.\d+\.\d+/.test(String(health.data.version)),
+    `got: ${keys} version=${health.data.version}`,
+  );
+}
+{
+  process.env.TINA4_DEBUG = "false";
+  const prodKeys: string[] = [];
+  for (const path of ["/health", "/__health"]) {
+    const r = await request("GET", path);
+    prodKeys.push(`${r.status}:${Object.keys(r.data ?? {}).sort().join(",")}`);
+  }
+  process.env.TINA4_DEBUG = "true";
+  assert(
+    "the production body is exactly status uptime and framework",
+    prodKeys.every((k) => k === "200:framework,status,uptime"),
+    `got: ${prodKeys.join(" ")}`,
   );
 }
 

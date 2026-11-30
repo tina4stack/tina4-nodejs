@@ -7,6 +7,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 */
 
 import type { RouteDefinition, RouteHandler } from "./types.js";
+import { isDebugMode } from "./errorOverlay.js";
 
 /** Server start time, set when health route is created */
 let startTime: number;
@@ -26,12 +27,18 @@ export function healthPath(): string {
 function buildHandler(version: string): RouteHandler {
   return (_req, res) => {
     const uptimeSeconds = (Date.now() - startTime) / 1000;
-    res.json({
+    const body: Record<string, unknown> = {
       status: "ok",
-      version,
       uptime: Math.round(uptimeSeconds * 100) / 100,
       framework: "tina4-nodejs",
-    });
+    };
+    // tina4: ADR-0078 - the exact release version is a debug-only diagnostic.
+    // In production it only helps match the instance to known vulnerabilities;
+    // a liveness probe reads the status code, and the image publish gate reads
+    // the version from TINA4_VERSION directly. Read per request, like every
+    // other dev-mode gate (isDebugMode).
+    if (isDebugMode()) body.version = version;
+    res.json(body);
   };
 }
 
@@ -51,7 +58,7 @@ export function createHealthRoute(version: string = "3.0.0"): RouteDefinition {
     handler: buildHandler(version),
     meta: {
       summary: "Health check",
-      description: "Returns server health status, version, and uptime.",
+      description: "Returns server health status and uptime (plus the version in debug mode).",
       tags: ["System"],
     },
   };
@@ -73,7 +80,7 @@ export function createHealthRoutes(version: string = "3.0.0"): RouteDefinition[]
     handler: buildHandler(version),
     meta: {
       summary: "Health check",
-      description: "Returns server health status, version, and uptime.",
+      description: "Returns server health status and uptime (plus the version in debug mode).",
       tags: ["System"],
     },
   });

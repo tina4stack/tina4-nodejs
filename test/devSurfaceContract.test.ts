@@ -136,8 +136,8 @@ setEnv({ TINA4_DEBUG: "false" });
   };
   const health = await keysOf("/health");
   const underscored = await keysOf("/__health");
-  assert("health retains the release version outside debug",
-    health === "200:framework,status,uptime,version" && underscored === "200:framework,status,uptime,version",
+  assert("health omits the version outside debug",
+    health === "200:framework,status,uptime" && underscored === "200:framework,status,uptime",
     `health=${health} __health=${underscored}`);
   prod.close();
   await new Promise((r) => setTimeout(r, 30));
