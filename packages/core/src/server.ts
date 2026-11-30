@@ -42,7 +42,7 @@ import {
 import { runWithFormTokenSession, currentFormTokenSessionId } from "./session.js";
 import { createResponse, setDefaultTemplatesDir, wantsJson, negotiatedErrorBody, renderNegotiatedError } from "./response.js";
 import { MiddlewareChain, MiddlewareRunner, cors, requestLogger, isMiddlewareClass, attachCsrfFromEnv, SecurityHeadersMiddleware } from "./middleware.js";
-import { tryServeStatic } from "./static.js";
+import { tryServeStatic, staticLookupPath } from "./static.js";
 import { loadEnv, isTruthy } from "./dotenv.js";
 import { isDebugMode } from "./errorOverlay.js";
 import { generateNonce, runWithCspNonce, currentCspNonce } from "./csp.js";
@@ -83,9 +83,21 @@ const BUILTIN_PUBLIC_DIR = resolve(__dirname, "..", "public");
  */
 let swaggerAssetsEnabled = false;
 
-/** Bundled Swagger UI asset paths that must honour the swagger gate. */
-function isSwaggerAssetPath(pathname: string): boolean {
-  return pathname === "/swagger" || pathname.startsWith("/swagger/");
+/**
+ * Bundled Swagger UI asset paths that must honour the swagger gate.
+ *
+ * Tested on the path the static lookup will actually use (decoded by
+ * staticLookupPath), with every run of "/" or "\" folded to one "/": path.join
+ * collapses repeated separators and, on Windows, treats a backslash as one, so
+ * `/sw%61gger/`, `/%2Fswagger/` or `/%5Cswagger/` would otherwise reach the
+ * same file as `/swagger/` without matching this test. A path that is refused
+ * for the lookup (null) is never served, so it needs no gate.
+ */
+function isSwaggerAssetPath(rawPath: string): boolean {
+  const lookup = staticLookupPath(rawPath);
+  if (lookup === null) return false;
+  const folded = `/${lookup}`.replace(/[\\/]+/g, "/");
+  return folded === "/swagger" || folded.startsWith("/swagger/");
 }
 
 /** How long a graceful shutdown waits for in-flight requests, in seconds. */
@@ -2311,7 +2323,10 @@ export async function startServer(config?: Tina4Config): Promise<{
       pattern: "/__frond/live/{name}",
       handler: (req: any, res: any) => {
         const { status, body } = Frond.respondLive(req, String(req.params?.name ?? ""));
-        return res.html(body, status);
+        // Only a rendered fragment is HTML. A 404 echoes the URL-decoded name,
+        // so it goes out as text/plain (parity with Python/PHP) - as text/html
+        // it reflected caller-supplied markup on the app's own origin.
+        return status === 200 ? res.html(body, status) : res.text(body, status);
       },
       meta: {
         summary: "Frond live block refresh",

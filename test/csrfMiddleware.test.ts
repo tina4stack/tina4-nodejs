@@ -36,7 +36,11 @@ import {
   attachCsrfFromEnv,
 } from "../packages/core/src/middleware.ts";
 import { getToken } from "../packages/core/src/auth.ts";
+import { Session } from "../packages/core/src/session.ts";
 import { createHmac } from "node:crypto";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 /**
  * Sign an HS256 JWT with a raw HMAC, as a forger would. getToken refuses to SIGN
@@ -88,7 +92,7 @@ function mockRequest(overrides: Partial<{
   body: Record<string, unknown>;
   query: Record<string, string>;
   route: { noAuth?: boolean; noCsrf?: boolean };
-  session: Record<string, unknown>;
+  session: Session;
 }>): Tina4Request {
   return {
     method: overrides.method ?? "POST",
@@ -128,6 +132,18 @@ function mockResponse(): { res: Tina4Response; raw: MockRaw; state: ResponseStat
  */
 function makeFormToken(extraClaims?: Record<string, unknown>): string {
   return getToken({ type: "form", ...(extraClaims ?? {}) }, 60);
+}
+
+/**
+ * A REAL Session (file backend), started the way the dispatcher starts one:
+ * the framework mints the id; the test only reads it back through
+ * getSessionId(), never sets it.
+ */
+const SESSION_DIR = mkdtempSync(join(tmpdir(), "tina4-csrf-unit-sessions-"));
+function startedSession(): Session {
+  const session = new Session("file", { path: SESSION_DIR });
+  session.start();
+  return session;
 }
 
 /** Enforcement on, secret configured. */
@@ -416,11 +432,11 @@ console.log("\n-- Session binding --");
 
 {
   csrfOn();
-  const token = makeFormToken({ session_id: "session-abc" });
+  const token = makeFormToken({ session_id: startedSession().getSessionId() });
   const req = mockRequest({
     method: "POST",
     body: { formToken: token },
-    session: { session_id: "session-xyz" },
+    session: startedSession(),
   });
   const { res, raw } = mockResponse();
   CsrfMiddleware.beforeCsrf(req, res);
@@ -429,11 +445,12 @@ console.log("\n-- Session binding --");
 
 {
   csrfOn();
-  const token = makeFormToken({ session_id: "session-match" });
+  const session = startedSession();
+  const token = makeFormToken({ session_id: session.getSessionId() });
   const req = mockRequest({
     method: "POST",
     body: { formToken: token },
-    session: { session_id: "session-match" },
+    session,
   });
   const { res, raw } = mockResponse();
   CsrfMiddleware.beforeCsrf(req, res);
@@ -441,12 +458,48 @@ console.log("\n-- Session binding --");
 }
 
 {
+  // The session id is read through getSessionId(), never a data key: a
+  // "session_id" VALUE stored in the session must not stand in for its id.
+  csrfOn();
+  const session = startedSession();
+  session.set("session_id", "planted-id");
+  const token = makeFormToken({ session_id: "planted-id" });
+  const req = mockRequest({ method: "POST", body: { formToken: token }, session });
+  const { res, raw } = mockResponse();
+  CsrfMiddleware.beforeCsrf(req, res);
+  assert("A session_id data key does not stand in for the session id (403)", raw.statusCode === 403);
+}
+
+{
+  // A bound token on a request with no session cannot be checked: refused.
+  csrfOn();
+  const token = makeFormToken({ session_id: startedSession().getSessionId() });
+  const req = mockRequest({ method: "POST", body: { formToken: token } });
+  const { res, raw } = mockResponse();
+  CsrfMiddleware.beforeCsrf(req, res);
+  assert("Token with session_id and no request session returns 403", raw.statusCode === 403);
+}
+
+{
+  // An unbound token on a request that has a session is refused: every token
+  // Frond renders during a request is bound to that request's session.
+  csrfOn();
+  const token = makeFormToken();
+  const req = mockRequest({ method: "POST", body: { formToken: token }, session: startedSession() });
+  const { res, raw } = mockResponse();
+  CsrfMiddleware.beforeCsrf(req, res);
+  assert("Token without session_id claim on a request with a session returns 403", raw.statusCode === 403);
+}
+
+{
+  // No session at all (the session layer is down): nothing to bind to, and
+  // Frond renders unbound tokens in exactly that case, so it passes.
   csrfOn();
   const token = makeFormToken();
   const req = mockRequest({ method: "POST", body: { formToken: token } });
   const { res, raw } = mockResponse();
   CsrfMiddleware.beforeCsrf(req, res);
-  assert("Token without session_id claim skips session check (passes)", raw.statusCode === 200);
+  assert("Token without session_id claim and no request session passes", raw.statusCode === 200);
 }
 
 // ── CSRF disabled via env vars ───────────────────────────────────
@@ -594,11 +647,11 @@ console.log("\n-- Conformance (csrf_contract.json) --");
 // csrf-session-binding: a token minted for one session cannot be replayed on another.
 {
   csrfOn();
-  const token = makeFormToken({ session_id: "session-A" });
+  const token = makeFormToken({ session_id: startedSession().getSessionId() });
   const req = mockRequest({
     method: "POST",
     body: { formToken: token },
-    session: { session_id: "session-B" },
+    session: startedSession(),
   });
   const { res, raw } = mockResponse();
   CsrfMiddleware.beforeCsrf(req, res);
