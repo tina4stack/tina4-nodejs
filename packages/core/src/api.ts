@@ -338,6 +338,20 @@ function isSuccessStatus(code: number | null): boolean {
 }
 
 /** Delete a header by name, case-insensitively (headers may use any casing). */
+/**
+ * Set a body's Content-Type: an explicit `contentType` wins over any configured
+ * or per-call one (in any case); else one already present stays; else
+ * application/json.
+ */
+function labelBody(headers: Record<string, string>, contentType: string | undefined): void {
+    if (contentType) {
+        deleteHeaderCaseInsensitive(headers, "content-type");
+        headers["Content-Type"] = contentType;
+    } else if (!Object.keys(headers).some((key) => key.toLowerCase() === "content-type")) {
+        headers["Content-Type"] = "application/json";
+    }
+}
+
 function deleteHeaderCaseInsensitive(headers: Record<string, string>, name: string): void {
     const lower = name.toLowerCase();
     for (const key of Object.keys(headers)) {
@@ -645,22 +659,26 @@ export class Api {
 
     /**
      * HTTP POST request.
+     *
+     * Content-Type precedence (post/put/patch/sendRequest/stream*): an explicit
+     * `contentType` wins; when omitted, a Content-Type configured on the client
+     * (or a stream's per-call header) applies; else application/json.
      */
-    async post(path: string, body?: unknown, contentType: string = "application/json"): Promise<ApiResult> {
+    async post(path: string, body?: unknown, contentType?: string): Promise<ApiResult> {
         return this.sendRequest("POST", path, body, contentType);
     }
 
     /**
      * HTTP PUT request.
      */
-    async put(path: string, body?: unknown, contentType: string = "application/json"): Promise<ApiResult> {
+    async put(path: string, body?: unknown, contentType?: string): Promise<ApiResult> {
         return this.sendRequest("PUT", path, body, contentType);
     }
 
     /**
      * HTTP PATCH request.
      */
-    async patch(path: string, body?: unknown, contentType: string = "application/json"): Promise<ApiResult> {
+    async patch(path: string, body?: unknown, contentType?: string): Promise<ApiResult> {
         return this.sendRequest("PATCH", path, body, contentType);
     }
 
@@ -678,7 +696,7 @@ export class Api {
         method: string,
         path: string,
         body?: unknown,
-        contentType: string = "application/json",
+        contentType?: string,
     ): Promise<ApiResult> {
         const url = this.buildUrl(path);
         return this.execute(method.toUpperCase(), url, body, contentType);
@@ -742,8 +760,10 @@ export class Api {
         const partContentType = guessContentType(uploadName);
         const boundary = "----Tina4Boundary" + randomBytes(16).toString("hex");
         const bodyBuffer = buildMultipartBody(boundary, fieldName, uploadName, content, partContentType, extraFields);
-        const contentType = `multipart/form-data; boundary=${boundary}`;
-        return this.execute("POST", this.buildUrl(path), bodyBuffer, contentType, headers);
+        // The multipart type sits under the per-call headers (which may override
+        // it, as before) but above the client's configured Content-Type.
+        const multipart = { "Content-Type": `multipart/form-data; boundary=${boundary}` };
+        return this.execute("POST", this.buildUrl(path), bodyBuffer, undefined, { ...multipart, ...headers });
     }
 
     /**
@@ -864,8 +884,7 @@ export class Api {
     async *streamBytes(path: string, opts: StreamOptions = {}): AsyncGenerator<Uint8Array> {
         const url = this.buildUrl(path);
         const method = (opts.method ?? "GET").toUpperCase();
-        const contentType = opts.contentType ?? "application/json";
-        const { headers, data } = this.buildRequest(method, contentType, opts.body, opts.headers, url);
+        const { headers, data } = this.buildRequest(method, opts.contentType, opts.body, opts.headers, url);
         const totalSec = this.streamSeconds(opts.timeout, "TINA4_API_TIMEOUT", this.timeout);
         const connectSec = this.streamSeconds(opts.connectTimeout, "TINA4_API_CONNECT_TIMEOUT", 10);
         const opened = await this.openStreamRequest(method, url, headers, data, connectSec);
@@ -1044,7 +1063,7 @@ export class Api {
      */
     private buildRequest(
         method: string,
-        contentType: string,
+        contentType: string | undefined,
         body: unknown,
         extraHeaders?: Record<string, string>,
         targetUrl?: string,
@@ -1070,27 +1089,22 @@ export class Api {
 
         let data: Buffer | undefined;
         if (body !== undefined && body !== null) {
-            if (contentType === "application/json" && typeof body === "object" && !Buffer.isBuffer(body)) {
-                data = Buffer.from(JSON.stringify(body), "utf-8");
-                headers["Content-Type"] = "application/json";
-            } else if (typeof body === "string") {
+            if (typeof body === "string") {
                 data = Buffer.from(body, "utf-8");
-                headers["Content-Type"] = contentType;
             } else if (Buffer.isBuffer(body)) {
                 data = body;
-                headers["Content-Type"] = contentType;
             } else {
-                // Fallback: stringify anything else as JSON
+                // Objects and anything else are sent as JSON
                 data = Buffer.from(JSON.stringify(body), "utf-8");
-                headers["Content-Type"] = "application/json";
             }
-            if (data) {
-                headers["Content-Length"] = String(data.length);
-            }
+            headers["Content-Length"] = String(data.length);
         }
 
         if (extraHeaders) {
             Object.assign(headers, extraHeaders);
+        }
+        if (data) {
+            labelBody(headers, contentType);
         }
 
         if (targetUrl !== undefined && !sameOrigin(targetUrl, this.baseUrl)) {
@@ -1112,7 +1126,7 @@ export class Api {
         method: string,
         url: string,
         body?: unknown,
-        contentType: string = "application/json",
+        contentType?: string,
         extraHeaders?: Record<string, string>,
     ): Promise<ApiResult> {
         const attempts = this.maxRetries + 1;
@@ -1135,7 +1149,7 @@ export class Api {
         method: string,
         url: string,
         body?: unknown,
-        contentType: string = "application/json",
+        contentType?: string,
         extraHeaders?: Record<string, string>,
     ): Promise<ApiResult> {
         const { headers, data } = this.buildRequest(method, contentType, body, extraHeaders, url);

@@ -1,0 +1,130 @@
+/*
+Copyright (c) 2026 Code Infinity
+SPDX-License-Identifier: MPL-2.0
+This Source Code Form is subject to the terms of the Mozilla Public
+License, v. 2.0. If a copy of the MPL was not distributed with this
+file, You can obtain one at https://mozilla.org/MPL/2.0/.
+*/
+
+/**
+ * Content-Type precedence for post/put/patch, sendRequest and streamBytes
+ * (cross-framework rule, same as tina4-ruby):
+ *   1. an explicit per-call contentType wins,
+ *   2. else a Content-Type configured on the client (constructor headers /
+ *      addHeaders, or a stream's per-call headers) applies,
+ *   3. else application/json.
+ * Every case drives a REAL loopback HTTP server that records the
+ * Content-Type it actually received. No mocks.
+ * Run with: npx tsx test/apiContentTypePrecedence.test.ts
+ */
+import { Api } from "../packages/core/src/api.ts";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
+
+process.env.TINA4_ALLOW_PRIVATE_REQUESTS ??= "true";
+
+let pass = 0;
+let fail = 0;
+
+function assert(name: string, condition: boolean, detail = "") {
+  if (condition) {
+    console.log(`  \x1b[32mPASS\x1b[0m ${name}`);
+    pass++;
+  } else {
+    console.log(`  \x1b[31mFAIL\x1b[0m ${name} ${detail}`);
+    fail++;
+  }
+}
+
+let received: { contentType?: string; body: string } = { body: "" };
+const server = http.createServer((req, res) => {
+  const chunks: Buffer[] = [];
+  req.on("data", (c: Buffer) => chunks.push(c));
+  req.on("end", () => {
+    received = { contentType: req.headers["content-type"], body: Buffer.concat(chunks).toString("utf-8") };
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end("{}");
+  });
+});
+await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+const FORM = "application/x-www-form-urlencoded";
+
+function expectType(name: string, expected: string) {
+  assert(name, received.contentType === expected, `got ${received.contentType}`);
+}
+
+type Verb = "post" | "put" | "patch";
+for (const verb of ["post", "put", "patch"] as Verb[]) {
+  await new Api(base)[verb]("/x", "a=b", FORM);
+  expectType(`${verb}: explicit contentType is sent`, FORM);
+
+  await new Api(base, { headers: { "Content-Type": "text/plain" } })[verb]("/x", "a=b", FORM);
+  expectType(`${verb}: explicit contentType beats configured`, FORM);
+
+  await new Api(base, { headers: { "content-type": "text/plain" } })[verb]("/x", "a=b", FORM);
+  expectType(`${verb}: explicit contentType beats lowercase configured`, FORM);
+
+  await new Api(base, { headers: { "Content-Type": "application/vnd.api+json" } })[verb]("/x", { a: 1 });
+  expectType(`${verb}: configured Content-Type applies when none given`, "application/vnd.api+json");
+  assert(`${verb}: object body still JSON-encoded`, received.body === '{"a":1}', `got ${received.body}`);
+
+  const added = new Api(base);
+  added.addHeaders({ "content-type": "text/plain" });
+  await added[verb]("/x", "hi");
+  expectType(`${verb}: addHeaders Content-Type applies to a string body`, "text/plain");
+
+  await new Api(base)[verb]("/x", { a: 1 });
+  expectType(`${verb}: defaults to application/json`, "application/json");
+}
+
+await new Api(base).post("/x", { a: 1 }, "text/plain");
+expectType("post: explicit contentType labels an object body too", "text/plain");
+assert("post: object body with explicit type still JSON-encoded", received.body === '{"a":1}', `got ${received.body}`);
+
+// sendRequest
+await new Api(base).sendRequest("POST", "/x", "a=b", FORM);
+expectType("sendRequest: passes an explicit contentType through", FORM);
+await new Api(base, { headers: { "Content-Type": "text/plain" } }).sendRequest("PUT", "/x", "hi");
+expectType("sendRequest: configured Content-Type applies when none passed", "text/plain");
+await new Api(base).sendRequest("PATCH", "/x", { a: 1 });
+expectType("sendRequest: defaults to application/json", "application/json");
+
+// Bodiless: the configured header is still sent as-is.
+await new Api(base, { headers: { "Content-Type": "text/plain" } }).post("/x");
+expectType("bodiless post: configured Content-Type still sent", "text/plain");
+
+// Streams
+async function drain(it: AsyncGenerator<Uint8Array>) {
+  for await (const _ of it) { /* consume */ }
+}
+await drain(new Api(base, { headers: { "Content-Type": "text/plain" } })
+  .streamBytes("/x", { method: "POST", body: "hi", headers: { "Content-Type": "text/csv" } }));
+expectType("stream: per-call header applies when none given", "text/csv");
+await drain(new Api(base, { headers: { "Content-Type": "text/plain" } })
+  .streamBytes("/x", { method: "POST", body: "hi" }));
+expectType("stream: configured header applies when none given", "text/plain");
+await drain(new Api(base)
+  .streamBytes("/x", { method: "POST", body: "a=b", contentType: FORM, headers: { "content-type": "text/csv" } }));
+expectType("stream: explicit contentType beats per-call header", FORM);
+await drain(new Api(base).streamBytes("/x", { method: "POST", body: { a: 1 } }));
+expectType("stream: defaults to application/json", "application/json");
+
+// Upload keeps its order: per-call headers > multipart > configured.
+await new Api(base, { headers: { "Content-Type": "text/plain" } })
+  .upload("/x", { fileBytes: Buffer.from("data"), filename: "a.txt" });
+assert("upload: multipart beats a configured Content-Type",
+  (received.contentType ?? "").startsWith("multipart/form-data; boundary="), `got ${received.contentType}`);
+await new Api(base).upload("/x", {
+  fileBytes: Buffer.from("data"), filename: "a.txt", headers: { "Content-Type": "multipart/mixed; boundary=x" },
+});
+expectType("upload: per-call header still overrides multipart", "multipart/mixed; boundary=x");
+
+await new Promise<void>((resolve) => server.close(() => resolve()));
+
+console.log(`\n${"=".repeat(50)}`);
+console.log(`  Results: \x1b[32m${pass} passed\x1b[0m, \x1b[31m${fail} failed\x1b[0m`);
+console.log(`${"=".repeat(50)}\n`);
+
+process.exit(fail > 0 ? 1 : 0);
