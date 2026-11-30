@@ -6,6 +6,23 @@ number means the same thing everywhere.
 **The authoritative release notes for every shipped version live in the documentation:**
 https://tina4.com/nodejs/36-releases
 
+## 3.13.167 - 2026-11-30
+
+### Security
+
+- The `Api` client no longer follows a redirect from https to http, or a 307/308 that would resend a request body to a different origin; the 3xx is returned to the caller (GHSA-9pmj-4fhx-wh27, low). Same-origin 307/308, 301/302/303 (non-GET still becomes GET) and bodiless cross-origin redirects behave as before. `download()` writes only a 2xx response body. A header refused by node:http (CR, LF or NUL in a value, or a name that is not a token) now produces the client's normal error result instead of a rejected promise, and `stream*` throws `ApiStreamError` (#218).
+- Routes match with `%2F` and `%25` kept encoded, and each parameter (HTTP and WebSocket) is decoded exactly once; the same rule as tina4-php and tina4-python. The `/__dev` gate tests the same decoded path the router matches, so an escaped `/__dev` cannot slip past it. An encoded slash stays inside its segment, `+` stays `+`, and `/admin%0A` is still a 404 (#219).
+- CSRF form tokens fail closed on session binding. The id is read through the session's `getSessionId()`, and a token must be bound to the request's own session: a bound token with no session or another session is refused (403), and an unbound token is refused on any request that has a session. Forms rendered with `{{ form_token() }}` during a request are unaffected. **Upgrade:** code that hand-mints `getToken({type: "form"})` and posts it must render the token in the request instead (#220).
+- Static files are found by their decoded name, and the traversal, dotfile, confinement and Swagger-gate checks all run on the decoded path, so `%2e`, `%2F`, `%5C` and `sw%61gger` are refused exactly like their literal forms. A path that decodes to invalid UTF-8 or a control character is never looked up (#221).
+- The health endpoint (`/health`, `/__health`, `TINA4_HEALTH_PATH`) reports `version` only with `TINA4_DEBUG=true`; in production the body is `{"status", "uptime", "framework"}` (ADR-0078). Import `TINA4_VERSION` from `@tina4/core` instead. `GET /__frond/live/{name}` answers an unknown name with a `text/plain` 404 instead of reflecting the name as HTML (#223).
+
+### Fixed
+
+- A route with a literal non-ASCII or space segment is reachable (`/caf%C3%A9` reaches `/café`), a known path with the wrong method answers 405 instead of 404, and a malformed or non-UTF-8 escape in a parameter no longer answers 500 (#219).
+- A public file named `my file.pdf` or `café.png` is served at `/my%20file.pdf` or `/caf%C3%A9.png` instead of answering 404 (#221).
+- `Api`: an explicit `contentType` wins (also for object bodies and over a stream's per-call header), else a Content-Type configured on the client, else `application/json`. The headers object handed to a custom `transport` holds one key per header name, matching what goes on the wire (#222).
+- An idle keep-alive connection closes after `TINA4_REQUEST_TIMEOUT`, as in Python, PHP and Ruby (ADR-0068); node:http's own 5-second default closed it whatever the setting said. `0` leaves idle connections open (#224).
+
 ## 3.13.166 - 2026-11-24
 
 ### Security
