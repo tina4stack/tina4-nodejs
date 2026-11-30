@@ -272,6 +272,71 @@ function sameOrigin(urlA: string, urlB: string): boolean {
     }
 }
 
+/**
+ * Whether a redirect from `fromUrl` to `toUrl` may be followed. Two hops are
+ * refused, and the 3xx goes back to the caller as it is: https -> http, which
+ * would send the request (and any credential the caller set for the target) in
+ * cleartext, and a 307/308 that would resend a request body to a different
+ * origin than the caller addressed. 301/302/303 drop the body, so they pass.
+ */
+export function redirectAllowed(status: number, fromUrl: string, toUrl: string, data: Buffer | undefined): boolean {
+    if (new URL(fromUrl).protocol === "https:" && new URL(toUrl).protocol === "http:") return false;
+    const resendsBody = (status === 307 || status === 308) && data !== undefined && data.length > 0;
+    return !resendsBody || sameOrigin(fromUrl, toUrl);
+}
+
+/** The next request of a redirect that is followed. */
+interface RedirectHop {
+    method: string;
+    url: string;
+    headers: Record<string, string>;
+    data: Buffer | undefined;
+}
+
+/**
+ * The next hop for a redirect response, or null when `res` goes back to the
+ * caller as it is: not a 3xx with a usable Location, no hops left, or a hop
+ * {@link redirectAllowed} refuses. 301/302/303 on a body-bearing method become
+ * a bodiless GET (urllib behaviour); 307/308 preserve method and body. A hop
+ * to another origin carries only KEEP_ON_CROSS_ORIGIN headers.
+ */
+function nextRedirectHop(
+    res: http.IncomingMessage,
+    current: RedirectHop,
+    redirectsLeft: number,
+): RedirectHop | null {
+    const status = res.statusCode ?? 0;
+    const nextUrl = redirectLocation(res, current, redirectsLeft);
+    if (nextUrl === null) return null;
+
+    const headers = sameOrigin(current.url, nextUrl) ? { ...current.headers } : keepCrossOriginHeaders(current.headers);
+    if ((status === 301 || status === 302 || status === 303) && current.method !== "GET" && current.method !== "HEAD") {
+        deleteHeaderCaseInsensitive(headers, "content-type");
+        deleteHeaderCaseInsensitive(headers, "content-length");
+        return { method: "GET", url: nextUrl, headers, data: undefined };
+    }
+    return { method: current.method, url: nextUrl, headers, data: current.data };
+}
+
+/** The absolute URL a followed redirect goes to, or null when it is not followed. */
+function redirectLocation(res: http.IncomingMessage, current: RedirectHop, redirectsLeft: number): string | null {
+    const status = res.statusCode ?? 0;
+    const location = res.headers.location;
+    if (status < 300 || status >= 400 || !location || redirectsLeft <= 0) return null;
+    let nextUrl: string;
+    try {
+        nextUrl = new URL(location, current.url).toString();
+    } catch {
+        return null;
+    }
+    return redirectAllowed(status, current.url, nextUrl, current.data) ? nextUrl : null;
+}
+
+/** True for a 2xx status. */
+function isSuccessStatus(code: number | null): boolean {
+    return code !== null && code >= 200 && code < 300;
+}
+
 /** Delete a header by name, case-insensitively (headers may use any casing). */
 function deleteHeaderCaseInsensitive(headers: Record<string, string>, name: string): void {
     const lower = name.toLowerCase();
@@ -751,8 +816,10 @@ export class Api {
         const code = res.statusCode ?? null;
         const respHeaders = flattenHeaders(res.headers);
 
-        // >= 400 mirrors Python's urllib raising HTTPError — no file written.
-        if (code === null || code >= 400) {
+        // Only a 2xx is written. An error status mirrors Python's urllib raising
+        // HTTPError, and a 3xx here is a redirect that was not followed (hop
+        // limit, or refused by redirectAllowed): its body is not the file.
+        if (!isSuccessStatus(code)) {
             res.resume(); // drain so the socket is freed
             return {
                 http_code: code,
@@ -893,22 +960,19 @@ export class Api {
                 reject(err instanceof Error ? err : new Error(String(err)));
                 return;
             }
-            const isHttps = parsed.protocol === "https:";
-            const protocolModule = isHttps ? https : http;
-            const options: http.RequestOptions = {
-                hostname: parsed.hostname,
-                port: parsed.port || (isHttps ? 443 : 80),
-                path: parsed.pathname + parsed.search,
-                method,
-                headers,
-                timeout: connectSec > 0 ? connectSec * 1000 : undefined,
-            };
-            if (isHttps && this.ignoreSsl) {
-                (options as https.RequestOptions).rejectUnauthorized = false;
+            const { protocolModule, options } = this.requestTarget(
+                parsed, method, headers, connectSec > 0 ? connectSec * 1000 : undefined);
+            let req: http.ClientRequest;
+            try {
+                req = protocolModule.request(options, (res) => {
+                    resolve({ res });
+                });
+            } catch (err) {
+                // node:http refuses a header that could split the header block
+                // (CR, LF, NUL, a non-token name) before sending anything.
+                reject(new ApiStreamError(err instanceof Error ? err.message : String(err), null));
+                return;
             }
-            const req = protocolModule.request(options, (res) => {
-                resolve({ res });
-            });
             req.on("timeout", () => {
                 req.destroy(new ApiStreamError(`stream connect timeout after ${connectSec}s`, null));
             });
@@ -918,6 +982,28 @@ export class Api {
             if (data) req.write(data);
             req.end();
         });
+    }
+
+    /** The node:http(s) module and request options for one request to `parsed`. */
+    private requestTarget(
+        parsed: URL,
+        method: string,
+        headers: Record<string, string>,
+        timeoutMs: number | undefined,
+    ): { protocolModule: typeof http | typeof https; options: http.RequestOptions } {
+        const isHttps = parsed.protocol === "https:";
+        const options: http.RequestOptions = {
+            hostname: parsed.hostname,
+            port: parsed.port || (isHttps ? 443 : 80),
+            path: parsed.pathname + parsed.search,
+            method,
+            headers,
+            timeout: timeoutMs,
+        };
+        if (isHttps && this.ignoreSsl) {
+            (options as https.RequestOptions).rejectUnauthorized = false;
+        }
+        return { protocolModule: isHttps ? https : http, options };
     }
 
     private buildUrl(path: string): string {
@@ -1102,7 +1188,9 @@ export class Api {
      * behaviour); 307/308 preserve method + body. When the redirect target is a
      * DIFFERENT origin, only KEEP_ON_CROSS_ORIGIN headers are carried, so a
      * bearer token, session cookie or any caller-set credential header never
-     * leaks to a host you didn't authenticate to.
+     * leaks to a host you didn't authenticate to. An https -> http hop, and a
+     * 307/308 that would resend a body to another origin, are not followed:
+     * the 3xx is returned (see {@link redirectAllowed}).
      */
     private async performRequest(
         method: string,
@@ -1128,61 +1216,26 @@ export class Api {
                 return;
             }
 
-            const isHttps = parsed.protocol === "https:";
-            const protocolModule = isHttps ? https : http;
+            const { protocolModule, options } = this.requestTarget(parsed, method, headers, this.timeout * 1000);
 
-            const options: http.RequestOptions = {
-                hostname: parsed.hostname,
-                port: parsed.port || (isHttps ? 443 : 80),
-                path: parsed.pathname + parsed.search,
-                method,
-                headers,
-                timeout: this.timeout * 1000,
-            };
-
-            if (isHttps && this.ignoreSsl) {
-                (options as https.RequestOptions).rejectUnauthorized = false;
-            }
-
-            const req = protocolModule.request(options, (res) => {
-                const status = res.statusCode ?? 0;
-                const location = res.headers.location;
-
-                if (status >= 300 && status < 400 && location && redirectsLeft > 0) {
-                    res.resume(); // drain the redirect body, free the socket
-
-                    let nextUrl: string;
-                    try {
-                        nextUrl = new URL(location, url).toString();
-                    } catch {
+            let req: http.ClientRequest;
+            try {
+                req = protocolModule.request(options, (res) => {
+                    const hop = nextRedirectHop(res, { method, url, headers, data }, redirectsLeft);
+                    if (hop === null) {
                         resolve({ kind: "response", res });
                         return;
                     }
-
-                    const crossOrigin = !sameOrigin(url, nextUrl);
-                    let nextMethod = method;
-                    let nextData = data;
-                    const nextHeaders: Record<string, string> = crossOrigin ? keepCrossOriginHeaders(headers) : { ...headers };
-
-                    // 301/302/303 on a body-bearing method → GET, drop the body
-                    // (matches urllib's HTTPRedirectHandler); 307/308 preserve.
-                    if (
-                        (status === 301 || status === 302 || status === 303) &&
-                        method !== "GET" &&
-                        method !== "HEAD"
-                    ) {
-                        nextMethod = "GET";
-                        nextData = undefined;
-                        deleteHeaderCaseInsensitive(nextHeaders, "content-type");
-                        deleteHeaderCaseInsensitive(nextHeaders, "content-length");
-                    }
-
-                    this.performRequest(nextMethod, nextUrl, nextHeaders, nextData, redirectsLeft - 1).then(resolve);
-                    return;
-                }
-
-                resolve({ kind: "response", res });
-            });
+                    res.resume(); // drain the redirect body, free the socket
+                    this.performRequest(hop.method, hop.url, hop.headers, hop.data, redirectsLeft - 1).then(resolve);
+                });
+            } catch (err) {
+                // node:http refuses a header that could split the header block
+                // (CR, LF, NUL, a non-token name) before sending anything; that
+                // is the client's normal error result, not a rejection.
+                resolve({ kind: "error", error: err instanceof Error ? err.message : String(err) });
+                return;
+            }
 
             req.on("timeout", () => {
                 req.destroy();
