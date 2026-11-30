@@ -1110,14 +1110,31 @@ function csrfRequestToken(req: Tina4Request): { token: string; fromQuery: boolea
   return { token: String(req.headers["x-form-token"] ?? ""), fromQuery: false };
 }
 
-function csrfSessionMatches(req: Tina4Request, payload: Record<string, unknown>): boolean {
-  const tokenSessionId = payload.session_id as string | undefined;
-  if (!tokenSessionId) return true;
+/**
+ * The id of the session this request carries, read through the Session's own
+ * accessor (getSessionId()), or "" when the request has no session. Never a
+ * data key or a field probe: a value stored IN the session is not its id.
+ */
+function csrfCurrentSessionId(req: Tina4Request): string {
   const session = (req as any).session;
-  if (!session) return true;
-  let currentSessionId = session.session_id ?? session.sessionId ?? session.id;
-  if (typeof currentSessionId === "function") currentSessionId = undefined;
-  return !currentSessionId || tokenSessionId === currentSessionId;
+  const sid = typeof session?.getSessionId === "function" ? session.getSessionId() : "";
+  return typeof sid === "string" ? sid : "";
+}
+
+/**
+ * Session binding, fail closed. A token bound to a session (session_id claim)
+ * passes only on a request carrying that same session: no session, or another
+ * one, is a 403. An unbound token passes only on a request with no session at
+ * all - every token Frond renders during a request is bound to that request's
+ * session, so an unbound one on a request that HAS a session is a replay. With
+ * no session (the session layer is down, ADR-0021) Frond renders unbound
+ * tokens itself, so forms keep working through the outage.
+ */
+function csrfSessionMatches(req: Tina4Request, payload: Record<string, unknown>): boolean {
+  const claim = payload.session_id ?? "";
+  if (typeof claim !== "string") return false; // not a claim Frond mints
+  // "" === "" is the one unbound case that passes: no claim and no session.
+  return claim === csrfCurrentSessionId(req);
 }
 
 /**
@@ -1146,7 +1163,9 @@ function csrfSessionMatches(req: Tina4Request, payload: Record<string, unknown>)
  *   - Validates token with validToken using the resolved SECRET, and enforces
  *     that the token's `type` claim is "form" — a non-form JWT presented in the
  *     formToken slot is rejected (CSRF-DEC-02).
- *   - If token payload has session_id, verifies it matches request session.
+ *   - Session binding, fail closed: a token's session_id must equal the id of
+ *     the request's session (getSessionId()); a bound token with no session,
+ *     or an unbound token on a request that has one, is rejected.
  *   - Every rejection is 403 with the CSRF_INVALID envelope
  *     { error: true, code: "CSRF_INVALID", message, status: 403 }.
  *
@@ -1218,8 +1237,9 @@ export class CsrfMiddleware {
       return reject("Invalid or missing form token");
     }
 
-    // Session binding — if token has session_id, verify it matches the request
-    // session. A token minted for one session cannot be replayed against another.
+    // Session binding — the token must be bound to THIS request's session. A
+    // token minted for one session cannot be replayed against another, and a
+    // missing session or a missing claim never switches the check off.
     if (!csrfSessionMatches(req, payload)) return reject("Invalid or missing form token");
 
     return [req, res];

@@ -54,7 +54,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  *
  * Run with: npx tsx test/entryPointSecurityParity.test.ts
  */
-import { startServer, handle, getToken } from "../packages/core/src/index.ts";
+import { startServer, handle } from "../packages/core/src/index.ts";
 import http from "node:http";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync, writeFileSync, rmSync, mkdtempSync } from "node:fs";
@@ -205,6 +205,16 @@ export default async function (req: any, res: any) {
   return res.json({ subject: req.session?.get("_tina4_sso")?.identity?.subject ?? null });
 }
 `);
+// A rendered form: its token is bound to the session the page was rendered
+// for, as every form token rendered during a request is.
+mkdirSync(join(TEST_DIR, "src/routes/form"), { recursive: true });
+mkdirSync(join(TEST_DIR, "src/templates"), { recursive: true });
+writeFileSync(join(TEST_DIR, "src/templates/form.twig"), "{{ form_token_value() }}");
+writeFileSync(join(TEST_DIR, "src/routes/form/get.ts"), `
+export default async function (req: any, res: any) {
+  return res.render("form.twig", {});
+}
+`);
 writeFileSync(join(TEST_DIR, "src/routes/write/post.ts"), `
 export default async function (req: any, res: any) {
   return res.json({ wrote: true });
@@ -285,8 +295,9 @@ for (const [label, port] of ENTRY_POINTS) {
   assert(`an_auth_refusal_carries_the_security_headers (${label})`,
     denied.status === 401 && missing(denied.headers) === "", `status=${denied.status} ${missing(denied.headers)}`);
 
-  // POSITIVE: the same write with a real form token goes through.
-  const formToken = getToken({ type: "form" }, 60);
+  // POSITIVE: the same write with the token of a form rendered for this
+  // session goes through.
+  const formToken = (await request(port, "GET", "/form", { Cookie: cookie })).body.trim();
   const legit = await request(port, "POST", "/write",
     { Cookie: cookie, "Content-Type": "application/json" }, JSON.stringify({ amount: 100, formToken }));
   assert(`every_entry_point_accepts_a_write_with_a_form_token (${label})`,
