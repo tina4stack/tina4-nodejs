@@ -20,6 +20,7 @@ import os from "node:os";
 import type { Socket } from "node:net";
 import type { Tina4Config, Tina4Request, Tina4Response } from "./types.js";
 import { Router, defaultRouter, runRouteMiddlewares } from "./router.js";
+import { matchablePath } from "./routePath.js";
 import { enforceRouteAuth } from "./authGate.js";
 import { discoverRoutes } from "./routeDiscovery.js";
 import {
@@ -1895,7 +1896,10 @@ async function dispatchInner(
 
   try {
     // Gate before middleware, matching and automatic OPTIONS handling (ADR-0082).
-    if (req.path.replace(/\/+/g, "/").startsWith("/__dev")) {
+    // Tested on the path the ROUTER matches (matchablePath), never the path as
+    // sent: the router decodes "/__d%65v/api/status" to the /__dev/api/status
+    // route, so a prefix test on the encoded form would skip the whole gate.
+    if (matchablePath(req.path).replace(/\/+/g, "/").startsWith("/__dev")) {
       const denial = devRequestDenial(req);
       if (denial) { res.json({ ok: false, error: denial.error }, denial.status); return; }
     }

@@ -29,6 +29,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { Router, defaultRouter, startServer } from "../packages/core/src/index.ts";
+import { decodePercent, matchablePath } from "../packages/core/src/routePath.ts";
 import { freePort } from "./freePort.ts";
 
 delete process.env.TINA4_DEBUG;
@@ -157,6 +158,15 @@ try {
     defaultRouter.methodsAllowedForPath("/rp/caf%C3%A9").includes("GET"),
     `(${defaultRouter.methodsAllowedForPath("/rp/caf%C3%A9").join(",")})`);
   assert("Allow ignores a trailing %0A", defaultRouter.methodsAllowedForPath("/rp/admin%0A").length === 0);
+
+  console.log("\n=== the decoding helpers themselves ===\n");
+  assert("matchablePath keeps %2F and %25 (either case) encoded",
+    matchablePath("/a%2Fb%2fc%25d%41") === "/a%2Fb%2fc%25dA", matchablePath("/a%2Fb%2fc%25d%41"));
+  assert("matchablePath leaves an unencoded path untouched", matchablePath("/plain/path") === "/plain/path");
+  assert("decodePercent leaves + alone", decodePercent("a+b") === "a+b");
+  assert("decodePercent decodes a multi-byte UTF-8 run", decodePercent("caf%C3%A9") === "café");
+  assert("decodePercent replaces invalid UTF-8 and never throws", decodePercent("%FF") === String.fromCharCode(0xfffd));
+  assert("decodePercent keeps a malformed escape as written", decodePercent("%zz%A") === "%zz%A");
 } finally {
   server.close();
   try { rmSync(SCRATCH_DIR, { recursive: true, force: true }); } catch {}
