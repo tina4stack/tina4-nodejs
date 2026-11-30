@@ -49,6 +49,46 @@ function coerceParam(raw: string, type: string | undefined): string | number {
 }
 
 /**
+ * The two escapes that stay encoded while a path is matched: an encoded "/"
+ * must stay inside its segment (`/f/a%2Fb` is ONE segment, so it can never
+ * reach `/f/{x}/{y}`), and an encoded "%" must not become the start of a new
+ * escape (`%252F` is the text `%2F`, never a slash).
+ */
+const KEPT_ESCAPES = /(%2[fF]|%25)/;
+
+/** A run of one or more percent-escapes, decoded together as UTF-8. */
+const ESCAPE_RUN = /(?:%[0-9A-Fa-f]{2})+/g;
+
+/**
+ * Decode every well-formed percent-escape in `text` as UTF-8. Never throws:
+ * an invalid UTF-8 sequence becomes U+FFFD and a malformed escape ("%A",
+ * "%zz") stays as written. "+" is a literal plus in a path, never a space.
+ * Same result as Python's `unquote` / PHP's `rawurldecode`.
+ */
+function decodePercent(text: string): string {
+  if (!text.includes("%")) return text;
+  return text.replace(ESCAPE_RUN, (run) => Buffer.from(run.replace(/%/g, ""), "hex").toString("utf8"));
+}
+
+/**
+ * The form of a request path that route patterns are matched against.
+ *
+ * `path` is the path as the URL parser left it, still percent-encoded. Every
+ * escape is decoded EXCEPT %2F and %25, so a literal route reads naturally
+ * (`/caf%C3%A9` reaches `/café`, `/two%20words` reaches `/two words`) while an
+ * encoded slash can never cross a segment boundary. Each captured parameter
+ * is then decoded exactly once by {@link decodePercent}. Same rule as
+ * tina4-php and tina4-python.
+ */
+function matchablePath(path: string): string {
+  if (!path.includes("%")) return path;
+  return path
+    .split(KEPT_ESCAPES)
+    .map((piece, i) => (i % 2 ? piece : decodePercent(piece)))
+    .join("");
+}
+
+/**
  * Join a route-group prefix with a route's own path.
  *
  * Feature 32 (RG-DEC-01): ports PHP's normalization grammar verbatim
@@ -392,8 +432,9 @@ export class Router {
    * the trailing slash. Returning the de-slashed pattern lets callers issue
    * a 308 redirect instead of a hard 404 — Python parity.
    */
-  match(method: string, path: string): MatchResult | null {
+  match(method: string, rawPath: string): MatchResult | null {
     const upperMethod = method.toUpperCase();
+    const path = matchablePath(rawPath);
 
     // Try exact method first, then ANY routes are already registered under each method
     const routes = this.routes.get(upperMethod);
@@ -439,7 +480,8 @@ export class Router {
    * OPTIONS is appended whenever any method exists for the path (the
    * framework auto-handles OPTIONS).
    */
-  methodsAllowedForPath(path: string): string[] {
+  methodsAllowedForPath(rawPath: string): string[] {
+    const path = matchablePath(rawPath);
     const order = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
     const seen = new Set<string>();
     for (const m of order) {
@@ -456,15 +498,17 @@ export class Router {
     return order.filter((m) => seen.has(m));
   }
 
-  /** Inner match against a list of compiled routes, no trailing-slash logic. */
+  /**
+   * Inner match against a list of compiled routes, no trailing-slash logic.
+   * `path` is already the {@link matchablePath}; each capture is decoded once.
+   */
   private matchRoute(routes: CompiledRoute[], path: string): MatchResult | null {
     for (const route of routes) {
       const match = route.regex.exec(path);
       if (match) {
         const params: Record<string, string | number> = {};
         for (let i = 0; i < route.paramNames.length; i++) {
-          const raw = decodeURIComponent(match[i + 1]);
-          params[route.paramNames[i]] = coerceParam(raw, route.paramTypes[i]);
+          params[route.paramNames[i]] = coerceParam(decodePercent(match[i + 1]), route.paramTypes[i]);
         }
         return {
           handler: route.handler,
@@ -590,8 +634,11 @@ export class Router {
    * matched and `connection.params` was always empty.)
    */
   matchWebSocketWithParams(
-    pathname: string,
+    rawPathname: string,
   ): { route: WebSocketRouteDefinition; params: Record<string, string> } | null {
+    // Same rule as HTTP routes: match the decoded-except-%2F/%25 path, then
+    // decode each captured parameter exactly once.
+    const pathname = matchablePath(rawPathname);
     for (const route of this.wsRoutes) {
       if (route.pattern === pathname) return { route, params: {} };
       const { regex, paramNames } = this.compilePattern(route.pattern);
@@ -599,7 +646,7 @@ export class Router {
       if (match) {
         const params: Record<string, string> = {};
         paramNames.forEach((name, i) => {
-          params[name] = match[i + 1];
+          params[name] = decodePercent(match[i + 1]);
         });
         return { route, params };
       }
