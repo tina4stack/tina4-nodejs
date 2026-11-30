@@ -6,11 +6,13 @@ License, v. 2.0. If a copy of the MPL was not distributed with this
 file, You can obtain one at https://mozilla.org/MPL/2.0/.
 */
 
+import { isUtf8 } from "node:buffer";
 import { readFileSync, realpathSync, statSync, type Stats } from "node:fs";
 import { join, extname, sep } from "node:path";
 import { gzipSync } from "node:zlib";
 import type { Tina4Request, Tina4Response } from "./types.js";
 import { etagMatches } from "./etag.js";
+import { decodePercent } from "./router.js";
 
 /** Content-type prefixes that benefit from gzip. Mirrors the Python master's `_is_compressible`. */
 const COMPRESSIBLE_PREFIXES = [
@@ -51,21 +53,8 @@ export function tryServeStatic(
   req: Tina4Request,
   res: Tina4Response
 ): boolean {
-  // Prefer req.path (always path-only, set by createRequest). Fall back to
-  // parsing req.url for hand-rolled request objects in unit tests.
-  let pathname = req.path;
-  if (!pathname) {
-    const raw = req.url ?? "/";
-    pathname = raw.startsWith("http")
-      ? new URL(raw).pathname
-      : raw.split("?")[0];
-  }
-
-  // Security: refuse an up-level segment or a dotfile before touching the FS
-  // (defense in depth; the realpath confinement below is what actually stops a
-  // symlink escape). This also blocks the sibling-prefix vector reachable via the
-  // malformed-URL fallback, since that path carries `..` too.
-  if (hasHiddenSegment(pathname)) return false;
+  const lookup = requestLookupPath(req);
+  if (lookup === null) return false;
 
   // Resolve the real static root ONCE. Resolving the dir AND the file keeps them
   // consistent when the temp/base path itself is a symlink (e.g. macOS
@@ -79,8 +68,8 @@ export function tryServeStatic(
 
   // Try exact file match, then index.html for directory requests
   const candidates = [
-    join(staticDir, pathname),
-    join(staticDir, pathname, "index.html"),
+    join(staticDir, lookup),
+    join(staticDir, lookup, "index.html"),
   ];
 
   for (const filePath of candidates) {
@@ -154,6 +143,64 @@ export function tryServeStatic(
   }
 
   return false;
+}
+
+/**
+ * The path a request asks for under a static dir, decoded for the filesystem,
+ * or null when it must not be looked up at all.
+ *
+ * Files are looked up by the DECODED path (a file named "my file.pdf" is
+ * requested as /my%20file.pdf), and every check runs on it, so an encoded
+ * "..", "/", backslash or "." is refused like a literal one.
+ */
+function requestLookupPath(req: Tina4Request): string | null {
+  // Prefer req.path (always path-only, set by createRequest). Fall back to
+  // parsing req.url for hand-rolled request objects in unit tests.
+  let pathname = req.path;
+  if (!pathname) {
+    const raw = req.url ?? "/";
+    pathname = raw.startsWith("http")
+      ? new URL(raw).pathname
+      : raw.split("?")[0];
+  }
+
+  const lookup = staticLookupPath(pathname);
+  if (lookup === null) return null;
+
+  // Security: refuse an up-level segment or a dotfile before touching the FS
+  // (defense in depth; the realpath confinement in tryServeStatic is what
+  // actually stops a symlink escape). This also blocks the sibling-prefix vector
+  // reachable via the malformed-URL fallback, since that path carries `..` too.
+  // A backslash is a separator to path.join on Windows, so it splits segments
+  // here as well.
+  if (hasHiddenSegment(lookup.replace(/\\/g, "/"))) return null;
+  return lookup;
+}
+
+/** Any escape run, checked as one UTF-8 byte sequence. */
+const ESCAPE_RUN = /(?:%[0-9A-Fa-f]{2})+/g;
+
+/** ASCII control characters (C0 and DEL): never part of a servable file name. */
+const CONTROL_CHARACTER = /[\x00-\x1F\x7F]/;
+
+/**
+ * The form of a request path that names a file: percent-decoded ONCE, with "+"
+ * kept as "+" (a literal plus in a path, never a space). Returns null when the
+ * decoded path holds invalid UTF-8 or a control character (NUL, CR, LF, ...):
+ * such a path never names a servable file. Same rule as tina4-php
+ * (`StaticFiles::decodeRequestPath`) and tina4-ruby (`static_lookup_path`).
+ *
+ * Every traversal, dotfile and Swagger-gate check must run on THIS form, never
+ * on the raw path, or an escape (`%2e`, `%2F`, `%5C`, `sw%61gger`) slips past it.
+ */
+export function staticLookupPath(rawPath: string): string | null {
+  // decodePercent repairs invalid UTF-8 to U+FFFD, which is itself a legal file
+  // name character, so the bytes are checked first and refused instead.
+  for (const run of rawPath.match(ESCAPE_RUN) ?? []) {
+    if (!isUtf8(Buffer.from(run.replace(/%/g, ""), "hex"))) return null;
+  }
+  const decoded = decodePercent(rawPath);
+  return CONTROL_CHARACTER.test(decoded) ? null : decoded;
 }
 
 /**
