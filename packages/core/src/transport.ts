@@ -17,7 +17,8 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  *    canonical security headers (no HSTS - it is written before the scheme is
  *    known);
  *  - TINA4_MAX_REQUEST_HEADER caps the head (431) and TINA4_REQUEST_TIMEOUT
- *    answers a request that stalls part-way (408);
+ *    answers a request that stalls part-way (408) and closes a keep-alive
+ *    connection left idle between requests;
  *  - a declared body over TINA4_MAX_UPLOAD_SIZE is refused before any of it is
  *    read, and a refused upload is closed - node:http would otherwise read and
  *    discard the rest of it to keep the connection alive;
@@ -365,5 +366,11 @@ export function createTina4HttpServer(handler: (req: IncomingMessage, res: Serve
     return handler(req, res);
   });
   server.on("clientError", onClientError);
+  // Silence BETWEEN two requests is an idle keep-alive connection, closed
+  // quietly after TINA4_REQUEST_TIMEOUT, and 0 leaves it open (ADR-0068 3a),
+  // as Python, PHP and Ruby do. node:http's own 5s default closed it whatever
+  // the setting said. It does not race headersTimeout: node:http times a head
+  // only once its first byte has arrived, so an idle connection is never 408.
+  server.keepAliveTimeout = idleSeconds * 1000;
   return server;
 }
