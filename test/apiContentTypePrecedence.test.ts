@@ -32,9 +32,9 @@ function assert(name: string, condition: boolean, detail = "") {
     console.log(`  \x1b[32mPASS\x1b[0m ${name}`);
     pass++;
   } else {
-    // The detail can carry header values the test server received: strip CR/LF
-    // so a value can never forge an extra log line.
-    console.log(`  \x1b[31mFAIL\x1b[0m ${name} ${detail.replace(/[\r\n]+/g, " ")}`);
+    // Report the label only: the detail carries header values the test server
+    // received (tokens, cookies), which must never reach a log line.
+    console.log(`  \x1b[31mFAIL\x1b[0m ${name}${detail ? " (values withheld)" : ""}`);
     fail++;
   }
 }
