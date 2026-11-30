@@ -2323,7 +2323,10 @@ export async function startServer(config?: Tina4Config): Promise<{
       pattern: "/__frond/live/{name}",
       handler: (req: any, res: any) => {
         const { status, body } = Frond.respondLive(req, String(req.params?.name ?? ""));
-        return res.html(body, status);
+        // Only a rendered fragment is HTML. A 404 echoes the URL-decoded name,
+        // so it goes out as text/plain (parity with Python/PHP) - as text/html
+        // it reflected caller-supplied markup on the app's own origin.
+        return status === 200 ? res.html(body, status) : res.text(body, status);
       },
       meta: {
         summary: "Frond live block refresh",

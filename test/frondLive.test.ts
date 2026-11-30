@@ -14,6 +14,12 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  * Run with: npx tsx test/frondLive.test.ts
  */
 import { Frond } from "../packages/frond/src/index.ts";
+import { startServer } from "../packages/core/src/index.ts";
+import http from "node:http";
+import { mkdtempSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { freePort } from "./freePort.ts";
 
 let passed = 0;
 let failed = 0;
@@ -163,6 +169,41 @@ Frond.clearRegistry();
 
 Frond.clearRegistry();
 assert("pushLive unknown -> null", Frond.pushLive("ghost", {}) === null);
+
+// ── the real route, production mode ───────────────────────────
+// GET /__frond/live/{name} is always on, so its 404 must not reflect the
+// (URL-decoded) name as markup. PHP and Python answer the 404 as text/plain;
+// Node answered text/html, so /__frond/live/<img src=x onerror=...> came back
+// as live HTML on the app's own origin.
+console.log("\n--- /__frond/live over a real server (debug off) ---");
+{
+  const saved = { debug: process.env.TINA4_DEBUG, secret: process.env.TINA4_SECRET, log: process.env.TINA4_LOG_LEVEL };
+  process.env.TINA4_DEBUG = "false";
+  process.env.TINA4_SECRET = "frond-live-probe-secret-0123456789abcdef";
+  process.env.TINA4_LOG_LEVEL = "NONE";
+  const dir = mkdtempSync(join(tmpdir(), "tina4-frond-live-"));
+  const port = await freePort();
+  const server = await startServer({
+    port, routesDir: join(dir, "src/routes"), modelsDir: join(dir, "src/models"),
+    staticDir: join(dir, "public"),
+  });
+  const get = (path: string) => new Promise<{ status: number; type: string; body: string }>((done, fail) => {
+    http.get({ host: "127.0.0.1", port, path }, (res) => {
+      let body = "";
+      res.on("data", (c) => (body += c));
+      res.on("end", () => done({ status: res.statusCode ?? 0, type: String(res.headers["content-type"] ?? ""), body }));
+    }).on("error", fail);
+  });
+  const r = await get("/__frond/live/%3Cimg%20src%3Dx%20onerror%3Dalert(1)%3E");
+  assert("an unknown live name is a 404", r.status === 404);
+  assert("an unknown live name is echoed as plain text never as html",
+    r.type.startsWith("text/plain") && !r.type.includes("html"));
+  server.close();
+  rmSync(dir, { recursive: true, force: true });
+  for (const [key, value] of [["TINA4_DEBUG", saved.debug], ["TINA4_SECRET", saved.secret], ["TINA4_LOG_LEVEL", saved.log]] as const) {
+    if (value === undefined) delete process.env[key]; else process.env[key] = value;
+  }
+}
 
 // ── Summary ───────────────────────────────────────────────────
 Frond.clearRegistry();
