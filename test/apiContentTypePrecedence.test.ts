@@ -18,6 +18,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  * Run with: npx tsx test/apiContentTypePrecedence.test.ts
  */
 import { Api } from "../packages/core/src/api.ts";
+import type { ApiOptions, ApiResult, ApiTransport } from "../packages/core/src/api.ts";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 
@@ -166,6 +167,79 @@ expectOnly("authorization", "one line: bearer token replaces a configured author
   await jar.post("/x", "hi");
   expectOnly("cookie", "one line: cookie jar replaces a configured cookie in any case", ["jar=1"]);
 }
+
+// The merged headers OBJECT must also hold one key per name (any case), so a
+// user-supplied transport sees exactly what goes on the wire. This transport is
+// the public `transport` option: it records the headers it is handed, then
+// performs the real request with node:http against the loopback server.
+const handed: Record<string, string>[] = [];
+const forwardingTransport: ApiTransport = (method, url, headers, body) => new Promise<ApiResult>((resolve) => {
+  handed.push({ ...headers });
+  const req = http.request(url, { method, headers }, (res) => {
+    const chunks: Buffer[] = [];
+    res.on("data", (c: Buffer) => chunks.push(c));
+    res.on("end", () => {
+      const out: Record<string, string> = {};
+      for (const [k, v] of Object.entries(res.headers)) if (v !== undefined) out[k] = Array.isArray(v) ? v.join(", ") : v;
+      resolve({ http_code: res.statusCode ?? null, body: Buffer.concat(chunks).toString("utf-8"), headers: out, error: null });
+    });
+  });
+  req.on("error", (e) => resolve({ http_code: null, body: null, headers: {}, error: e.message }));
+  if (body) req.write(body);
+  req.end();
+});
+function transportApi(opts: ApiOptions = {}) {
+  return new Api(base, { ...opts, transport: forwardingTransport });
+}
+/** One key named `name` (any case) in the last handed object, and that value alone on the wire. */
+function expectHanded(label: string, name: string, check: (value: string) => boolean) {
+  const keys = Object.keys(handed[handed.length - 1]).filter((k) => k.toLowerCase() === name);
+  const value = keys.length === 1 ? handed[handed.length - 1][keys[0]] : "";
+  const wire = rawAll(name);
+  assert(`transport: ${label}`, keys.length === 1 && check(value) && wire.length === 1 && wire[0] === value,
+    `handed ${keys.length} key(s), wire ${wire.length} line(s)`);
+}
+
+await transportApi({ headers: { "content-type": "text/plain" } }).post("/x", "a=b", FORM);
+expectHanded("explicit contentType replaces a configured content-type", "content-type", (v) => v === FORM);
+await transportApi({ headers: { "content-type": "text/plain" } }).post("/x", "hi");
+expectHanded("configured lowercase content-type is kept once", "content-type", (v) => v === "text/plain");
+await transportApi({ headers: { "user-agent": "probe/1" } }).post("/x", "hi");
+expectHanded("configured user-agent replaces the default", "user-agent", (v) => v === "probe/1");
+await transportApi({ bearerToken: "synthetic-token", headers: { authorization: "Basic c3ludGg6ZXRpYw==" } }).post("/x", "hi");
+expectHanded("bearer token replaces a configured authorization", "authorization", (v) => v === "Bearer synthetic-token");
+{
+  const jar = transportApi({ headers: { cookie: "configured=1" }, cookies: true });
+  await jar.get("/set-cookie");
+  await jar.post("/x", "hi");
+  expectHanded("cookie jar replaces a configured cookie", "cookie", (v) => v === "jar=1");
+}
+await transportApi({ headers: { "content-length": "999" } }).post("/x", "hi");
+expectHanded("body length replaces a configured content-length", "content-length", (v) => v === "2");
+await transportApi({ headers: { "content-type": "text/plain" } }).upload("/x", { fileBytes: Buffer.from("data"), filename: "a.txt" });
+expectHanded("upload multipart replaces a configured content-type", "content-type", (v) => v.startsWith("multipart/form-data; boundary="));
+await transportApi({ headers: { "CONTENT-TYPE": "text/plain" } }).upload("/x", {
+  fileBytes: Buffer.from("data"), filename: "a.txt", headers: { "content-type": "multipart/mixed; boundary=x" },
+});
+expectHanded("upload per-call content-type replaces multipart", "content-type", (v) => v === "multipart/mixed; boundary=x");
+{
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = mkdtempSync(join(tmpdir(), "tina4-ct-"));
+  try {
+    await transportApi({ headers: { "user-agent": "probe/1" } }).download("/x", join(dir, "out"));
+    expectHanded("download: configured user-agent replaces the default", "user-agent", (v) => v === "probe/1");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+await transportApi({ headers: { "x-tenant": "a", "X-Tenant": "b" } }).post("/x", "hi");
+expectHanded("one configured name given in two cases collapses to the last", "x-tenant", (v) => v === "b");
+assert("transport: no handed object ever holds a name twice", handed.every((h) => {
+  const names = Object.keys(h).map((k) => k.toLowerCase());
+  return new Set(names).size === names.length;
+}), `checked ${handed.length} request(s)`);
 
 await new Promise<void>((resolve) => server.close(() => resolve()));
 

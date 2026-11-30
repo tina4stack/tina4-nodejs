@@ -345,10 +345,22 @@ function isSuccessStatus(code: number | null): boolean {
  */
 function labelBody(headers: Record<string, string>, contentType: string | undefined): void {
     if (contentType) {
-        deleteHeaderCaseInsensitive(headers, "content-type");
-        headers["Content-Type"] = contentType;
+        setHeaderCaseInsensitive(headers, "Content-Type", contentType);
     } else if (!Object.keys(headers).some((key) => key.toLowerCase() === "content-type")) {
         headers["Content-Type"] = "application/json";
+    }
+}
+
+/** Set `name` on `headers`, replacing a header of that name in any case. */
+function setHeaderCaseInsensitive(headers: Record<string, string>, name: string, value: string): void {
+    deleteHeaderCaseInsensitive(headers, name);
+    headers[name] = value;
+}
+
+/** Merge `over` onto `headers`, each name replacing its match in any case. */
+function mergeHeadersCaseInsensitive(headers: Record<string, string>, over: Record<string, string>): void {
+    for (const [name, value] of Object.entries(over)) {
+        setHeaderCaseInsensitive(headers, name, value);
     }
 }
 
@@ -1068,7 +1080,10 @@ export class Api {
         extraHeaders?: Record<string, string>,
         targetUrl?: string,
     ): { headers: Record<string, string>; data: Buffer | undefined } {
-        const headers: Record<string, string> = { "User-Agent": `Tina4/${TINA4_VERSION}`, ...this.configuredHeadersFor(targetUrl) };
+        // One key per header name (case-insensitive) throughout, so a transport
+        // is handed exactly what goes on the wire.
+        const headers: Record<string, string> = { "User-Agent": `Tina4/${TINA4_VERSION}` };
+        mergeHeadersCaseInsensitive(headers, this.configuredHeadersFor(targetUrl));
         // Attach the configured Authorization / Cookie ONLY when the request
         // target is same-origin as the configured base. A path that is itself
         // an absolute off-origin URL (e.g. get("http://evil/x")) otherwise
@@ -1076,14 +1091,14 @@ export class Api {
         // the same cross-origin strip already applied to followed redirects.
         const sameOriginAsBase = targetUrl === undefined || sameOrigin(targetUrl, this.baseUrl);
         if (this.authHeader && sameOriginAsBase) {
-            headers["Authorization"] = this.authHeader;
+            setHeaderCaseInsensitive(headers, "Authorization", this.authHeader);
         }
 
         // Cookie jar: attach the accumulated Cookie header when enabled.
         if (this.cookiesEnabled && sameOriginAsBase) {
             const cookieHeader = this.cookieHeader();
             if (cookieHeader) {
-                headers["Cookie"] = cookieHeader;
+                setHeaderCaseInsensitive(headers, "Cookie", cookieHeader);
             }
         }
 
@@ -1097,11 +1112,11 @@ export class Api {
                 // Objects and anything else are sent as JSON
                 data = Buffer.from(JSON.stringify(body), "utf-8");
             }
-            headers["Content-Length"] = String(data.length);
+            setHeaderCaseInsensitive(headers, "Content-Length", String(data.length));
         }
 
         if (extraHeaders) {
-            Object.assign(headers, extraHeaders);
+            mergeHeadersCaseInsensitive(headers, extraHeaders);
         }
         if (data) {
             labelBody(headers, contentType);
