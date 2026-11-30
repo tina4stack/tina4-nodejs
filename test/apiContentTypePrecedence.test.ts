@@ -37,12 +37,17 @@ function assert(name: string, condition: boolean, detail = "") {
 }
 
 let received: { contentType?: string; body: string } = { body: "" };
+// Every value of a header name (any case) as it arrived; rawHeaders keeps duplicates.
+let rawAll: (name: string) => string[] = () => [];
 const server = http.createServer((req, res) => {
   const chunks: Buffer[] = [];
   req.on("data", (c: Buffer) => chunks.push(c));
   req.on("end", () => {
     received = { contentType: req.headers["content-type"], body: Buffer.concat(chunks).toString("utf-8") };
-    res.writeHead(200, { "Content-Type": "application/json" });
+    const raw = req.rawHeaders;
+    rawAll = (name) => raw.flatMap((v, i) => (i % 2 === 0 && v.toLowerCase() === name ? [raw[i + 1]] : []));
+    const extra: Record<string, string> = req.url === "/set-cookie" ? { "Set-Cookie": "jar=1" } : {};
+    res.writeHead(200, { "Content-Type": "application/json", ...extra });
     res.end("{}");
   });
 });
@@ -120,6 +125,47 @@ await new Api(base).upload("/x", {
   fileBytes: Buffer.from("data"), filename: "a.txt", headers: { "Content-Type": "multipart/mixed; boundary=x" },
 });
 expectType("upload: per-call header still overrides multipart", "multipart/mixed; boundary=x");
+
+// Header names are case-insensitive: the same name in two cases must go out as
+// ONE line on every send path (asserted on every raw value received).
+function expectOnly(name: string, label: string, expected: string[]) {
+  const got = rawAll(name);
+  assert(label, JSON.stringify(got) === JSON.stringify(expected), `got ${got.length} line(s)`);
+}
+await new Api(base, { headers: { "content-type": "text/plain" } })
+  .upload("/x", { fileBytes: Buffer.from("data"), filename: "a.txt" });
+assert("one line: upload multipart replaces a configured content-type in any case",
+  rawAll("content-type").length === 1 && rawAll("content-type")[0].startsWith("multipart/form-data; boundary="),
+  `got ${rawAll("content-type").length} line(s)`);
+await new Api(base, { headers: { "CONTENT-TYPE": "text/plain" } }).upload("/x", {
+  fileBytes: Buffer.from("data"), filename: "a.txt", headers: { "content-type": "multipart/mixed; boundary=x" },
+});
+expectOnly("content-type", "one line: upload per-call content-type replaces multipart in any case", ["multipart/mixed; boundary=x"]);
+await drain(new Api(base, { headers: { "content-type": "text/plain" } })
+  .streamBytes("/x", { method: "POST", body: "hi", headers: { "Content-Type": "text/csv" } }));
+expectOnly("content-type", "one line: stream per-call header replaces a configured one in another case", ["text/csv"]);
+{
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = mkdtempSync(join(tmpdir(), "tina4-ct-"));
+  try {
+    await new Api(base, { headers: { "content-type": "text/plain" } }).download("/x", join(dir, "out"));
+    expectOnly("content-type", "one line: download sends a configured lowercase content-type once", ["text/plain"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+await new Api(base, { headers: { "user-agent": "probe/1" } }).post("/x", "hi");
+expectOnly("user-agent", "one line: configured user-agent in any case replaces the default", ["probe/1"]);
+await new Api(base, { bearerToken: "synthetic-token", headers: { authorization: "Basic c3ludGg6ZXRpYw==" } }).post("/x", "hi");
+expectOnly("authorization", "one line: bearer token replaces a configured authorization in any case", ["Bearer synthetic-token"]);
+{
+  const jar = new Api(base, { headers: { cookie: "configured=1" }, cookies: true });
+  await jar.get("/set-cookie");
+  await jar.post("/x", "hi");
+  expectOnly("cookie", "one line: cookie jar replaces a configured cookie in any case", ["jar=1"]);
+}
 
 await new Promise<void>((resolve) => server.close(() => resolve()));
 
