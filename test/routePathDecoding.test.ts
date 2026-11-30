@@ -29,7 +29,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { Router, defaultRouter, startServer } from "../packages/core/src/index.ts";
-import { decodePercent, matchablePath } from "../packages/core/src/routePath.ts";
+import { decodePercent, matchablePath } from "../packages/core/src/router.ts";
 import { freePort } from "./freePort.ts";
 
 delete process.env.TINA4_DEBUG;

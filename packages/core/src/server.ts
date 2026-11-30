@@ -19,8 +19,7 @@ import cluster from "node:cluster";
 import os from "node:os";
 import type { Socket } from "node:net";
 import type { Tina4Config, Tina4Request, Tina4Response } from "./types.js";
-import { Router, defaultRouter, runRouteMiddlewares } from "./router.js";
-import { matchablePath } from "./routePath.js";
+import { Router, defaultRouter, runRouteMiddlewares, matchablePath } from "./router.js";
 import { enforceRouteAuth } from "./authGate.js";
 import { discoverRoutes } from "./routeDiscovery.js";
 import {
