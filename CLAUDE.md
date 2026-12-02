@@ -1502,6 +1502,7 @@ When adding new features, add a corresponding `test/<feature>.test.ts` file.
 - **Frond pre-compilation**: 2.8x template render improvement
 - **QueryBuilder** with NoSQL/MongoDB support (`toMongo()`)
 - **WebSocket backplane** (Redis/NATS pub/sub) for horizontal scaling — wired for real: local-first resilient delivery, then publish a `{src,kind,exclude,room,path,text|b64}` envelope to the `tina4:ws` channel (cross-framework wire shape); subscribe relays directly with an origin guard (no own-echo) and never re-publishes. Origin allow-list (`TINA4_WS_ALLOWED_ORIGINS`), idle reaper (`TINA4_WS_IDLE_TIMEOUT`), and slow-client drop (`TINA4_WS_MAX_BACKLOG`) — all opt-in/non-breaking
+- **WebSocket frame size limit** — `TINA4_WS_MAX_FRAME_SIZE` (default `1048576`, 1 MiB; same setting and default as Python and PHP). `parseFrame(data, maxPayload)` throws `FrameLengthError` for a declared payload length past the limit, or a 64-bit length with the most significant bit set (RFC 6455 section 5.2), on the frame header before the payload is buffered. Every server path (`WebSocketServer`, `serveWebSocketRoute` - the integrated server and realtime mounts - and `devReloadWs`) reads client frames through `nextClientFrame`, which logs a warning and closes that connection. Locked by `test/websocketFrameLimit.test.ts`.
 - **SameSite=Lax** default on session cookies (`TINA4_SESSION_SAMESITE`)
 - **`tina4 deploy docker`** generates Dockerfile and .dockerignore
 - **Gallery**: 7 interactive examples with Try It deploy at `/_dev/`
