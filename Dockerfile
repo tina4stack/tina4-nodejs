@@ -61,7 +61,7 @@
 # network at start.
 # ---------------------------------------------------------------------------
 
-FROM node:24-alpine AS build
+FROM node:24-alpine3.23 AS build
 WORKDIR /build
 
 # Framework first: dependencies resolve from the manifests alone, so this layer
@@ -174,7 +174,7 @@ RUN set -eux; \
       const out={name:j.name,version:j.version,private:true,type:'module',dependencies:deps}; \
       fs.writeFileSync('/flat/package.json', JSON.stringify(out,null,2)+'\n')"
 
-FROM node:24-alpine
+FROM node:24-alpine3.23
 COPY LICENSE NOTICE COMMERCIAL-LICENSE.md /usr/share/licenses/tina4/
 
 WORKDIR /app

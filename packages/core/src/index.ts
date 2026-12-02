@@ -99,6 +99,7 @@ export {
   WebSocketServer,
   devReloadWs,
   computeAcceptKey, parseUpgradeHeaders, buildFrame, parseFrame, originAllowed,
+  maxFrameSize, DEFAULT_MAX_FRAME_SIZE, FrameLengthError,
   wsToken, wsAuthorized, offeredBearerSubprotocol, serveWebSocketRoute, wsRouteManager,
   OP_TEXT, OP_BINARY, OP_CLOSE, OP_PING, OP_PONG,
   CLOSE_NORMAL, CLOSE_GOING_AWAY, CLOSE_PROTOCOL_ERROR, CLOSE_POLICY_VIOLATION,
