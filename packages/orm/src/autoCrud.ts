@@ -320,19 +320,25 @@ export function generateCrudRoutes(models: DiscoveredModel[], options: AutoCrudO
         const values = Object.values(dbBody);
         const placeholders = columns.map(() => "?").join(", ");
 
-        // Non-SQLite engines can't read a plain INSERT's auto-id back via
-        // lastInsertId(); RETURNING the PK column lets us recover it. SQLite
-        // tolerates RETURNING but we still prefer its lastId below.
-        const isSqlite = adapter.constructor.name === "SQLiteAdapter";
+        // The generated key comes back three ways, as in BaseModel.save():
+        // PostgreSQL and Firebird take a trailing RETURNING, MSSQL an OUTPUT
+        // INSERTED clause before VALUES, and SQLite / MySQL report it through
+        // lastInsertId(). The engine comes from getDatabaseType(): getAdapter()
+        // hands back the CachedDatabaseAdapter wrapper, whose class name never
+        // names the engine (and a bundler may rename it - tina4-nodejs#227).
+        // Reading the class name sent RETURNING to every engine, which MySQL
+        // and MSSQL reject, so POST answered 500 on both.
+        const engine = adapter.getDatabaseType?.() ?? "sqlite";
+        const returning = engine === "postgres" || engine === "firebird" ? ` RETURNING ${q(pkColumn)}` : "";
+        const output = engine === "mssql" ? ` OUTPUT INSERTED.${q(pkColumn)}` : "";
         const insertSql =
-          `INSERT INTO ${q(tableName)} (${columns.map((c) => q(c)).join(", ")}) VALUES (${placeholders})` +
-          (isSqlite ? "" : ` RETURNING ${q(pkColumn)}`);
+          `INSERT INTO ${q(tableName)} (${columns.map((c) => q(c)).join(", ")})${output} VALUES (${placeholders})${returning}`;
 
         const insertResult = await adapterExecute(adapter, insertSql, values);
 
-        // Recover the new PK: SQLite via lastInsertId(); others via RETURNING.
-        let lastId: unknown = isSqlite ? adapter.lastInsertId() : null;
-        if (lastId === null && insertResult && typeof insertResult === "object") {
+        // Recover the new PK from the returned row, else lastInsertId().
+        let lastId: unknown = null;
+        if (insertResult && typeof insertResult === "object") {
           const rrows = (insertResult as any).rows;
           if (Array.isArray(rrows) && rrows[0]) {
             lastId = rrows[0][pkColumn] ?? rrows[0].id ?? null;
