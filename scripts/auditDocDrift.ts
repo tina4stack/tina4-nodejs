@@ -28,9 +28,9 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  *   npx tsx scripts/auditDocDrift.ts            # report (exit 0)
  *   npx tsx scripts/auditDocDrift.ts --strict   # CI gate (exit 1 on drift)
  */
-import { readFileSync, existsSync } from "node:fs";
+import { readFileSync, existsSync, realpathSync } from "node:fs";
 import { join, dirname } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
@@ -235,6 +235,8 @@ function main(): number {
   return 0;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+let entry = process.argv[1] ?? "";
+try { entry = realpathSync(entry); } catch { /* keep the literal path */ }
+if (entry && import.meta.url === pathToFileURL(entry).href) {
   process.exitCode = main();
 }

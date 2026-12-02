@@ -2307,7 +2307,8 @@ function generateSeeder(name: string, flags: Record<string, string | boolean>): 
     `e.g. return { email: (f) => f.email(), status: "active" }; ground: tina4_context("seed ORM model with FakeData", "nodejs")`,
   );
 
-  const content = `import { pathToFileURL } from "node:url";
+  const content = `import { realpathSync } from "node:fs";
+import { pathToFileURL } from "node:url";
 import { FakeData, seedOrm, initDatabase } from "tina4-nodejs/orm";
 import ${name} from "../models/${name}.js";
 
@@ -2332,7 +2333,11 @@ export async function run(): Promise<void> {
 
 // Only seed when executed as a script (\`tina4nodejs seed\` runs it via tsx) —
 // importing this module (e.g. in a test) must NOT trigger seeding.
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+// argv[1] is the node_modules/.bin link when run through it; import.meta.url is the
+// real file, so compare real paths (a realpath failure keeps the literal path).
+let entry = process.argv[1] ?? "";
+try { entry = realpathSync(entry); } catch { /* keep the literal path */ }
+if (entry && import.meta.url === pathToFileURL(entry).href) {
   await run();
 }
 `;
