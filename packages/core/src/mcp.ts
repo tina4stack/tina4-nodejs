@@ -31,6 +31,7 @@ import { findExecutable, spawnSyncAllowingBatch } from "./batchSpawn.js";
 import { createRequire } from "node:module";
 import { randomBytes } from "node:crypto";
 import { TINA4_VERSION } from "./version.js";
+import { redactCredentials } from "./urlRedaction.js";
 
 // Synchronous CommonJS-style require that works under real ESM (where the
 // bare `require` global is undefined). Dev-tool handlers are synchronous, so
@@ -935,7 +936,9 @@ function redactEnv(key: string, value: string): string {
   if (sensitive.some((s) => key.toLowerCase().includes(s))) {
     return "***REDACTED***";
   }
-  return value;
+  // A value under an ordinary name can still carry a credential: the password
+  // in TINA4_DATABASE_URL, or a secret-valued option in its query (ADR-0113).
+  return redactCredentials(value);
 }
 
 // ── Defensive write helpers (mirrors tina4-python tools.py) ──
