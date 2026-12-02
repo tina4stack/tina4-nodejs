@@ -23,7 +23,8 @@ const sso = new Sso(options);
 assert.equal(Sso.safeReturn("/dashboard"), "/dashboard");
 assert.equal(Sso.safeReturn("https://evil.example"), "/");
 assert.throws(() => new Sso({ ...options, issuer: "http://identity.example/realm" }), SsoError);
-assert.throws(() => new Sso({ ...options, verify: "jwks" }), /cryptography capability/);
+// ADR-0114: jwks mode now configures; test/ssoJwksContract.test.ts proves the verification.
+assert.equal(new Sso({ ...options, verify: "jwks" }).verify, "jwks");
 
 const directory = mkdtempSync(join(tmpdir(), "tina4-sso-"));
 const session = new Session("file", { path: directory });

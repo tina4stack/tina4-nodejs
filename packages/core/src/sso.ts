@@ -14,6 +14,20 @@ export class SsoError extends Error {}
 
 type Json = Record<string, any>;
 
+/**
+ * A non-negative integer number of seconds: option, else env, else default.
+ * TINA4_SSO_CLOCK_SKEW (default 60) is the leeway on ID-token exp/nbf;
+ * TINA4_SSO_JWKS_MAX_AGE (default 3600) is how long fetched signing keys are trusted.
+ */
+function seconds(value: unknown, name: string, fallback: number): number {
+  const raw = value ?? process.env[name] ?? fallback;
+  const parsed = typeof raw === "string" && /^\s*\d+\s*$/.test(raw) ? Number(raw) : raw;
+  if (typeof parsed !== "number" || !Number.isInteger(parsed) || parsed < 0) {
+    throw new SsoError(`${name} must be a non-negative integer`);
+  }
+  return parsed;
+}
+
 export { liveSessionIdentity } from "./ssoIdentity.js";
 import { liveSessionIdentity } from "./ssoIdentity.js";
 
@@ -40,6 +54,10 @@ export interface SsoOptions {
   postLogoutRedirectUri?: string;
   claimMap?: Record<string, string>;
   timeout?: number;
+  /** Seconds of leeway on ID-token exp/nbf in jwks mode (TINA4_SSO_CLOCK_SKEW, default 60). */
+  clockSkew?: number;
+  /** Seconds fetched signing keys are trusted before the key set is refetched (TINA4_SSO_JWKS_MAX_AGE, default 3600). */
+  jwksMaxAge?: number;
 }
 
 export class Sso {
@@ -54,7 +72,11 @@ export class Sso {
   readonly postLogoutRedirectUri?: string;
   readonly claimMap: Record<string, string>;
   readonly timeout: number;
+  readonly clockSkew: number;
+  readonly jwksMaxAge: number;
   private metadata: Json = {};
+  /** ssoJwks.ts JwksVerifier, created on first use (typed structurally so nothing imports it eagerly). */
+  private jwksVerifier: { verify(token: unknown, nonce?: string): Promise<Json> } | null = null;
   private static mountedRouters = new WeakSet<Router>();
 
   constructor(options: SsoOptions = {}) {
@@ -67,6 +89,8 @@ export class Sso {
     this.postLogoutRedirectUri = options.postLogoutRedirectUri ?? process.env.TINA4_SSO_POST_LOGOUT_REDIRECT_URI;
     this.claimMap = options.claimMap ?? this.jsonEnv("TINA4_SSO_CLAIM_MAP", {});
     this.timeout = options.timeout ?? 10_000;
+    this.clockSkew = seconds(options.clockSkew, "TINA4_SSO_CLOCK_SKEW", 60);
+    this.jwksMaxAge = seconds(options.jwksMaxAge, "TINA4_SSO_JWKS_MAX_AGE", 3600);
     this.validateConfig();
   }
 
@@ -105,7 +129,6 @@ export class Sso {
     Sso.secureUrl(this.issuer, "issuer");
     Sso.secureUrl(this.redirectUri, "redirect URI");
     if (!["introspection", "jwks"].includes(this.verify)) throw new SsoError("TINA4_SSO_VERIFY must be introspection or jwks");
-    if (this.verify === "jwks") throw new SsoError("jwks verification requires an installed cryptography capability");
     if (this.verify === "introspection" && !this.clientSecret) throw new SsoError("introspection verification requires TINA4_SSO_CLIENT_SECRET");
     if (!Array.isArray(this.scopes) || !this.scopes.includes("openid")) throw new SsoError("TINA4_SSO_SCOPES must be a list containing openid");
   }
@@ -140,7 +163,7 @@ export class Sso {
     const result = await this.requestJson(`${this.issuer}/.well-known/openid-configuration`);
     if (result.issuer !== this.issuer) throw new SsoError("OIDC discovery issuer does not exactly match configuration");
     const required = ["authorization_endpoint", "token_endpoint"];
-    if (this.verify === "introspection") required.push("introspection_endpoint");
+    required.push(this.verify === "introspection" ? "introspection_endpoint" : "jwks_uri");
     for (const key of required) {
       if (!result[key]) throw new SsoError(`OIDC discovery is missing ${key}`);
       Sso.secureUrl(result[key], key);
@@ -192,6 +215,40 @@ export class Sso {
     return result;
   }
 
+  /**
+   * jwks mode: the ID token's verified claims (ADR-0114, ssoJwks.ts). The verifier
+   * is imported on first use, so an app that never selects jwks never loads it.
+   */
+  private async verifyIdToken(token: unknown, nonce?: string): Promise<Json> {
+    if (!this.jwksVerifier) {
+      const { JwksVerifier } = await import("./ssoJwks.js");
+      this.jwksVerifier = new JwksVerifier(this.issuer, this.clientId, this.clockSkew,
+        async () => this.requestJson((await this.discover()).jwks_uri), this.jwksMaxAge);
+    }
+    return this.jwksVerifier.verify(token, nonce);
+  }
+
+  /**
+   * Merge UserInfo over verified claims, only for the same subject (OIDC Core 5.3.2).
+   * Both modes: the subject is the ID token's (jwks) or the introspected one; an
+   * introspection response without a sub (RFC 7662 makes it optional) takes UserInfo's.
+   */
+  private async withUserinfo(claims: Json, accessToken: string, metadata: Json): Promise<Json> {
+    if (!metadata.userinfo_endpoint) return claims;
+    const info = await this.requestJson(metadata.userinfo_endpoint, undefined, accessToken);
+    if (claims.sub !== undefined && info.sub !== claims.sub) throw new SsoError("OIDC UserInfo subject does not match the verified token");
+    return { ...claims, ...info };
+  }
+
+  /** jwks mode: verify a returned ID token (no nonce) for the same subject, else keep the identity. */
+  private async refreshedIdentity(stored: Json, tokens: Json, metadata: Json): Promise<Json> {
+    if (!tokens.access_token) throw new SsoError("OIDC refresh response is incomplete");
+    if (!tokens.id_token) return stored.identity;
+    const claims = await this.verifyIdToken(tokens.id_token);
+    if (this.normalize(claims).subject !== stored.identity?.subject) throw new SsoError("OIDC refreshed ID token subject changed");
+    return this.normalize(await this.withUserinfo(claims, tokens.access_token, metadata));
+  }
+
   private claim(claims: Json, configured: string | undefined, fallback: string): any {
     let value: any = claims;
     for (const part of (configured ?? fallback).split(".")) value = value && typeof value === "object" ? value[part] : undefined;
@@ -226,10 +283,14 @@ export class Sso {
       client_id: this.clientId, code_verifier: pending.verifier,
     }, undefined, Boolean(this.clientSecret));
     if (!tokens.access_token || !tokens.id_token) throw new SsoError("OIDC token response is incomplete");
-    if (this.verify === "jwks") throw new SsoError("JWKS verification requires an installed cryptography capability");
-    const claims = await this.introspect(tokens.access_token);
-    if (!Sso.equal(Sso.jwtPayload(tokens.id_token).nonce, pending.nonce)) throw new SsoError("OIDC ID token nonce mismatch");
-    if (metadata.userinfo_endpoint) Object.assign(claims, await this.requestJson(metadata.userinfo_endpoint, undefined, tokens.access_token));
+    let claims: Json;
+    if (this.verify === "jwks") {
+      claims = await this.withUserinfo(await this.verifyIdToken(tokens.id_token, String(pending.nonce ?? "")), tokens.access_token, metadata);
+    } else {
+      claims = await this.introspect(tokens.access_token);
+      if (!Sso.equal(Sso.jwtPayload(tokens.id_token).nonce, pending.nonce)) throw new SsoError("OIDC ID token nonce mismatch");
+      claims = await this.withUserinfo(claims, tokens.access_token, metadata);
+    }
     const identity = this.normalize(claims);
     session!.regenerate();
     session!.set(Sso.SESSION_KEY, {
@@ -254,9 +315,12 @@ export class Sso {
       const tokens = await this.requestJson(metadata.token_endpoint, {
         grant_type: "refresh_token", refresh_token: stored.refresh_token, client_id: this.clientId,
       }, undefined, Boolean(this.clientSecret));
-      const claims = await this.introspect(tokens.access_token);
-      if (metadata.userinfo_endpoint) Object.assign(claims, await this.requestJson(metadata.userinfo_endpoint, undefined, tokens.access_token));
-      const identity = this.normalize(claims);
+      let identity: Json;
+      if (this.verify === "jwks") {
+        identity = await this.refreshedIdentity(stored, tokens, metadata);
+      } else {
+        identity = this.normalize(await this.withUserinfo(await this.introspect(tokens.access_token), tokens.access_token, metadata));
+      }
       session!.set(Sso.SESSION_KEY, { ...stored, identity, access_token: tokens.access_token,
         refresh_token: tokens.refresh_token ?? stored.refresh_token, id_token: tokens.id_token ?? stored.id_token,
         expires_at: expiresAt(tokens) });
