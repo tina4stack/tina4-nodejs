@@ -37,42 +37,9 @@ import {
 const ALTER_ADD_RE =
   /^\s*ALTER\s+TABLE\s+(?:"([^"]+)"|(\S+))\s+ADD\s+(?:"([^"]+)"|(\S+))/i;
 
-/**
- * Check if the adapter is a Firebird adapter.
- *
- * Detection is by the adapter's class name (`constructor.name`) — the engine
- * discriminator used throughout this package (see `engineOf`). A previous
- * duck-type check (`queryAsync` + `translateSql`) was WRONG: every async
- * adapter (Postgres/MySQL/MSSQL) exposes BOTH of those, so the Postgres
- * adapter was mis-identified as Firebird. That routed the migration-tracking
- * CREATE into the Firebird `CREATE GENERATOR` + no-default-id DDL and the
- * record INSERT into the Firebird `GEN_ID()` path — both invalid on Postgres,
- * so `migrate()` died on the FIRST migration with "syntax error" / aborted
- * transaction. Class-name detection fixes the mis-route without altering the
- * runner loop, transaction handling, or raise/return semantics.
- */
-/**
- * Unwrap a CachedDatabaseAdapter (what initDatabase() returns) to the concrete
- * underlying adapter. Engine detection keys on constructor.name, which on the
- * wrapper reads "CachedDatabaseAdapter" — so without unwrapping, every real app
- * (all of which go through initDatabase) is mis-detected as SQLite and migrate()
- * emits AUTOINCREMENT on Postgres/MySQL/MSSQL. Drills through any nesting; a raw
- * adapter passes through unchanged.
- */
-function unwrapAdapter(db: DatabaseAdapter): DatabaseAdapter {
-  let cur: unknown = db;
-  while (
-    cur &&
-    (cur as { constructor?: { name?: string } }).constructor?.name === "CachedDatabaseAdapter" &&
-    (cur as { adapter?: unknown }).adapter
-  ) {
-    cur = (cur as { adapter: unknown }).adapter;
-  }
-  return cur as DatabaseAdapter;
-}
-
+/** Check if the adapter is a Firebird adapter (see `engineOf`). */
 function isFirebirdAdapter(db: DatabaseAdapter): boolean {
-  return unwrapAdapter(db).constructor.name === "FirebirdAdapter";
+  return engineOf(db) === "firebird";
 }
 
 /**
@@ -125,20 +92,30 @@ const CREATE_TABLE_RE =
   /^\s*CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:"([^"]+)"|\[([^\]]+)\]|(\w+))/i;
 
 /**
- * Identify the database engine via the adapter's class name.
- * (constructor.name is the engine discriminator used throughout this package.)
+ * Identify the database engine from the adapter's canonical engine name,
+ * `getDatabaseType()` - the same source Python's runner uses
+ * (`db.get_database_type() or "sqlite"`). Every wrapper forwards it, so the
+ * CachedDatabaseAdapter that initDatabase() hands an app answers for the engine
+ * underneath.
  *
- * SQLite is the default for any unrecognized adapter (matches the rest of the
- * package and Python's `db.get_database_type() or "sqlite"`).
+ * It used to read `constructor.name` and unwrap the cache only when the
+ * wrapper's name was exactly "CachedDatabaseAdapter". The published esbuild
+ * bundle names that class `_CachedDatabaseAdapter`, so in every installed app
+ * the wrapper was not unwrapped, the engine fell back to SQLite, and migrate()
+ * created tina4_migration with AUTOINCREMENT on PostgreSQL, MySQL and MSSQL
+ * ("syntax error at or near AUTOINCREMENT", tina4-nodejs#227). A class name is
+ * not a contract: a bundler or minifier may change it.
+ *
+ * SQLite is the default for any unrecognized engine.
  */
 function engineOf(
   db: DatabaseAdapter,
 ): "firebird" | "mssql" | "postgres" | "mysql" | "sqlite" {
-  switch (unwrapAdapter(db).constructor.name) {
-    case "FirebirdAdapter": return "firebird";
-    case "MssqlAdapter": return "mssql";
-    case "PostgresAdapter": return "postgres";
-    case "MysqlAdapter": return "mysql";
+  switch (db.getDatabaseType?.()) {
+    case "firebird": return "firebird";
+    case "mssql": return "mssql";
+    case "postgres": return "postgres";
+    case "mysql": return "mysql";
     default: return "sqlite";
   }
 }
@@ -268,8 +245,7 @@ function buildAddColumnSql(
   colName: string,
   def: FieldDefinition,
 ): string {
-  const engine = unwrapAdapter(adapter).constructor.name;
-  const isPg = engine === "PostgresAdapter";
+  const isPg = engineOf(adapter) === "postgres";
   const typeMap: Record<string, string> = isPg
     ? { integer: "INTEGER", string: def.maxLength ? `VARCHAR(${def.maxLength})` : "VARCHAR(255)", text: "TEXT", number: "DOUBLE PRECISION", numeric: "DOUBLE PRECISION", boolean: "BOOLEAN", datetime: "TIMESTAMP" }
     : { integer: "INTEGER", string: def.maxLength ? `VARCHAR(${def.maxLength})` : "VARCHAR(255)", text: "TEXT", number: "DOUBLE PRECISION", numeric: "DOUBLE PRECISION", boolean: "INTEGER", datetime: "TIMESTAMP" };

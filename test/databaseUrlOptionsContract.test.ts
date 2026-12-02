@@ -1,0 +1,274 @@
+/*
+Copyright (c) 2026 Code Infinity
+SPDX-License-Identifier: MPL-2.0
+This Source Code Form is subject to the terms of the Mozilla Public
+License, v. 2.0. If a copy of the MPL was not distributed with this
+file, You can obtain one at https://mozilla.org/MPL/2.0/.
+*/
+
+/**
+ * Database URL query options - ADR-0113, shared contract
+ * tina4-documentation/plan/v3/fixtures/database_url_options_contract.json.
+ *
+ * A database URL's query string is connection options: parsed once, handed to
+ * the driver or refused before connecting, never part of the database name and
+ * never dropped (tina4-nodejs#229: `mssql://.../sales?encrypt=true` connected to
+ * a database called `sales?encrypt=true`, and `postgres://...?sslmode=require`
+ * connected in plain text).
+ *
+ * Pure cases need no service. The live cases run against the REAL lab
+ * PostgreSQL (TLS off), MySQL, SQL Server and Firebird - no mocks. An engine
+ * that is not reachable is a tagged SKIP, which TINA4_REQUIRE_SERVICES turns
+ * into a failure.
+ */
+import net from "node:net";
+import process from "node:process";
+import { DatabaseUrl, createAdapterFromUrl, adapterQuery } from "../packages/orm/src/index.js";
+import type { DatabaseAdapter } from "../packages/orm/src/index.js";
+
+let pass = 0;
+let fail = 0;
+function check(name: string, condition: boolean, detail = ""): void {
+  if (condition) {
+    pass++;
+    console.log(`  \x1b[32mPASS\x1b[0m ${name}`);
+  } else {
+    fail++;
+    console.log(`  \x1b[31mFAIL\x1b[0m ${name}${detail ? ` -- ${detail}` : ""}`);
+  }
+}
+
+function tcpReachable(host: string, port: number): Promise<boolean> {
+  return new Promise((res) => {
+    const socket = net.createConnection({ host, port });
+    const done = (ok: boolean) => { socket.destroy(); res(ok); };
+    socket.setTimeout(1500);
+    socket.once("connect", () => done(true));
+    socket.once("timeout", () => done(false));
+    socket.once("error", () => done(false));
+  });
+}
+
+const PG_HOST = process.env.TINA4_TEST_PG_HOST ?? "127.0.0.1";
+const PG_PORT = parseInt(process.env.TINA4_TEST_PG_PORT ?? "55432", 10);
+const PG_USER = process.env.TINA4_TEST_PG_USERNAME ?? "tina4";
+const PG_PASS = process.env.TINA4_TEST_PG_PASSWORD ?? "tina4";
+const PG_DB = process.env.TINA4_TEST_PG_DB ?? "tina4_node";
+
+const MYSQL_HOST = process.env.TINA4_TEST_MYSQL_HOST ?? "127.0.0.1";
+const MYSQL_PORT = parseInt(process.env.TINA4_TEST_MYSQL_PORT ?? "3306", 10);
+const MYSQL_USER = process.env.TINA4_TEST_MYSQL_USERNAME ?? "tina4";
+const MYSQL_PASS = process.env.TINA4_TEST_MYSQL_PASSWORD ?? "tina4";
+const MYSQL_DB = process.env.TINA4_TEST_MYSQL_DB ?? "tina4_test";
+
+const MSSQL_HOST = process.env.TINA4_TEST_MSSQL_HOST ?? "127.0.0.1";
+const MSSQL_PORT = parseInt(process.env.TINA4_TEST_MSSQL_PORT ?? "1433", 10);
+const MSSQL_USER = process.env.TINA4_TEST_MSSQL_USERNAME ?? "sa";
+const MSSQL_PASS = process.env.TINA4_TEST_MSSQL_PASSWORD ?? "TinaSQL123!Secure";
+const MSSQL_DB = process.env.TINA4_TEST_MSSQL_DB ?? "tina4_test";
+
+const FIREBIRD_URL = process.env.TINA4_TEST_FIREBIRD_URL ?? "";
+
+/** A value that must never appear in a refusal: option values can be secrets. */
+const SENTINEL = "s3ntinel-Pa55";
+/** Nothing listens here, so a refusal that is not ours shows up as ECONNREFUSED. */
+const CLOSED = "127.0.0.1:9";
+
+const enc = encodeURIComponent;
+const pgUrl = (query: string) =>
+  `postgres://${enc(PG_USER)}:${enc(PG_PASS)}@${PG_HOST}:${PG_PORT}/${PG_DB}?${query}`;
+const mysqlUrl = (query: string) =>
+  `mysql://${enc(MYSQL_USER)}:${enc(MYSQL_PASS)}@${MYSQL_HOST}:${MYSQL_PORT}/${MYSQL_DB}?${query}`;
+const mssqlUrl = (query: string) =>
+  `mssql://${enc(MSSQL_USER)}:${enc(MSSQL_PASS)}@${MSSQL_HOST}:${MSSQL_PORT}/${MSSQL_DB}?${query}`;
+
+/** The refusal message, or "" when the URL connected (the adapter is closed). */
+async function refusal(url: string): Promise<string> {
+  try {
+    const adapter = await createAdapterFromUrl(url);
+    await closeQuietly(adapter);
+    return "";
+  } catch (e) {
+    return (e as Error).message ?? String(e);
+  }
+}
+
+async function closeQuietly(adapter: DatabaseAdapter): Promise<void> {
+  try {
+    await (adapter as { closeAsync?: () => Promise<void> }).closeAsync?.();
+  } catch {
+    // already gone
+  }
+  try {
+    adapter.close();
+  } catch {
+    // already gone
+  }
+}
+
+async function scalar(url: string, sql: string): Promise<string> {
+  const adapter = await createAdapterFromUrl(url);
+  try {
+    const rows = await adapterQuery<Record<string, unknown>>(adapter, sql);
+    const first = rows[0] ?? {};
+    return String(Object.values(first)[0] ?? "").trim();
+  } finally {
+    await closeQuietly(adapter);
+  }
+}
+
+function skip(engine: string, why: string): void {
+  console.log(`  \x1b[33mSKIP\x1b[0m [needs:${engine}] ${why}`);
+}
+
+async function run(): Promise<void> {
+  // ── query-is-options-not-database ────────────────────────────────────────
+  console.log("\nquery_string_never_reaches_the_database_name");
+  const shapes: Array<[string, string, string]> = [
+    ["mssql://user:secret@db.example:1433/sales?encrypt=true&readOnlyIntent=true", "mssql", "sales"],
+    ["postgres://user:secret@db.example:5432/sales?sslmode=require", "postgres", "sales"],
+    ["mysql://user:secret@db.example/sales?charset=utf8mb4", "mysql", "sales"],
+    ["firebird://user:secret@db.example:3050//var/lib/sales.fdb?charset=NONE", "firebird", "/var/lib/sales.fdb"],
+    ["sqlserver://user:secret@db.example/sales?encrypt=false#frag", "mssql", "sales"],
+  ];
+  for (const [url, engine, database] of shapes) {
+    const parsed = new DatabaseUrl(url);
+    check(`${engine}: database is '${database}'`, parsed.engine === engine && parsed.database === database,
+      `${parsed.engine} ${JSON.stringify(parsed.database)}`);
+    check(`${engine}: the query is options, not part of dsn()`, !parsed.dsn().includes("?"), parsed.dsn());
+  }
+  check("a `?` inside the password is not the query",
+    new DatabaseUrl("mssql://user:pa%3Fss@db.example/sales?encrypt=false").password === "pa?ss");
+
+  console.log("\nquery_options_are_percent_decoded_in_order");
+  const decoded = new DatabaseUrl("postgres://u:p@h/db?application_name=a%20b+c&sslmode=disable&x&&y=1&y=2");
+  check("keys in written order, values decoded once, `+` kept",
+    JSON.stringify(decoded.options) ===
+      JSON.stringify({ application_name: ["a b+c"], sslmode: ["disable"], x: [""], y: ["1", "2"] }),
+    JSON.stringify(decoded.options));
+  check("a URL without a query has no options", Object.keys(new DatabaseUrl("mysql://u:p@h/db").options).length === 0);
+  let malformed = "";
+  try {
+    new DatabaseUrl(`postgres://u:p@h/db?k=%zz${SENTINEL}`);
+  } catch (e) {
+    malformed = (e as Error).message;
+  }
+  check("a malformed percent escape is refused, without echoing the URL",
+    malformed === "DatabaseUrl: malformed percent-encoding in the query", malformed);
+
+  // ── unknown-option-refused ───────────────────────────────────────────────
+  console.log("\nunsupported_option_is_refused_without_echoing_its_value");
+  const refusals: Array<[string, string]> = [
+    [`mysql://u:p@${CLOSED}/db?bogus=${SENTINEL}`, "DatabaseUrl: unsupported option 'bogus' for mysql (supported: charset)"],
+    [`mssql://u:p@${CLOSED}/db?readOnlyIntent=${SENTINEL}`,
+      "DatabaseUrl: unsupported option 'readOnlyIntent' for mssql (supported: encrypt, trustServerCertificate)"],
+    [`mssql://u:p@${CLOSED}/db?encrypt=${SENTINEL}`,
+      "DatabaseUrl: invalid value for option 'encrypt' for mssql (expected: true, false)"],
+    [`firebird://u:p@${CLOSED}//db.fdb?driver=${SENTINEL}`,
+      "DatabaseUrl: unsupported option 'driver' for firebird (supported: charset)"],
+    [`postgres://u:p@${CLOSED}/db?sslpassword=${SENTINEL}`,
+      "DatabaseUrl: unsupported option 'sslpassword' for postgres (supported: sslmode, sslrootcert, application_name)"],
+    [`postgres://u:p@${CLOSED}/db?sslmode=prefer`,
+      "DatabaseUrl: invalid value for option 'sslmode' for postgres (expected: disable, require, verify-ca, verify-full)"],
+  ];
+  for (const [url, expected] of refusals) {
+    const message = await refusal(url);
+    check(`refused before connecting: ${expected}`, message === expected, message);
+    check("  ...and the value is not echoed", !message.includes(SENTINEL), message);
+  }
+
+  console.log("\nrepeated_option_is_refused");
+  for (const [url, key] of [
+    [`mysql://u:p@${CLOSED}/db?charset=utf8mb4&charset=latin1`, "charset"],
+    [`mssql://u:p@${CLOSED}/db?encrypt=false&encrypt=false`, "encrypt"],
+    [`postgres://u:p@${CLOSED}/db?application_name=a&application_name=b`, "application_name"],
+  ] as const) {
+    const message = await refusal(url);
+    check(`repeated '${key}' is refused`, message === `DatabaseUrl: option '${key}' is given more than once`, message);
+  }
+
+  // ── postgres-options-reach-the-server ────────────────────────────────────
+  console.log("\npostgres_endpoint_keys_in_query_are_refused");
+  for (const key of ["host", "hostaddr", "port", "dbname", "user", "password", "passfile", "service"]) {
+    const message = await refusal(`postgres://u:p@${CLOSED}/db?${key}=${SENTINEL}`);
+    check(`'${key}' in the query is refused`,
+      message === `DatabaseUrl: option '${key}' is not allowed in the query for postgres (set it in the URL itself)`,
+      message);
+  }
+
+  if (await tcpReachable(PG_HOST, PG_PORT)) {
+    console.log("\npostgres_application_name_reaches_the_server");
+    const marker = `tina4-adr0113-${process.pid}`;
+    const seen = await scalar(pgUrl(`application_name=${enc(marker)}`), "SELECT current_setting('application_name') AS v");
+    check("application_name is the session's application_name", seen === marker, seen);
+
+    console.log("\npostgres_sslmode_require_refuses_a_plaintext_server");
+    const tls = await refusal(pgUrl("sslmode=require"));
+    check("sslmode=require does not connect to a server without TLS", /SSL/i.test(tls), tls || "(connected)");
+    const plain = await scalar(pgUrl("sslmode=disable"), "SELECT 1 AS v");
+    check("sslmode=disable connects", plain === "1", plain);
+  } else {
+    skip("postgres", `no reachable PostgreSQL at ${PG_HOST}:${PG_PORT}`);
+  }
+
+  // ── mysql-charset-reaches-the-server ─────────────────────────────────────
+  if (await tcpReachable(MYSQL_HOST, MYSQL_PORT)) {
+    console.log("\nmysql_charset_option_sets_the_connection_charset");
+    const latin1 = await scalar(mysqlUrl("charset=latin1"), "SELECT @@character_set_client AS v");
+    check("charset=latin1 sets @@character_set_client", latin1 === "latin1", latin1);
+    const utf8mb4 = await scalar(mysqlUrl("charset=utf8mb4"), "SELECT @@character_set_client AS v");
+    check("charset=utf8mb4 sets @@character_set_client", utf8mb4 === "utf8mb4", utf8mb4);
+  } else {
+    skip("mysql", `no reachable MySQL at ${MYSQL_HOST}:${MYSQL_PORT}`);
+  }
+
+  // ── mssql-encrypt-honoured-or-refused ────────────────────────────────────
+  if (await tcpReachable(MSSQL_HOST, MSSQL_PORT)) {
+    console.log("\nmssql_database_name_excludes_the_query");
+    const dbName = await scalar(mssqlUrl("encrypt=false"), "SELECT DB_NAME() AS v");
+    check("connected to the database named before the `?`", dbName === MSSQL_DB, dbName);
+
+    console.log("\nmssql_encrypt_is_honoured_or_refused_never_ignored");
+    // tedious can require TLS per connection, so here encrypt is honoured.
+    // (The lab and CI servers present a self-signed certificate.)
+    const encryptSql = "SELECT encrypt_option AS v FROM sys.dm_exec_connections WHERE session_id = @@SPID";
+    const on = await scalar(mssqlUrl("encrypt=true&trustServerCertificate=true"), encryptSql);
+    check("encrypt=true: the session is encrypted", on === "TRUE", on);
+    const off = await scalar(mssqlUrl("encrypt=false"), encryptSql);
+    check("encrypt=false: the session is not encrypted", off === "FALSE", off);
+    const verify = await refusal(mssqlUrl("encrypt=true&trustServerCertificate=false"));
+    check("encrypt=true with certificate verification refuses a self-signed server",
+      verify !== "" && /certificate|self[- ]signed/i.test(verify), verify || "(connected)");
+  } else {
+    skip("mssql", `no reachable SQL Server at ${MSSQL_HOST}:${MSSQL_PORT}`);
+  }
+
+  // ── firebird-unknown-option-refused ──────────────────────────────────────
+  console.log("\nfirebird_unknown_option_is_refused");
+  if (FIREBIRD_URL !== "") {
+    const base = FIREBIRD_URL.split("?")[0];
+    const charsetSql =
+      "SELECT TRIM(c.RDB$CHARACTER_SET_NAME) AS v FROM MON$ATTACHMENTS a " +
+      "JOIN RDB$CHARACTER_SETS c ON c.RDB$CHARACTER_SET_ID = a.MON$CHARACTER_SET_ID " +
+      "WHERE a.MON$ATTACHMENT_ID = CURRENT_CONNECTION";
+    // The factory used to hand the adapter a config object, which never read the
+    // URL's ?charset=, so every factory connection ran as UTF8.
+    const none = await scalar(`${base}?charset=NONE`, charsetSql);
+    check("?charset=NONE reaches the attachment", none === "NONE", none);
+    const utf8 = await scalar(`${base}?charset=UTF8`, charsetSql);
+    check("?charset=UTF8 reaches the attachment", utf8 === "UTF8", utf8);
+    const role = await refusal(`${base}?role=${SENTINEL}`);
+    check("any other key is refused before connecting",
+      role === "DatabaseUrl: unsupported option 'role' for firebird (supported: charset)", role);
+  } else {
+    skip("firebird", "TINA4_TEST_FIREBIRD_URL not set (needs a live Firebird)");
+  }
+
+  console.log(`\ndatabaseUrlOptionsContract: ${pass} passed, ${fail} failed`);
+  process.exit(fail === 0 ? 0 : 1);
+}
+
+run().catch((e) => {
+  console.error("databaseUrlOptionsContract crashed:", (e as Error).message);
+  process.exit(1);
+});

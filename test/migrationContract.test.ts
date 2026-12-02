@@ -72,6 +72,7 @@ import {
   adapterExecute,
   adapterQuery,
   adapterTableExists,
+  CachedDatabaseAdapter,
 } from "../packages/orm/src/index.js";
 import type { DatabaseAdapter } from "../packages/orm/src/index.js";
 
@@ -465,6 +466,86 @@ async function run(): Promise<void> {
       const reason = await shouldSkipCreateTable(db, "CREATE TABLE anything (id INT)");
       check("SQLite: never skipped by this guard (IF NOT EXISTS engines)", reason === null);
     });
+  }
+
+  // ── engine-ddl-through-the-public-factory (tina4-nodejs#227) ───────────
+  // tracking_table_uses_engine_ddl_through_the_public_factory
+  //
+  // An app never holds a raw adapter: initDatabase() hands it the
+  // CachedDatabaseAdapter wrapper. migrate() used to read the engine from
+  // constructor.name and unwrap the cache only when the wrapper was named
+  // exactly "CachedDatabaseAdapter" - which the published esbuild bundle renames
+  // to "_CachedDatabaseAdapter". So every PostgreSQL/MySQL/MSSQL app got SQLite
+  // DDL ("syntax error at or near AUTOINCREMENT"). The earlier real-engine cases
+  // drove RAW adapters, which is how it stayed green. Two legs per engine: the
+  // public factory as-is, and the same real wrapper class under the bundle's
+  // name (`class _CachedDatabaseAdapter extends CachedDatabaseAdapter {}` is
+  // exactly what esbuild emits), so the gate does not depend on a build.
+  console.log("\ntracking_table_uses_engine_ddl_through_the_public_factory");
+  const factoryEngines: Array<{
+    engine: string; host: string; port: number; url: string; identitySql: string;
+  }> = [
+    {
+      engine: "postgres", host: PG_HOST, port: PG_PORT,
+      url: `postgres://${encodeURIComponent(PG_USER)}:${encodeURIComponent(PG_PASS)}@${PG_HOST}:${PG_PORT}/${PG_DB}`,
+      identitySql: "SELECT column_default AS v FROM information_schema.columns WHERE table_name = 'tina4_migration' AND column_name = 'id'",
+    },
+    {
+      engine: "mysql", host: MYSQL_HOST, port: MYSQL_PORT,
+      url: `mysql://${encodeURIComponent(MYSQL_USER)}:${encodeURIComponent(MYSQL_PASS)}@${MYSQL_HOST}:${MYSQL_PORT}/${MYSQL_DB}`,
+      identitySql: "SELECT extra AS v FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'tina4_migration' AND column_name = 'id'",
+    },
+    {
+      engine: "mssql", host: MSSQL_HOST, port: MSSQL_PORT,
+      url: `mssql://${encodeURIComponent(MSSQL_USER)}:${encodeURIComponent(MSSQL_PASS)}@${MSSQL_HOST}:${MSSQL_PORT}/${MSSQL_DB}`,
+      identitySql: "SELECT COLUMNPROPERTY(OBJECT_ID('tina4_migration'), 'id', 'IsIdentity') AS v",
+    },
+  ];
+  class _CachedDatabaseAdapter extends CachedDatabaseAdapter {}
+  for (const target of factoryEngines) {
+    if (!(await tcpReachable(target.host, target.port))) {
+      console.log(`  \x1b[33mSKIP\x1b[0m [needs:${target.engine}] not reachable at ${target.host}:${target.port}`);
+      continue;
+    }
+    for (const leg of ["initDatabase()", "bundle-named wrapper"]) {
+      const projectDir = mkdtempSync(join(tmpdir(), "mig-factory-"));
+      const migrationsDir = join(projectDir, "migrations");
+      mkdirSync(migrationsDir, { recursive: true });
+      writeFileSync(
+        join(migrationsDir, "000001_factory_ddl_probe.sql"),
+        "CREATE TABLE factory_ddl_probe (id INTEGER PRIMARY KEY, label VARCHAR(20));\n",
+      );
+      try {
+        await initDatabase({ url: target.url });
+        const bound = getAdapter();
+        const db: DatabaseAdapter = leg === "initDatabase()"
+          ? bound
+          : new _CachedDatabaseAdapter((bound as unknown as { adapter: DatabaseAdapter }).adapter);
+        for (const table of ["factory_ddl_probe", "tina4_migration"]) {
+          if (await adapterTableExists(db, table)) await adapterExecute(db, `DROP TABLE ${table}`);
+        }
+        const result = await migrate(db, { migrationsDir });
+        check(
+          `${target.engine} via ${leg}: migrate() applies the file (no SQLite DDL)`,
+          result.applied.includes("000001_factory_ddl_probe.sql") && result.failed.length === 0,
+          JSON.stringify(result),
+        );
+        const identity = await adapterQuery<{ v: unknown }>(db, target.identitySql);
+        const v = String(identity[0]?.v ?? "");
+        const native = target.engine === "postgres" ? v.startsWith("nextval(")
+          : target.engine === "mysql" ? v.toLowerCase().includes("auto_increment")
+          : v === "1";
+        check(`${target.engine} via ${leg}: tina4_migration.id uses the engine's own auto-increment`, native, v);
+        for (const table of ["factory_ddl_probe", "tina4_migration"]) {
+          if (await adapterTableExists(db, table)) await adapterExecute(db, `DROP TABLE ${table}`);
+        }
+      } catch (e) {
+        check(`${target.engine} via ${leg}: migrate() through the public factory`, false, (e as Error).message);
+      } finally {
+        closeDatabase();
+        rmSync(projectDir, { recursive: true, force: true });
+      }
+    }
   }
 
   // ── cli-and-orm-paths-identical (Node-only) ────────────────────────────

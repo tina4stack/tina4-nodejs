@@ -73,6 +73,122 @@ const DEFAULT_PORTS: Partial<Record<DatabaseEngine, number>> = {
   mongodb: 27017,
 };
 
+// ── query options (ADR-0113) ──────────────────────────────────────────────
+// A database URL's query string is connection options. It is parsed ONCE, here,
+// from the tail the shared splitter already cut after the userinfo (a `?` inside
+// the password is not the query), and each adapter either hands an option to its
+// driver or refuses it before connecting. Before ADR-0113 the mssql and firebird
+// parser left the query IN the database name (`sales?encrypt=true`,
+// tina4-nodejs#229) and postgres/mysql dropped it, so `?sslmode=require`
+// connected in plain text and nothing said so.
+
+/** Engines whose query string is connection options. sqlite and odbc are parsed
+ *  raw (a path, a driver string); mongodb hands its URL to the driver. */
+const OPTION_ENGINES: ReadonlySet<DatabaseEngine> = new Set(["postgres", "mysql", "mssql", "firebird"]);
+
+/** A `%` that does not start a two-hex-digit escape. */
+const BAD_ESCAPE = /%(?![0-9A-Fa-f]{2})/;
+
+/** Query options: key to its values, in the order written. */
+export type DatabaseUrlOptions = Record<string, string[]>;
+
+/** The refusal every option check raises. Never carries the URL or a value. */
+function optionError(message: string): ConnectionUrlError {
+  return new ConnectionUrlError(`DatabaseUrl: ${message}`);
+}
+
+/**
+ * `a=1&b=x%20y&a=2` -> `{ a: ["1", "2"], b: ["x y"] }`, in order.
+ *
+ * Percent-decoded once; a `+` stays a `+` (this is a URI, not a form). An empty
+ * segment is skipped and a key without `=` has the value `""`. A malformed
+ * escape is refused without echoing anything.
+ */
+export function parseQueryOptions(query: string): DatabaseUrlOptions {
+  const options: DatabaseUrlOptions = {};
+  for (const segment of query.split("&")) {
+    if (segment === "") continue;
+    if (BAD_ESCAPE.test(segment)) throw optionError("malformed percent-encoding in the query");
+    const eq = segment.indexOf("=");
+    const key = decodeURIComponent(eq === -1 ? segment : segment.slice(0, eq));
+    const value = eq === -1 ? "" : decodeURIComponent(segment.slice(eq + 1));
+    if (!Object.prototype.hasOwnProperty.call(options, key)) options[key] = [];
+    options[key].push(value);
+  }
+  return options;
+}
+
+/** One value per key; a key given more than once is ambiguous, so refused. */
+export function singleOptions(options: DatabaseUrlOptions): Record<string, string> {
+  const chosen: Record<string, string> = {};
+  for (const [key, values] of Object.entries(options)) {
+    if (values.length > 1) throw optionError(`option '${key}' is given more than once`);
+    chosen[key] = values[0];
+  }
+  return chosen;
+}
+
+/**
+ * The options a provider honours, one value each - or the refusal.
+ *
+ * `supported` maps each key the provider honours to its allowed values, or to
+ * null when any value is accepted. Anything else is refused BEFORE the driver is
+ * reached, naming the key and never the value (an option value can be a secret).
+ */
+export function checkOptions(
+  engine: DatabaseEngine,
+  options: DatabaseUrlOptions,
+  supported: Record<string, readonly string[] | null>,
+): Record<string, string> {
+  const chosen = singleOptions(options);
+  for (const [key, value] of Object.entries(chosen)) {
+    if (!Object.prototype.hasOwnProperty.call(supported, key)) {
+      throw optionError(
+        `unsupported option '${key}' for ${engine} (supported: ${Object.keys(supported).join(", ")})`,
+      );
+    }
+    const allowed = supported[key];
+    if (allowed !== null && !allowed.includes(value)) {
+      throw optionError(`invalid value for option '${key}' for ${engine} (expected: ${allowed.join(", ")})`);
+    }
+  }
+  return chosen;
+}
+
+/** libpq keywords that name the endpoint or the credentials. They belong in the
+ *  URL itself; libpq would let a query `password=` silently override it. */
+export const POSTGRES_URL_ONLY_KEYWORDS: readonly string[] = [
+  "host", "hostaddr", "port", "dbname", "user", "password", "passfile", "service",
+];
+
+/**
+ * PostgreSQL options for node-postgres, which is not libpq: only the keywords it
+ * can honour with libpq's meaning are accepted. `allow` and `prefer` are refused
+ * because `pg` cannot fall back between TLS and plain text.
+ */
+export function postgresOptions(options: DatabaseUrlOptions): Record<string, string> {
+  for (const key of Object.keys(options)) {
+    if (POSTGRES_URL_ONLY_KEYWORDS.includes(key)) {
+      throw optionError(`option '${key}' is not allowed in the query for postgres (set it in the URL itself)`);
+    }
+  }
+  return checkOptions("postgres", options, {
+    sslmode: ["disable", "require", "verify-ca", "verify-full"],
+    sslrootcert: null,
+    application_name: null,
+  });
+}
+
+/** `/db?x=1#f` -> path `/db`, query `x=1`. A fragment carries no connection meaning. */
+function splitTail(tail: string): { path: string; query: string } {
+  const end = tail.search(/[?#]/);
+  if (end === -1) return { path: tail, query: "" };
+  const path = tail.slice(0, end);
+  if (tail[end] === "#") return { path, query: "" };
+  const hash = tail.indexOf("#", end);
+  return { path, query: hash === -1 ? tail.slice(end + 1) : tail.slice(end + 1, hash) };
+}
+
 /** Strip EXACTLY ONE leading slash: the URL path separator, never more. */
 function stripOneSlash(path: string): string {
   return path.startsWith("/") ? path.slice(1) : path;
@@ -140,6 +256,12 @@ export class DatabaseUrl {
   readonly password: string | null;
   /** ODBC only: the raw connection string handed to odbc.connect(). */
   readonly connectionString: string | null;
+  /**
+   * The query string as connection options (ADR-0113): key to its decoded values
+   * in order. postgres, mysql, mssql and firebird only; empty otherwise. Never
+   * part of `database`. Each adapter honours its own keys or refuses the URL.
+   */
+  readonly options: DatabaseUrlOptions;
 
   constructor(url: string, username?: string, password?: string) {
     const parsed = DatabaseUrl.parse(url);
@@ -148,6 +270,7 @@ export class DatabaseUrl {
     this.port = parsed.port ?? DEFAULT_PORTS[parsed.engine] ?? null;
     this.database = parsed.database ?? "";
     this.connectionString = parsed.connectionString ?? null;
+    this.options = parsed.options ?? {};
     // Separate credentials fill in only when the URL carried none.
     this.username = parsed.username ?? (username ? username : null);
     this.password = parsed.password ?? (password ? password : null);
@@ -313,14 +436,16 @@ export class DatabaseUrl {
     if (parts.host === "" || /[:/]/.test(parts.host) || parts.hostPort.startsWith("[")) {
       throw invalidUrlError(url, engine, "a host is required");
     }
-    if (!parts.tail.startsWith("/")) throw invalidUrlError(url, engine, "a /database is required");
+    const { path, query } = splitTail(parts.tail);
+    if (!path.startsWith("/")) throw invalidUrlError(url, engine, "a /database is required");
     return {
       engine,
       username: parts.username === "" ? null : parts.username,
       password: parts.password,
       host: parts.host,
       port: parts.port ?? undefined,
-      database: parts.tail.slice(1),
+      database: path.slice(1),
+      options: parseQueryOptions(query),
     };
   }
 
@@ -348,6 +473,7 @@ export class DatabaseUrl {
       throw invalidUrlError(url, engine, "the host, port or path is malformed");
     }
     const database = stripOneSlash(parsed.pathname);
+    const options = OPTION_ENGINES.has(engine) ? parseQueryOptions(splitTail(parts.tail).query) : undefined;
     // A password that was WRITTEN but left blank (`postgres://user:@host/db`)
     // is an explicitly-empty password, NOT an absent one, so the
     // TINA4_DATABASE_PASSWORD fallback in the constructor must not fire for it.
@@ -360,6 +486,7 @@ export class DatabaseUrl {
       username: parts.username === "" ? null : parts.username,
       password: parts.password,
       database: engine === "mongodb" ? database || "tina4" : database,
+      options,
     };
   }
 }
@@ -372,4 +499,5 @@ interface ParsedParts {
   username?: string | null;
   password?: string | null;
   connectionString?: string;
+  options?: DatabaseUrlOptions;
 }
