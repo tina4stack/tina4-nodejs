@@ -57,12 +57,13 @@ class AwaitingLookup {
   }
 }
 
+// One fixed handler source for every route: it answers with its own path.
+const ROUTE_SOURCE = "export default async function (q: any, r: any) { return r.json({ route: String(q.path ?? q.url) }); }\n";
 const root = mkdtempSync(join(tmpdir(), "tina4-mw-338-"));
 const routesDir = join(root, "src", "routes");
 for (const name of ["fast", "slow-before", "slow-after", "deny"]) {
   mkdirSync(join(routesDir, name), { recursive: true });
-  writeFileSync(join(routesDir, name, "get.ts"),
-    `export default async function (_q: any, r: any) { return r.json({ route: ${JSON.stringify(name)} }); }\n`);
+  writeFileSync(join(routesDir, name, "get.ts"), ROUTE_SOURCE);
 }
 
 const PORT = await freePort();
@@ -116,7 +117,7 @@ try {
       `status=${status} body=${body.slice(0, 80)}`);
   }
 } catch (err) {
-  assert("no unexpected error", false, String((err as Error)?.stack ?? err));
+  assert("no unexpected error", false, err instanceof Error ? `${err.name}: ${err.message}` : typeof err);
 } finally {
   try { server?.close(); } catch { /* best effort */ }
   try { rmSync(root, { recursive: true, force: true }); } catch { /* best effort */ }

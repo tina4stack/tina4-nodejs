@@ -42,6 +42,10 @@ function assert(name: string, condition: boolean, detail = ""): void {
   if (condition) { console.log(`  \x1b[32mPASS\x1b[0m ${name}`); pass++; }
   else { console.log(`  \x1b[31mFAIL\x1b[0m ${name} ${detail}`); fail++; }
 }
+/** An error's class only: its message can carry the connection URL. */
+function errorName(err: unknown): string {
+  return err instanceof Error ? err.name : typeof err;
+}
 function summaryAndExit(code = 0): never {
   console.log(`\n  Results: ${pass} passed, ${fail} failed\n`);
   process.exit(code);
@@ -56,6 +60,20 @@ function pgReachable(): Promise<boolean> {
 }
 
 console.log("=== PostgreSQL reconnect keeps session state honest (ADR-0110) ===\n");
+
+{
+  // The switch itself, parsed with the framework's truthy rule (default on).
+  const { reconnectRetryEnabled } = await import("../packages/orm/src/reconnect.ts");
+  const saved = process.env.TINA4_DB_RECONNECT_RETRY;
+  delete process.env.TINA4_DB_RECONNECT_RETRY;
+  const unset = reconnectRetryEnabled();
+  const off = ["false", "0", "no", "off"].map((v) => { process.env.TINA4_DB_RECONNECT_RETRY = v; return reconnectRetryEnabled(); });
+  const on = ["true", "1", "yes", "on", " TRUE "].map((v) => { process.env.TINA4_DB_RECONNECT_RETRY = v; return reconnectRetryEnabled(); });
+  if (saved === undefined) delete process.env.TINA4_DB_RECONNECT_RETRY; else process.env.TINA4_DB_RECONNECT_RETRY = saved;
+  assert("TINA4_DB_RECONNECT_RETRY defaults to on", unset === true);
+  assert("TINA4_DB_RECONNECT_RETRY=false|0|no|off turns the retry off", off.every((v) => v === false), JSON.stringify(off));
+  assert("TINA4_DB_RECONNECT_RETRY=true|1|yes|on keeps it on", on.every((v) => v === true), JSON.stringify(on));
+}
 
 if (!(await pgReachable())) {
   console.log(`  \x1b[33mSKIP\x1b[0m PostgreSQL not reachable at ${PG_HOST}:${PG_PORT} [needs:postgres]`);
@@ -244,12 +262,12 @@ try {
     failOn = calls + 1;
     await drop(before.p);
     const err = await threw(() => setting(db));
-    assert("a hook that fails on the replay reaches the caller", err instanceof Error && /tenant lookup failed/.test(err.message), String(err));
+    assert("a hook that fails on the replay reaches the caller", err instanceof Error && /tenant lookup failed/.test(err.message), errorName(err));
     const after = await setting(db);
     assert("no statement runs on a session whose hook failed", after.v === "acme", JSON.stringify(after));
   }
 } catch (err) {
-  assert("no unexpected error", false, String((err as Error)?.stack ?? err));
+  assert("no unexpected error", false, errorName(err));
 } finally {
   for (const item of opened) { try { await item.close(); } catch { /* best effort */ } }
   try { await killer.close(); } catch { /* best effort */ }

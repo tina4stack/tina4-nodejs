@@ -7,7 +7,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 */
 
 import { readdirSync, statSync } from "node:fs";
-import { join, extname } from "node:path";
+import { basename, join, extname } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { ModelDefinition, FieldDefinition, RelationshipDefinition } from "./types.js";
 
@@ -29,6 +29,9 @@ export interface DiscoverModelsOptions {
 
 export async function discoverModels(modelsDir: string, options: DiscoverModelsOptions = {}): Promise<DiscoveredModel[]> {
   const models: DiscoveredModel[] = [];
+  const report = options.onError ?? ((filePath: string, err: unknown) => {
+    console.error(`  Error loading model ${basename(filePath)}:`, err);
+  });
   let files: string[];
 
   try {
@@ -73,8 +76,7 @@ export async function discoverModels(modelsDir: string, options: DiscoverModelsO
 
       models.push({ definition, filePath, modelClass: ModelClass });
     } catch (err) {
-      if (options.onError) options.onError(filePath, err);
-      else console.error(`  Error loading model ${file}:`, err);
+      report(filePath, err);
     }
   }
 
