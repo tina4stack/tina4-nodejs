@@ -29,6 +29,8 @@ const ALGORITHMS: Record<string, { kty: string; crv?: string }> = {
 /** At most one unknown-kid refetch per window (ms): invented kids never become a fetch per request. */
 const REFETCH_COOLDOWN_MS = 60_000;
 
+const NO_KEY_ID = "OIDC ID token has no key id";
+
 /** An RFC 7519 NumericDate: a JSON number. */
 function numeric(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value);
@@ -42,6 +44,8 @@ function equal(left: unknown, right: unknown): boolean {
 /** Verifies ID tokens for one issuer and client, caching the provider's keys by kid. */
 export class JwksVerifier {
   private keys: Map<string, Json> | null = null;
+  private published: Json[] = [];
+  private loadedAt = 0;
   private refetchedAt: number | null = null;
 
   constructor(
@@ -49,13 +53,14 @@ export class JwksVerifier {
     private readonly clientId: string,
     private readonly clockSkew: number,
     private readonly fetchJwks: () => Promise<Json>,
+    private readonly maxAgeSeconds = 3600,
   ) {}
 
   /** The verified claims of an ID token, or SsoError. An undefined nonce skips the nonce check. */
   async verify(token: unknown, nonce?: string): Promise<Json> {
     const { parts, header, claims, signature } = JwksVerifier.parse(token);
     const { alg, kid } = JwksVerifier.algorithm(header);
-    const key = JwksVerifier.publicKey(await this.signingKey(kid), alg);
+    const key = JwksVerifier.publicKey(await this.signingKey(kid, alg), alg);
     JwksVerifier.checkSignature(alg, key, Buffer.from(`${parts[0]}.${parts[1]}`), signature);
     this.checkClaims(claims, nonce);
     return claims;
@@ -74,10 +79,10 @@ export class JwksVerifier {
     return { parts, header: header as Json, claims: claims as Json, signature: Buffer.from(parts[2], "base64url") };
   }
 
-  private static algorithm(header: Json): { alg: string; kid: string } {
+  private static algorithm(header: Json): { alg: string; kid: string | undefined } {
     const { alg, kid } = header;
     if (typeof alg !== "string" || !Object.hasOwn(ALGORITHMS, alg)) throw new SsoError("OIDC ID token algorithm is not allowed");
-    if (typeof kid !== "string" || !kid) throw new SsoError("OIDC ID token has no key id");
+    if (kid !== undefined && (typeof kid !== "string" || !kid)) throw new SsoError(NO_KEY_ID);
     return { alg, kid };
   }
 
@@ -85,15 +90,22 @@ export class JwksVerifier {
   private async load(): Promise<void> {
     const keys = (await this.fetchJwks()).keys;
     if (!Array.isArray(keys)) throw new SsoError("OIDC JWKS is malformed");
-    this.keys = new Map(keys
-      .filter((key: unknown) => key && typeof key === "object" && typeof (key as Json).kid === "string")
-      .map((key: Json) => [key.kid, key]));
+    this.published = keys.filter((key: unknown) => Boolean(key) && typeof key === "object" && !Array.isArray(key));
+    this.keys = new Map(this.published.filter((key) => typeof key.kid === "string").map((key) => [key.kid, key]));
+    this.loadedAt = Date.now();
   }
 
-  private async signingKey(kid: string): Promise<Json> {
-    if (!this.keys) await this.load();
+  /**
+   * The JWK for kid, or the one key that fits alg when the token names none. The set
+   * is fetched on first use and again once older than the max age; an unknown kid
+   * refetches once, unless this verification already fetched, at most once per cooldown.
+   */
+  private async signingKey(kid: string | undefined, alg: string): Promise<Json> {
     const now = Date.now();
-    if (!this.keys!.has(kid) && (this.refetchedAt === null || now - this.refetchedAt >= REFETCH_COOLDOWN_MS)) {
+    const fresh = !this.keys || now - this.loadedAt >= this.maxAgeSeconds * 1000;
+    if (fresh) await this.load();
+    if (kid === undefined) return this.onlyFittingKey(alg);
+    if (!this.keys!.has(kid) && !fresh && (this.refetchedAt === null || now - this.refetchedAt >= REFETCH_COOLDOWN_MS)) {
       this.refetchedAt = now;
       await this.load();
     }
@@ -102,11 +114,24 @@ export class JwksVerifier {
     return key;
   }
 
-  /** Import a JWK the algorithm may use; the JWK's own use and alg must agree with it. */
-  private static publicKey(jwk: Json, alg: string): KeyObject {
+  /** A token without a kid is verified only when exactly one published key fits its algorithm. */
+  private onlyFittingKey(alg: string): Json {
+    const fitting = this.published.filter((key) => JwksVerifier.fits(key, alg));
+    if (fitting.length !== 1) throw new SsoError(NO_KEY_ID);
+    return fitting[0];
+  }
+
+  /** A key of the algorithm's type (and curve) whose own use and alg agree with it. */
+  private static fits(jwk: Json, alg: string): boolean {
     const { kty, crv } = ALGORITHMS[alg];
-    if (jwk.kty !== kty || (crv && jwk.crv !== crv)) throw new SsoError("OIDC ID token signing key does not match its algorithm");
-    if ((jwk.use ?? "sig") !== "sig" || (jwk.alg ?? alg) !== alg) throw new SsoError("OIDC ID token signing key does not match its algorithm");
+    if (jwk.kty !== kty || (crv && jwk.crv !== crv)) return false;
+    return (jwk.use ?? "sig") === "sig" && (jwk.alg ?? alg) === alg;
+  }
+
+  /** Import a JWK the algorithm may use. */
+  private static publicKey(jwk: Json, alg: string): KeyObject {
+    if (!JwksVerifier.fits(jwk, alg)) throw new SsoError("OIDC ID token signing key does not match its algorithm");
+    const { kty, crv } = ALGORITHMS[alg];
     const material = kty === "RSA" ? { kty, n: jwk.n, e: jwk.e } : { kty, crv, x: jwk.x, y: jwk.y };
     try { return createPublicKey({ key: material as any, format: "jwk" }); }
     catch { throw new SsoError("OIDC ID token signing key is malformed"); }
@@ -123,6 +148,7 @@ export class JwksVerifier {
   }
 
   private checkClaims(claims: Json, nonce?: string): void {
+    if (typeof claims.sub !== "string" || !claims.sub) throw new SsoError("OIDC ID token has no subject");
     if (claims.iss !== this.issuer) throw new SsoError("OIDC ID token issuer mismatch");
     this.checkAudience(claims);
     this.checkTimes(claims);

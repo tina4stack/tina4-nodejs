@@ -28,6 +28,7 @@ const contract = JSON.parse(readFileSync(join(import.meta.dirname, "fixtures", "
 const config = contract.configuration;
 delete process.env.TINA4_SSO_CLIENT_SECRET;
 delete process.env.TINA4_SSO_CLOCK_SKEW;
+delete process.env.TINA4_SSO_JWKS_MAX_AGE;
 
 // Every fixture case this suite runs, by name. Pinned here so the contract audit
 // finds each name in this file, and so a case added to (or dropped from) the
@@ -36,16 +37,20 @@ const CASE_NAMES = [
   "jwks mode needs no client secret or introspection endpoint",
   "discovery without jwks uri fails",
   "negative clock skew fails configuration",
+  "negative jwks max age fails configuration",
   "rs256 token from a published key is accepted",
   "es256 token from a published key is accepted",
   "token naming an unpublished kid is rejected",
-  "token without a kid is rejected",
+  "token without a kid is accepted when exactly one published key fits",
+  "token without a kid is rejected when several published keys fit",
+  "published key without a kid verifies a token without a kid",
   "tampered payload is rejected",
   "token signed by an unpublished key under a published kid is rejected",
   "encryption key cannot verify a token",
   "key published for another algorithm cannot verify a token",
   "alg none is rejected",
   "hs256 signed with the public key is rejected",
+  "token without a subject is rejected",
   "wrong issuer is rejected",
   "wrong audience is rejected",
   "audience list containing the client is accepted",
@@ -59,10 +64,15 @@ const CASE_NAMES = [
   "userinfo for another subject is rejected",
   "key rotation refetches once and then serves from the cache",
   "unknown kid refetches at most once",
+  "a removed key stops verifying once the cache is older than the max age",
   "refresh with a new id token updates the identity",
   "refresh id token for another subject clears sso",
   "refresh with a forged id token clears sso",
   "refresh without an id token keeps the identity",
+  "introspection userinfo for the same subject is merged",
+  "introspection userinfo for another subject is rejected",
+  "introspection without a subject takes the userinfo subject",
+  "introspection refresh with userinfo for another subject clears sso",
 ];
 const PYTHON_ONLY = new Set(["jwks without cryptography fails configuration"]);
 
@@ -116,6 +126,8 @@ class Provider {
   withJwksUri = true;
   idToken: string | null = null;
   userinfo: Json = { ...contract.userinfo };
+  /** Set to a response to switch the provider into introspection mode. */
+  introspection: Json | null = null;
   published: Json[] = [];
   private server: Server;
 
@@ -131,10 +143,12 @@ class Provider {
             token_endpoint: `${this.issuer}/token`, userinfo_endpoint: `${this.issuer}/userinfo`,
           };
           if (this.withJwksUri) document.jwks_uri = `${this.issuer}/jwks`;
+          if (this.introspection) document.introspection_endpoint = `${this.issuer}/introspect`;
           return json(document);
         }
         if (req.method === "GET" && req.url === "/jwks") { this.jwksFetches += 1; return json({ keys: this.published }); }
         if (req.method === "GET" && req.url === "/userinfo") return json(this.userinfo);
+        if (req.method === "POST" && req.url === "/introspect" && this.introspection) return json(this.introspection);
         if (req.method === "POST" && req.url === "/token") {
           const tokens: Json = { access_token: "opaque-access-token", token_type: "Bearer", expires_in: 300, refresh_token: "refresh-token" };
           if (this.idToken !== null) tokens.id_token = this.idToken;
@@ -163,10 +177,20 @@ function realSession(): Session {
   return session;
 }
 
-const makeSso = (provider: Provider, overrides: Json = {}): Sso => new Sso({
-  issuer: provider.issuer, clientId: config.client_id, redirectUri: config.redirect_uri,
-  verify: config.verify, claimMap: config.claim_map, ...overrides,
-});
+/** A fresh Sso for a case: jwks by default, introspection (with its secret) when the case says so. */
+function makeSso(provider: Provider, overrides: Json = {}, testCase: Json = {}): Sso {
+  const options: Json = { verify: testCase.verify ?? config.verify, claimMap: config.claim_map };
+  if (options.verify === "introspection") {
+    options.clientSecret = "tina4-secret";
+    const response: Json = {};
+    for (const [key, value] of Object.entries(contract.introspection_response)) {
+      if (!(testCase.remove_introspection ?? []).includes(key)) response[key] = resolve(value, provider.issuer, null);
+    }
+    provider.introspection = response;
+  }
+  if (testCase.options?.jwks_max_age !== undefined) options.jwksMaxAge = testCase.options.jwks_max_age;
+  return new Sso({ issuer: provider.issuer, clientId: config.client_id, redirectUri: config.redirect_uri, ...options, ...overrides });
+}
 
 /** login() then callback() through the real provider, with the case's ID token. */
 async function signIn(sso: Sso, provider: Provider, spec: Json, userinfo?: Json) {
@@ -183,6 +207,7 @@ async function signIn(sso: Sso, provider: Provider, spec: Json, userinfo?: Json)
 }
 
 async function expectOutcome(sso: Sso, provider: Provider, step: Json, userinfo?: Json): Promise<Session | null> {
+  if (step.publish) provider.publish(step.publish);
   if (step.expect === "accept") {
     const { result, session } = await signIn(sso, provider, step.token, userinfo);
     assert.equal(result.identity.issuer, provider.issuer);
@@ -232,17 +257,34 @@ await withProvider("negative clock skew fails configuration", async (provider) =
   assert.equal(makeSso(provider).clockSkew, config.clock_skew);
 });
 
-for (const id of ["id-token-signature-verifies-against-published-keys", "id-token-algorithm-is-pinned", "id-token-claims-are-strict"]) {
-  for (const testCase of cases(id)) {
-    await withProvider(testCase.name, (provider) => expectOutcome(makeSso(provider), provider, testCase, testCase.userinfo).then(() => undefined));
+await withProvider("negative jwks max age fails configuration", async (provider) => {
+  assert.throws(() => makeSso(provider, { jwksMaxAge: -1 }), (error: Error) => error instanceof SsoError && error.message.includes("TINA4_SSO_JWKS_MAX_AGE"));
+  assert.equal(makeSso(provider).jwksMaxAge, config.jwks_max_age);
+});
+
+for (const id of ["id-token-signature-verifies-against-published-keys", "id-token-algorithm-is-pinned", "id-token-claims-are-strict", "userinfo-subject-must-match-the-verified-token"]) {
+  for (const testCase of cases(id).filter((c) => !c.refresh_userinfo)) {
+    await withProvider(testCase.name, (provider) => expectOutcome(makeSso(provider, {}, testCase), provider, testCase, testCase.userinfo).then(() => undefined));
   }
 }
 
-for (const testCase of cases("unknown-kid-refetches-the-jwks-once")) {
+for (const testCase of cases("userinfo-subject-must-match-the-verified-token").filter((c) => c.refresh_userinfo)) {
   await withProvider(testCase.name, async (provider) => {
-    const sso = makeSso(provider);
+    const sso = makeSso(provider, {}, testCase);
+    const session = (await expectOutcome(sso, provider, { ...testCase, expect: "accept" }))!;
+    provider.userinfo = { ...contract.userinfo, ...testCase.refresh_userinfo };
+    await assert.rejects(sso.refresh(session), (error: Error) => error instanceof SsoError && error.message.includes(testCase.error));
+    assert.equal(session.get(Sso.SESSION_KEY), undefined, "a failed refresh must clear SSO");
+  });
+}
+
+for (const testCase of cases("jwks-cache-refetches-sparingly-and-expires")) {
+  await withProvider(testCase.name, async (provider) => {
+    const sso = makeSso(provider, {}, testCase);
     for (const step of testCase.steps) {
       if (step.publish) { provider.publish(step.publish); continue; }
+      // Real wall-clock time: the cache max age is real time.
+      if (step.sleep_seconds) { await new Promise((done) => setTimeout(done, step.sleep_seconds * 1000)); continue; }
       await expectOutcome(sso, provider, step);
       assert.equal(provider.jwksFetches, step.jwks_fetches, JSON.stringify(step));
     }

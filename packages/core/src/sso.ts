@@ -14,12 +14,16 @@ export class SsoError extends Error {}
 
 type Json = Record<string, any>;
 
-/** TINA4_SSO_CLOCK_SKEW: seconds of leeway on exp/nbf, a non-negative integer (default 60). */
-function clockSkew(value: unknown): number {
-  const raw = value ?? process.env.TINA4_SSO_CLOCK_SKEW ?? 60;
+/**
+ * A non-negative integer number of seconds: option, else env, else default.
+ * TINA4_SSO_CLOCK_SKEW (default 60) is the leeway on ID-token exp/nbf;
+ * TINA4_SSO_JWKS_MAX_AGE (default 3600) is how long fetched signing keys are trusted.
+ */
+function seconds(value: unknown, name: string, fallback: number): number {
+  const raw = value ?? process.env[name] ?? fallback;
   const parsed = typeof raw === "string" && /^\s*\d+\s*$/.test(raw) ? Number(raw) : raw;
   if (typeof parsed !== "number" || !Number.isInteger(parsed) || parsed < 0) {
-    throw new SsoError("TINA4_SSO_CLOCK_SKEW must be a non-negative integer");
+    throw new SsoError(`${name} must be a non-negative integer`);
   }
   return parsed;
 }
@@ -52,6 +56,8 @@ export interface SsoOptions {
   timeout?: number;
   /** Seconds of leeway on ID-token exp/nbf in jwks mode (TINA4_SSO_CLOCK_SKEW, default 60). */
   clockSkew?: number;
+  /** Seconds fetched signing keys are trusted before the key set is refetched (TINA4_SSO_JWKS_MAX_AGE, default 3600). */
+  jwksMaxAge?: number;
 }
 
 export class Sso {
@@ -67,6 +73,7 @@ export class Sso {
   readonly claimMap: Record<string, string>;
   readonly timeout: number;
   readonly clockSkew: number;
+  readonly jwksMaxAge: number;
   private metadata: Json = {};
   /** ssoJwks.ts JwksVerifier, created on first use (typed structurally so nothing imports it eagerly). */
   private jwksVerifier: { verify(token: unknown, nonce?: string): Promise<Json> } | null = null;
@@ -82,7 +89,8 @@ export class Sso {
     this.postLogoutRedirectUri = options.postLogoutRedirectUri ?? process.env.TINA4_SSO_POST_LOGOUT_REDIRECT_URI;
     this.claimMap = options.claimMap ?? this.jsonEnv("TINA4_SSO_CLAIM_MAP", {});
     this.timeout = options.timeout ?? 10_000;
-    this.clockSkew = clockSkew(options.clockSkew);
+    this.clockSkew = seconds(options.clockSkew, "TINA4_SSO_CLOCK_SKEW", 60);
+    this.jwksMaxAge = seconds(options.jwksMaxAge, "TINA4_SSO_JWKS_MAX_AGE", 3600);
     this.validateConfig();
   }
 
@@ -215,16 +223,20 @@ export class Sso {
     if (!this.jwksVerifier) {
       const { JwksVerifier } = await import("./ssoJwks.js");
       this.jwksVerifier = new JwksVerifier(this.issuer, this.clientId, this.clockSkew,
-        async () => this.requestJson((await this.discover()).jwks_uri));
+        async () => this.requestJson((await this.discover()).jwks_uri), this.jwksMaxAge);
     }
     return this.jwksVerifier.verify(token, nonce);
   }
 
-  /** Merge UserInfo over verified ID-token claims, only for the same subject (OIDC Core 5.3.2). */
+  /**
+   * Merge UserInfo over verified claims, only for the same subject (OIDC Core 5.3.2).
+   * Both modes: the subject is the ID token's (jwks) or the introspected one; an
+   * introspection response without a sub (RFC 7662 makes it optional) takes UserInfo's.
+   */
   private async withUserinfo(claims: Json, accessToken: string, metadata: Json): Promise<Json> {
     if (!metadata.userinfo_endpoint) return claims;
     const info = await this.requestJson(metadata.userinfo_endpoint, undefined, accessToken);
-    if (info.sub !== claims.sub) throw new SsoError("OIDC UserInfo subject does not match the ID token");
+    if (claims.sub !== undefined && info.sub !== claims.sub) throw new SsoError("OIDC UserInfo subject does not match the verified token");
     return { ...claims, ...info };
   }
 
@@ -277,7 +289,7 @@ export class Sso {
     } else {
       claims = await this.introspect(tokens.access_token);
       if (!Sso.equal(Sso.jwtPayload(tokens.id_token).nonce, pending.nonce)) throw new SsoError("OIDC ID token nonce mismatch");
-      if (metadata.userinfo_endpoint) Object.assign(claims, await this.requestJson(metadata.userinfo_endpoint, undefined, tokens.access_token));
+      claims = await this.withUserinfo(claims, tokens.access_token, metadata);
     }
     const identity = this.normalize(claims);
     session!.regenerate();
@@ -307,9 +319,7 @@ export class Sso {
       if (this.verify === "jwks") {
         identity = await this.refreshedIdentity(stored, tokens, metadata);
       } else {
-        const claims = await this.introspect(tokens.access_token);
-        if (metadata.userinfo_endpoint) Object.assign(claims, await this.requestJson(metadata.userinfo_endpoint, undefined, tokens.access_token));
-        identity = this.normalize(claims);
+        identity = this.normalize(await this.withUserinfo(await this.introspect(tokens.access_token), tokens.access_token, metadata));
       }
       session!.set(Sso.SESSION_KEY, { ...stored, identity, access_token: tokens.access_token,
         refresh_token: tokens.refresh_token ?? stored.refresh_token, id_token: tokens.id_token ?? stored.id_token,
