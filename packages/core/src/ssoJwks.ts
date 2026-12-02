@@ -9,11 +9,11 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 /**
  * ID-token verification against the provider's JWKS (ADR-0114, TINA4_SSO_VERIFY=jwks).
  * node:crypto does the signature maths; this module only parses and checks.
+ * sso.ts imports it lazily, on the first jwks verification, so it is not part of
+ * the eager @tina4/core graph.
  */
 import { createPublicKey, timingSafeEqual, verify as verifySignature, type KeyObject } from "node:crypto";
-
-/** An OIDC configuration, protocol or verification failure. Re-exported by sso.ts. */
-export class SsoError extends Error {}
+import { SsoError } from "./sso.js";
 
 type Json = Record<string, any>;
 

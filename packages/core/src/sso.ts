@@ -9,9 +9,8 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 /** Provider-neutral, configuration-first OpenID Connect SSO. */
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { Router } from "./router.js";
-import { JwksVerifier, SsoError } from "./ssoJwks.js";
 
-export { SsoError };
+export class SsoError extends Error {}
 
 type Json = Record<string, any>;
 
@@ -69,7 +68,8 @@ export class Sso {
   readonly timeout: number;
   readonly clockSkew: number;
   private metadata: Json = {};
-  private jwksVerifier: JwksVerifier | null = null;
+  /** ssoJwks.ts JwksVerifier, created on first use (typed structurally so nothing imports it eagerly). */
+  private jwksVerifier: { verify(token: unknown, nonce?: string): Promise<Json> } | null = null;
   private static mountedRouters = new WeakSet<Router>();
 
   constructor(options: SsoOptions = {}) {
@@ -207,10 +207,16 @@ export class Sso {
     return result;
   }
 
-  /** jwks mode: the ID token's verified claims (ADR-0114, ssoJwks.ts). */
-  private verifyIdToken(token: unknown, nonce?: string): Promise<Json> {
-    this.jwksVerifier ??= new JwksVerifier(this.issuer, this.clientId, this.clockSkew,
-      async () => this.requestJson((await this.discover()).jwks_uri));
+  /**
+   * jwks mode: the ID token's verified claims (ADR-0114, ssoJwks.ts). The verifier
+   * is imported on first use, so an app that never selects jwks never loads it.
+   */
+  private async verifyIdToken(token: unknown, nonce?: string): Promise<Json> {
+    if (!this.jwksVerifier) {
+      const { JwksVerifier } = await import("./ssoJwks.js");
+      this.jwksVerifier = new JwksVerifier(this.issuer, this.clientId, this.clockSkew,
+        async () => this.requestJson((await this.discover()).jwks_uri));
+    }
     return this.jwksVerifier.verify(token, nonce);
   }
 
