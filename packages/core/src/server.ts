@@ -1158,14 +1158,15 @@ async function runGlobalMiddlewarePass(
  * Invoke a matched route's handler, binding path params BY NAME.
  *
  * A handler declares whatever it needs - `(id, request, response)`, `(req, res)`,
- * or nothing - and each parameter is resolved by its name: a path param wins,
- * then `request`/`req`, then the response.
+ * or nothing - and each parameter is resolved by its name: `request`/`req` and
+ * `response`/`res` always get the request and response, then a path param of
+ * that name, then positional fallback.
  */
 /**
  * Resolve a handler's argument list to `[reqOrParam, resOrParam, ...]` values.
  *
- * By-name path preserved (route-param names, `req`/`request`, `res`/`response`)
- * so existing code keeps its DX. Any remaining unmatched name falls back to
+ * By-name path preserved (`req`/`request`, `res`/`response`, then route-param
+ * names) so existing code keeps its DX. Any remaining unmatched name falls back to
  * POSITIONAL binding: first unmatched -> request, rest -> response. That makes
  * dispatch bundler-safe by construction: Bun `--compile` and terser/esbuild
  * identifier-mangling rename `(req, res)` to `(req2, r$0)` — the by-name path
@@ -1190,11 +1191,15 @@ export function resolveHandlerArgs(
   const filteredArgs = argNames.filter((n: string) => n.length > 0);
   if (filteredArgs.length === 0) return [];
 
+  // The request/response names are checked BEFORE the route parameters: a
+  // file route under `[request]` (or `[req]`, `[response]`, `[res]`) must not
+  // replace the handler's own request argument with the URL segment
+  // (tina4-nodejs#233). That segment is still in `req.params`.
   let unmatchedPos = 0;
   return filteredArgs.map((name: string) => {
-    if (name in routeParams) return routeParams[name];
     if (name === "request" || name === "req") return req;
     if (name === "response" || name === "res") return res;
+    if (name in routeParams) return routeParams[name];
     return (unmatchedPos++ === 0) ? req : res;
   });
 }
