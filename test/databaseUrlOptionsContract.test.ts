@@ -25,8 +25,17 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 import net from "node:net";
 import process from "node:process";
+import { spawn } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { inspect } from "node:util";
 import { DatabaseUrl, createAdapterFromUrl, adapterQuery } from "../packages/orm/src/index.js";
 import type { DatabaseAdapter } from "../packages/orm/src/index.js";
+import { redactCredentials, stripCredentials } from "../packages/core/src/urlRedaction.js";
+import { McpServer, registerDevTools } from "../packages/core/src/mcp.js";
+import { freePort } from "./freePort.ts";
 
 let pass = 0;
 let fail = 0;
@@ -117,6 +126,48 @@ async function scalar(url: string, sql: string): Promise<string> {
   } finally {
     await closeQuietly(adapter);
   }
+}
+
+const REPO = resolve(import.meta.dirname, "..");
+
+/** Boot a real server with TINA4_DATABASE_URL set; everything it printed up to ready. */
+async function bootLog(databaseUrl: string): Promise<string> {
+  const root = mkdtempSync(join(tmpdir(), "tina4-redact-boot-"));
+  writeFileSync(join(root, "package.json"), '{"type":"module"}');
+  mkdirSync(join(root, "src/orm"), { recursive: true }); // so the server boots the ORM
+  const serverUrl = pathToFileURL(join(REPO, "packages/core/src/index.ts")).href;
+  writeFileSync(join(root, "server.ts"), `
+import { startServer } from ${JSON.stringify(serverUrl)};
+process.chdir(${JSON.stringify(root)});
+await startServer({ port: Number(process.env.PORT), basePath: ${JSON.stringify(root)} });
+console.log("TEST-SERVER-READY");
+`);
+  const env: Record<string, string | undefined> = {
+    ...process.env, PORT: String(await freePort()), TINA4_DATABASE_URL: databaseUrl, TINA4_DEBUG: "false",
+    TINA4_LOG_LEVEL: "DEBUG", TINA4_NO_BROWSER: "true", TINA4_NO_AI_PORT: "true", TINA4_OVERRIDE_CLIENT: "true",
+  };
+  if (Buffer.byteLength(env.TINA4_SECRET ?? "", "utf8") < 32) {
+    env.TINA4_SECRET = "tina4-nodejs-test-suite-secret-0123456789abcdef";
+  }
+  const child = spawn(process.execPath, ["--import", "tsx", join(root, "server.ts")], {
+    cwd: REPO, env: env as NodeJS.ProcessEnv, stdio: ["ignore", "pipe", "pipe"],
+  });
+  let out = "";
+  child.stdout.on("data", (c) => { out += c; });
+  child.stderr.on("data", (c) => { out += c; });
+  try {
+    await new Promise<void>((ready) => {
+      const timer = setTimeout(ready, 60000);
+      const poll = setInterval(() => {
+        if (out.includes("TEST-SERVER-READY")) { clearInterval(poll); clearTimeout(timer); ready(); }
+      }, 50);
+      child.on("exit", () => { clearInterval(poll); clearTimeout(timer); ready(); });
+    });
+  } finally {
+    child.kill("SIGKILL");
+    try { rmSync(root, { recursive: true, force: true }); } catch { /* Windows may still hold it */ }
+  }
+  return out;
 }
 
 function skip(engine: string, why: string): void {
@@ -264,6 +315,61 @@ async function run(): Promise<void> {
       role === "DatabaseUrl: unsupported option 'role' for firebird (supported: charset)");
   } else {
     skip("firebird", "TINA4_TEST_FIREBIRD_URL not set (needs a live Firebird)");
+  }
+
+  // ── secret-option-values-are-redacted ────────────────────────────────────
+  console.log("\nsecret_valued_url_options_are_redacted_everywhere");
+  const secretKeys = ["password", "pass", "pwd", "passwd", "sslpassword", "PGPASSWORD", "api_token", "client_secret"];
+  const pgReachable = await tcpReachable(PG_HOST, PG_PORT);
+  if (!pgReachable) skip("postgres", `no reachable PostgreSQL at ${PG_HOST}:${PG_PORT}`);
+  const server = new McpServer("/redaction-check", "Redaction check");
+  registerDevTools(server);
+  const priorUrl = process.env.TINA4_DATABASE_URL;
+  try {
+    for (const key of secretKeys) {
+      const shown = `postgres://u:p@${CLOSED}/db?${key}=${SENTINEL}&sslmode=require`;
+      const views: Array<[string, string]> = [
+        ["redactCredentials", redactCredentials(shown)],
+        ["stripCredentials", stripCredentials(shown)],
+        ["a keyword DSN", redactCredentials(`host=h ${key}=${SENTINEL} sslmode=require`)],
+      ];
+      // DatabaseUrl refuses every one of these keys for postgres, so its own
+      // renderings are checked on a mysql URL, which parses before refusing.
+      const parsed = new DatabaseUrl(`mysql://u:p@${CLOSED}/db?${key}=${SENTINEL}&charset=utf8mb4`);
+      views.push(["toSafeString", parsed.toSafeString()], ["String()", String(parsed)],
+        ["JSON.stringify", JSON.stringify(parsed)], ["util.inspect", inspect(parsed)]);
+      for (const [where, text] of views) {
+        check(`${key}: ${where} hides the value`, !text.includes(SENTINEL), text);
+      }
+      check(`${key}: redactCredentials keeps sslmode=require readable`, views[0][1].includes("sslmode=require"), views[0][1]);
+
+      process.env.TINA4_DATABASE_URL = shown;
+      const reply = await server.handleMessage({
+        jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "env_list", arguments: {} },
+      });
+      check(`${key}: the dev MCP env_list hides the value`, !reply.includes(SENTINEL));
+      check(`${key}: the dev MCP env_list keeps sslmode=require readable`, reply.includes("sslmode=require"));
+
+      if (pgReachable) {
+        const message = await refusal(pgUrl(`${key}=${SENTINEL}&sslmode=disable`));
+        check(`${key}: the connect error from the real PostgreSQL hides the value`,
+          message !== "" && !message.includes(SENTINEL));
+      }
+    }
+  } finally {
+    if (priorUrl === undefined) delete process.env.TINA4_DATABASE_URL;
+    else process.env.TINA4_DATABASE_URL = priorUrl;
+  }
+
+  // The boot log: a real server started with the URL. Node refuses the option,
+  // so the boot prints "Database could not be reached (<target>)" - the line
+  // that has to show the target without the secret value.
+  if (pgReachable) {
+    const out = await bootLog(pgUrl(`sslpassword=${SENTINEL}&sslmode=require`));
+    const line = out.split("\n").find((l) => l.includes("Database could not be reached")) ?? "";
+    check("boot log: the database line is printed", line !== "");
+    check("boot log: the secret option value never appears", !out.includes(SENTINEL));
+    check("boot log: sslmode=require stays readable", line.includes("sslmode=require"));
   }
 
   console.log(`\ndatabaseUrlOptionsContract: ${pass} passed, ${fail} failed`);

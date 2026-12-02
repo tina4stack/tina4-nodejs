@@ -87,15 +87,31 @@ function endOfQuoted(text: string, start: number, quote: string): number {
   return text.length;
 }
 
-/** `PWD=`/`password=`/`passwd=` in an ODBC DSN, a libpq DSN or a query string. */
-const SECRET_KEYWORD_PATTERN = /(^|[;&?\s])(pwd|password|passwd)(\s*=\s*)/gi;
+/**
+ * A secret-valued key in an ODBC DSN, a libpq DSN or a URL query string, whose
+ * value is redacted (ADR-0113): `pass`, `pwd`, `passwd`, or any key whose name
+ * contains `password`, `secret` or `token` (`sslpassword`, `api_token`,
+ * `client_secret`, `PGPASSWORD`), in any case. Other keys (`sslmode`,
+ * `application_name`, `charset`) stay readable.
+ */
+const KEYWORD_PATTERN = /(^|[;&?\s])([A-Za-z0-9_.-]+)(\s*=\s*)/g;
+
+/** True for a key whose value is a secret (see KEYWORD_PATTERN's rule above). */
+export function isSecretKey(key: string): boolean {
+  const name = key.toLowerCase();
+  return name === "pass" || name === "pwd" || name === "passwd" ||
+    name.includes("password") || name.includes("secret") || name.includes("token");
+}
 
 function redactKeywordValues(text: string): string {
-  const pattern = new RegExp(SECRET_KEYWORD_PATTERN.source, SECRET_KEYWORD_PATTERN.flags);
+  // The key is matched by a plain character class and judged by isSecretKey(),
+  // so the scan stays linear on any input.
+  const pattern = new RegExp(KEYWORD_PATTERN.source, KEYWORD_PATTERN.flags);
   let out = "";
   let cursor = 0;
   let match: RegExpExecArray | null;
   while ((match = pattern.exec(text)) !== null) {
+    if (!isSecretKey(match[2])) continue;
     const valueStart = match.index + match[0].length;
     out += text.slice(cursor, valueStart) + REDACTED;
     cursor = endOfKeywordValue(text, valueStart);
