@@ -1574,6 +1574,17 @@ async function renderDispatchError(
 
   if (res.raw.writableEnded) return;
 
+  // The response has already started (a stream, or a handler that wrote the
+  // head itself): its status line and headers are on the wire, so there is no
+  // 500 left to send. The error is logged above; end this response with no
+  // further body and never call writeHead() again. end() delivers what was
+  // already written; a stream still feeding the response sees writableEnded
+  // and closes its source.
+  if (res.raw.headersSent) {
+    res.raw.end();
+    return;
+  }
+
   if (isDevMode() && err instanceof Error) {
     // OVERLAY-DEC-03: guard the dev-overlay render. This call site sits INSIDE the
     // dispatch catch, so if the overlay itself throws (a malformed frame, an
