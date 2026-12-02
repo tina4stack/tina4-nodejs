@@ -21,7 +21,7 @@ import type { Socket } from "node:net";
 import type { Tina4Config, Tina4Request, Tina4Response } from "./types.js";
 import { Router, defaultRouter, runRouteMiddlewares, matchablePath } from "./router.js";
 import { enforceRouteAuth } from "./authGate.js";
-import { discoverRoutes } from "./routeDiscovery.js";
+import { discoverRoutes, discoveryFailure, DiscoveryError, strictDiscover } from "./routeDiscovery.js";
 import {
   takeOverPort,
   probeBind,
@@ -2156,6 +2156,25 @@ function startLoopbackSiblings(
   );
 }
 
+/**
+ * Exit code a cluster worker uses to tell the primary that boot discovery
+ * refused to start (ADR-0109). The primary then stops instead of re-forking a
+ * worker that can only fail the same way, and exits 1 itself. EX_CONFIG.
+ */
+const DISCOVERY_REFUSED_EXIT = 78;
+
+/**
+ * A file failed to load during the strict boot pass (ADR-0109): never serve
+ * without it. A single process exits 1; a cluster worker exits with
+ * DISCOVERY_REFUSED_EXIT so the primary stops the whole cluster.
+ */
+function refuseToStart(err: DiscoveryError): never {
+  console.error(`
+  ${err.message}
+`);
+  process.exit(cluster.isWorker ? DISCOVERY_REFUSED_EXIT : 1);
+}
+
 function startProductionCluster(port: number, host: string): {
   close: () => void;
   router: Router;
@@ -2185,6 +2204,13 @@ ${reset}`);
   }
   for (let i = 0; i < numCPUs; i++) cluster.fork();
   cluster.on("exit", (worker, code) => {
+    if (code === DISCOVERY_REFUSED_EXIT) {
+      // A file failed to load at boot: every worker would fail the same way,
+      // so re-forking would only loop. Stop the cluster (ADR-0109).
+      console.error(`  Worker ${worker.process.pid} refused to start (a file failed to load); stopping the cluster.`);
+      for (const id in cluster.workers) cluster.workers[id]?.kill();
+      process.exit(1);
+    }
     if (code !== 0) {
       console.log(`  Worker ${worker.process.pid} exited (code ${code}), restarting...`);
       cluster.fork();
@@ -2362,7 +2388,16 @@ export async function startServer(config?: Tina4Config): Promise<{
 
   // Discover file-based routes
   if (existsSync(routesDir)) {
-    const routes = await discoverRoutes(routesDir);
+    // Outside debug the boot pass is strict (ADR-0109, tina4-python#336): a
+    // route file that fails to load stops the boot instead of the server
+    // answering without it.
+    let routes: Awaited<ReturnType<typeof discoverRoutes>>;
+    try {
+      routes = await discoverRoutes(routesDir, { strict: strictDiscover() });
+    } catch (err) {
+      if (err instanceof DiscoveryError) refuseToStart(err);
+      throw err;
+    }
     for (const route of routes) {
       router.addRoute(route);
     }
@@ -2862,10 +2897,16 @@ async function initializeOrm(
         });
         ormStage = "models";
 
-        // Discover from src/orm/ (primary) and src/models/ (fallback), merge results
-        let models = hasOrmDir ? await orm.discoverModels(ormDir) : [];
+        // Discover from src/orm/ (primary) and src/models/ (fallback), merge results.
+        // Same boot rule as routes (ADR-0109): a model file that fails to load
+        // is marked, and outside debug stops the boot.
+        const strict = strictDiscover();
+        const modelOptions = {
+          onError: (filePath: string, err: unknown) => discoveryFailure("model", filePath, err, strict),
+        };
+        let models = hasOrmDir ? await orm.discoverModels(ormDir, modelOptions) : [];
         if (hasModelsDir) {
-          const extraModels = await orm.discoverModels(modelsDir);
+          const extraModels = await orm.discoverModels(modelsDir, modelOptions);
           // Only add models not already discovered (src/orm/ takes priority)
           const existingTables = new Set(models.map((m: any) => m.definition.tableName));
           for (const m of extraModels) {
@@ -2904,6 +2945,7 @@ async function initializeOrm(
           }
         }
       } catch (err) {
+        if (err instanceof DiscoveryError) refuseToStart(err);
         reportOrmBootFailure(ormStage, err, dbConfig);
       }
 

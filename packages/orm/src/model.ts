@@ -17,7 +17,17 @@ export interface DiscoveredModel {
   modelClass: any;
 }
 
-export async function discoverModels(modelsDir: string): Promise<DiscoveredModel[]> {
+export interface DiscoverModelsOptions {
+  /**
+   * Called for a model file that fails to load, in place of the default
+   * console line. The server's boot passes one that writes the broken-import
+   * marker and, in a strict pass (ADR-0109), throws to stop the boot - a throw
+   * from here propagates out of discoverModels.
+   */
+  onError?: (filePath: string, error: unknown) => void;
+}
+
+export async function discoverModels(modelsDir: string, options: DiscoverModelsOptions = {}): Promise<DiscoveredModel[]> {
   const models: DiscoveredModel[] = [];
   let files: string[];
 
@@ -63,7 +73,8 @@ export async function discoverModels(modelsDir: string): Promise<DiscoveredModel
 
       models.push({ definition, filePath, modelClass: ModelClass });
     } catch (err) {
-      console.error(`  Error loading model ${file}:`, err);
+      if (options.onError) options.onError(filePath, err);
+      else console.error(`  Error loading model ${file}:`, err);
     }
   }
 

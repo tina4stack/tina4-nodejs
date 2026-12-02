@@ -120,9 +120,24 @@ export const NOT_REQUIRED_ON_ADAPTER = [
   "createTable", "addColumn", "lastInsertId", "error", "sqlTranslation",
 ] as const;
 
+/**
+ * A connect hook (ADR-0110): restores session state - SET search_path,
+ * set_config(...) - on a connection. Database.addConnectHook() runs it on every
+ * open connection and each new one, and an adapter that re-opens a connection
+ * the server dropped replays it before any statement runs on it.
+ */
+export type ConnectHook = (adapter: DatabaseAdapter) => unknown;
+
 export interface DatabaseAdapter {
   /** Connect (ADR-0044 canonical lifecycle name). May be sync or async. */
   connect(): void | Promise<void>;
+
+  /**
+   * Share the owning Database's connect hooks (one array), so a reconnect
+   * replays them on the new connection (ADR-0110). Optional: an adapter that
+   * never reconnects on its own has nothing to replay.
+   */
+  useConnectHooks?(hooks: ConnectHook[]): void;
 
   /** Return the canonical, credential-free engine name ("sqlite", "postgres", ...). */
   getDatabaseType(): string;

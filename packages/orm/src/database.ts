@@ -7,7 +7,8 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 */
 
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { DatabaseAdapter, DatabaseResult as DatabaseWriteResult, ColumnInfo, FieldDefinition } from "./types.js";
+import type { ConnectHook, DatabaseAdapter, DatabaseResult as DatabaseWriteResult, ColumnInfo, FieldDefinition } from "./types.js";
+import { runConnectHooks } from "./reconnect.js";
 import { DatabaseResult } from "./databaseResult.js";
 import { DatabaseUrl } from "./databaseUrl.js";
 import { canonicalConnectionUrl, splitConnectionUrl } from "../../core/src/connectionUrl.js";
@@ -594,6 +595,14 @@ export class Database {
    */
   static async create(url: string, username?: string, password?: string, pool: number = 0): Promise<Database> {
     const parsed = parseDatabaseUrl(url, username, password);
+    // One hooks array, shared with every adapter this Database opens (ADR-0110).
+    const hooks: ConnectHook[] = [];
+    const open = async (): Promise<DatabaseAdapter> => {
+      const raw = await createAdapterFromUrl(url, username, password);
+      raw.useConnectHooks?.(hooks);
+      await runConnectHooks(raw, hooks);
+      return raw;
+    };
 
     if (pool > 0) {
       // Pooled mode — create all adapters eagerly, then wrap each with the
@@ -602,8 +611,7 @@ export class Database {
       const sharedCache = new QueryCache({ maxSize: 10000 });
       const adapters: DatabaseAdapter[] = [];
       for (let i = 0; i < pool; i++) {
-        const raw = await createAdapterFromUrl(url, username, password);
-        adapters.push(wrapWithCache(raw, { sharedCache }));
+        adapters.push(wrapWithCache(await open(), { sharedCache }));
       }
 
       // Set the first adapter as the global default (already cache-wrapped).
@@ -614,18 +622,20 @@ export class Database {
       db.pool = adapters;
       db.poolIndex = 0;
       db.adapter = null;  // Don't use single-adapter path
-      db.adapterFactory = async () => wrapWithCache(await createAdapterFromUrl(url, username, password), { sharedCache });
+      db.adapterFactory = async () => wrapWithCache(await open(), { sharedCache });
       db.dbType = parsed.engine;
+      db.connectHooks = hooks;
       return exposeDb(db);
     }
 
     // Single-connection mode — wrap once and share the SAME wrapped adapter
     // between getAdapter() (ORM reads) and the Database wrapper (db.fetch()),
     // so both hit one cache + one set of counters.
-    const adapter = await createAdapterFromUrl(url, username, password);
+    const adapter = await open();
     const wrapped = setAdapter(adapter);
     const db = new Database(wrapped);
     db.dbType = parsed.engine;
+    db.connectHooks = hooks;
     return exposeDb(db);
   }
 
@@ -649,6 +659,28 @@ export class Database {
    * that adapter is returned for every call so the whole transaction is
    * atomic on one connection. Otherwise pooled mode round-robins.
    */
+  /** Connect hooks, shared with every adapter this Database opens (ADR-0110). */
+  private connectHooks: ConnectHook[] = [];
+
+  /**
+   * Run `hook(adapter)` on every open connection, on each new one, and on each
+   * connection an adapter re-opens after the server dropped it - before any
+   * statement runs on it (ADR-0110, tina4-python#337). Use it to restore session
+   * state a reconnect would otherwise lose: SET search_path,
+   * set_config(..., false). State that changes per request cannot be a hook:
+   * set TINA4_DB_RECONNECT_RETRY=false and restore it yourself.
+   */
+  async addConnectHook(hook: ConnectHook): Promise<void> {
+    this.connectHooks.push(hook);
+    const open = this._poolSize > 0 ? this.pool : [this.adapter];
+    for (const adapter of open) {
+      if (!adapter) continue;
+      adapter.useConnectHooks?.(this.connectHooks);
+      const raw = adapter instanceof CachedDatabaseAdapter ? adapter.rawAdapter() : adapter;
+      await hook(raw);
+    }
+  }
+
   private availableAdapter(): DatabaseAdapter {
     if (this._poolSize === 0) return this.adapter!;
     for (let offset = 0; offset < this._poolSize; offset++) {
