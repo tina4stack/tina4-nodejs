@@ -280,12 +280,39 @@ export function buildFrame(opcode: number, payload: Buffer, fin: boolean = true)
   return Buffer.concat([header, payload]);
 }
 
+/** Default for TINA4_WS_MAX_FRAME_SIZE: 1 MiB, the same as tina4-python and tina4-php. */
+export const DEFAULT_MAX_FRAME_SIZE = 1048576;
+
+/**
+ * The largest frame payload a WebSocket server accepts, `TINA4_WS_MAX_FRAME_SIZE`
+ * bytes. A value that is not a positive whole number uses the default.
+ */
+export function maxFrameSize(): number {
+  const raw = (process.env.TINA4_WS_MAX_FRAME_SIZE ?? "").trim();
+  const value = /^\d+$/.test(raw) ? Number(raw) : 0;
+  return value > 0 && Number.isSafeInteger(value) ? value : DEFAULT_MAX_FRAME_SIZE;
+}
+
+/** A frame's declared payload length was refused by {@link parseFrame}. */
+export class FrameLengthError extends RangeError {
+  constructor(message: string) {
+    super(message);
+    this.name = "FrameLengthError";
+  }
+}
+
 /**
  * Parse a WebSocket frame from a buffer.
  * Returns { fin, opcode, payload, bytesConsumed } or null if not enough data.
+ *
+ * With `maxPayload`, a declared payload length past it is refused on the frame
+ * header, before the payload is waited for. A 64-bit length with its most
+ * significant bit set (forbidden by RFC 6455 section 5.2) is always refused.
+ * Both throw {@link FrameLengthError}.
  */
 export function parseFrame(
   data: Buffer,
+  maxPayload?: number,
 ): { fin: boolean; opcode: number; payload: Buffer; bytesConsumed: number } | null {
   if (data.length < 2) return null;
 
@@ -301,8 +328,16 @@ export function parseFrame(
     offset = 4;
   } else if (payloadLen === 127) {
     if (data.length < 10) return null;
-    payloadLen = Number(data.readBigUInt64BE(2));
+    const declared = data.readBigUInt64BE(2);
+    if (declared >= 1n << 63n) {
+      throw new FrameLengthError("WebSocket frame length has its most significant bit set");
+    }
+    payloadLen = Number(declared);
     offset = 10;
+  }
+
+  if (maxPayload !== undefined && payloadLen > maxPayload) {
+    throw new FrameLengthError(`WebSocket frame payload of ${payloadLen} bytes is past the ${maxPayload}-byte limit`);
   }
 
   if (masked) {
@@ -319,6 +354,23 @@ export function parseFrame(
   if (data.length < offset + payloadLen) return null;
   const payload = data.subarray(offset, offset + payloadLen);
   return { fin: !!fin, opcode, payload: Buffer.from(payload), bytesConsumed: offset + payloadLen };
+}
+
+/**
+ * The next complete frame at the head of a server connection's buffer, or null
+ * when there is none yet - or when its declared length was refused
+ * (TINA4_WS_MAX_FRAME_SIZE, or a set most significant bit), which logs a
+ * warning and closes the socket. Every server path reads client frames here.
+ */
+function nextClientFrame(buffer: Buffer, socket: Socket): ReturnType<typeof parseFrame> {
+  try {
+    return parseFrame(buffer, maxFrameSize());
+  } catch (e) {
+    if (!(e instanceof FrameLengthError)) throw e;
+    Log.warning(`WebSocket connection closed: ${e.message}`);
+    socket.destroy();
+    return null;
+  }
 }
 
 /**
@@ -896,7 +948,7 @@ export class WebSocketServer {
     let remaining = buffer;
 
     while (remaining.length > 0) {
-      const frame = parseFrame(remaining);
+      const frame = nextClientFrame(remaining, client.socket);
       if (!frame) break;
 
       remaining = remaining.subarray(frame.bytesConsumed);
@@ -1284,7 +1336,7 @@ export function serveWebSocketRoute(req: IncomingMessage, socket: Socket, head: 
   socket.on("data", (chunk: Buffer) => {
     buffer = Buffer.concat([buffer, chunk]);
     while (buffer.length > 0) {
-      const frame = parseFrame(buffer);
+      const frame = nextClientFrame(buffer, socket);
       if (!frame) break;
       buffer = buffer.subarray(frame.bytesConsumed);
       // a fragmented message is delivered once, whole (MessageAssembler)
@@ -1435,7 +1487,7 @@ class DevReloadWsManager {
     socket.on("data", (chunk: Buffer) => {
       buffer = Buffer.concat([buffer, chunk]);
       while (buffer.length > 0) {
-        const frame = parseFrame(buffer);
+        const frame = nextClientFrame(buffer, socket);
         if (!frame) break;
         buffer = buffer.subarray(frame.bytesConsumed);
         if (frame.opcode === OP_PING) {
