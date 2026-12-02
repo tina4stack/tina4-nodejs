@@ -540,7 +540,9 @@ async function run(): Promise<void> {
           if (await adapterTableExists(db, table)) await adapterExecute(db, `DROP TABLE ${table}`);
         }
       } catch (e) {
-        check(`${target.engine} via ${leg}: migrate() through the public factory`, false, (e as Error).message);
+        // Not the error text: the connection URL carries the lab credentials.
+        void e;
+        check(`${target.engine} via ${leg}: migrate() through the public factory`, false, "threw");
       } finally {
         closeDatabase();
         rmSync(projectDir, { recursive: true, force: true });

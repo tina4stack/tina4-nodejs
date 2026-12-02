@@ -19,7 +19,9 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  * Pure cases need no service. The live cases run against the REAL lab
  * PostgreSQL (TLS off), MySQL, SQL Server and Firebird - no mocks. An engine
  * that is not reachable is a tagged SKIP, which TINA4_REQUIRE_SERVICES turns
- * into a failure.
+ * into a failure. Live checks print no detail: a value read back from, or an
+ * error raised by, a connection built from the TINA4_TEST_* credentials is
+ * never logged.
  */
 import net from "node:net";
 import process from "node:process";
@@ -200,13 +202,13 @@ async function run(): Promise<void> {
     console.log("\npostgres_application_name_reaches_the_server");
     const marker = `tina4-adr0113-${process.pid}`;
     const seen = await scalar(pgUrl(`application_name=${enc(marker)}`), "SELECT current_setting('application_name') AS v");
-    check("application_name is the session's application_name", seen === marker, seen);
+    check("application_name is the session's application_name", seen === marker);
 
     console.log("\npostgres_sslmode_require_refuses_a_plaintext_server");
     const tls = await refusal(pgUrl("sslmode=require"));
-    check("sslmode=require does not connect to a server without TLS", /SSL/i.test(tls), tls || "(connected)");
+    check("sslmode=require does not connect to a server without TLS", /SSL/i.test(tls));
     const plain = await scalar(pgUrl("sslmode=disable"), "SELECT 1 AS v");
-    check("sslmode=disable connects", plain === "1", plain);
+    check("sslmode=disable connects", plain === "1");
   } else {
     skip("postgres", `no reachable PostgreSQL at ${PG_HOST}:${PG_PORT}`);
   }
@@ -215,9 +217,9 @@ async function run(): Promise<void> {
   if (await tcpReachable(MYSQL_HOST, MYSQL_PORT)) {
     console.log("\nmysql_charset_option_sets_the_connection_charset");
     const latin1 = await scalar(mysqlUrl("charset=latin1"), "SELECT @@character_set_client AS v");
-    check("charset=latin1 sets @@character_set_client", latin1 === "latin1", latin1);
+    check("charset=latin1 sets @@character_set_client", latin1 === "latin1");
     const utf8mb4 = await scalar(mysqlUrl("charset=utf8mb4"), "SELECT @@character_set_client AS v");
-    check("charset=utf8mb4 sets @@character_set_client", utf8mb4 === "utf8mb4", utf8mb4);
+    check("charset=utf8mb4 sets @@character_set_client", utf8mb4 === "utf8mb4");
   } else {
     skip("mysql", `no reachable MySQL at ${MYSQL_HOST}:${MYSQL_PORT}`);
   }
@@ -226,19 +228,19 @@ async function run(): Promise<void> {
   if (await tcpReachable(MSSQL_HOST, MSSQL_PORT)) {
     console.log("\nmssql_database_name_excludes_the_query");
     const dbName = await scalar(mssqlUrl("encrypt=false"), "SELECT DB_NAME() AS v");
-    check("connected to the database named before the `?`", dbName === MSSQL_DB, dbName);
+    check("connected to the database named before the `?`", dbName === MSSQL_DB);
 
     console.log("\nmssql_encrypt_is_honoured_or_refused_never_ignored");
     // tedious can require TLS per connection, so here encrypt is honoured.
     // (The lab and CI servers present a self-signed certificate.)
     const encryptSql = "SELECT encrypt_option AS v FROM sys.dm_exec_connections WHERE session_id = @@SPID";
     const on = await scalar(mssqlUrl("encrypt=true&trustServerCertificate=true"), encryptSql);
-    check("encrypt=true: the session is encrypted", on === "TRUE", on);
+    check("encrypt=true: the session is encrypted", on === "TRUE");
     const off = await scalar(mssqlUrl("encrypt=false"), encryptSql);
-    check("encrypt=false: the session is not encrypted", off === "FALSE", off);
+    check("encrypt=false: the session is not encrypted", off === "FALSE");
     const verify = await refusal(mssqlUrl("encrypt=true&trustServerCertificate=false"));
     check("encrypt=true with certificate verification refuses a self-signed server",
-      verify !== "" && /certificate|self[- ]signed/i.test(verify), verify || "(connected)");
+      verify !== "" && /certificate|self[- ]signed/i.test(verify));
   } else {
     skip("mssql", `no reachable SQL Server at ${MSSQL_HOST}:${MSSQL_PORT}`);
   }
@@ -254,12 +256,12 @@ async function run(): Promise<void> {
     // The factory used to hand the adapter a config object, which never read the
     // URL's ?charset=, so every factory connection ran as UTF8.
     const none = await scalar(`${base}?charset=NONE`, charsetSql);
-    check("?charset=NONE reaches the attachment", none === "NONE", none);
+    check("?charset=NONE reaches the attachment", none === "NONE");
     const utf8 = await scalar(`${base}?charset=UTF8`, charsetSql);
-    check("?charset=UTF8 reaches the attachment", utf8 === "UTF8", utf8);
+    check("?charset=UTF8 reaches the attachment", utf8 === "UTF8");
     const role = await refusal(`${base}?role=${SENTINEL}`);
     check("any other key is refused before connecting",
-      role === "DatabaseUrl: unsupported option 'role' for firebird (supported: charset)", role);
+      role === "DatabaseUrl: unsupported option 'role' for firebird (supported: charset)");
   } else {
     skip("firebird", "TINA4_TEST_FIREBIRD_URL not set (needs a live Firebird)");
   }
@@ -269,6 +271,8 @@ async function run(): Promise<void> {
 }
 
 run().catch((e) => {
-  console.error("databaseUrlOptionsContract crashed:", (e as Error).message);
+  // Never the error text: a live connection error can quote its URL.
+  void e;
+  console.error("databaseUrlOptionsContract crashed: service operation failed");
   process.exit(1);
 });
