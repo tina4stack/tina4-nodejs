@@ -34,6 +34,10 @@ import { guardUrl } from "./ssrf.js";
 
 export interface ApiResult {
     http_code: number | null;
+    /**
+     * The parsed JSON, else the decoded text, else - for a body that is not
+     * valid UTF-8, such as an image - the raw Buffer, byte-for-byte.
+     */
     body: unknown;
     headers: Record<string, string>;
     error: string | null;
@@ -137,6 +141,30 @@ export interface UploadOptions {
  * errors (401, 404, …) are NOT retried — a repeat won't succeed.
  */
 const RETRY_STATUSES: ReadonlySet<number> = new Set([429, 500, 502, 503, 504]);
+
+/** Strict UTF-8: throws on an invalid sequence instead of inserting U+FFFD. */
+const STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+/**
+ * The `body` of a buffered result (ADR-0109). Valid UTF-8 is decoded, then
+ * JSON-parsed when it parses. Anything that is not valid UTF-8 is returned as
+ * the raw Buffer: decoding it would replace every invalid byte with U+FFFD and
+ * destroy a binary body such as an image (tina4-nodejs#234). PHP and Ruby
+ * already returned the raw bytes.
+ */
+function parseBody(raw: Buffer): unknown {
+    let text: string;
+    try {
+        text = STRICT_UTF8.decode(raw);
+    } catch {
+        return raw;
+    }
+    try {
+        return JSON.parse(text);
+    } catch {
+        return text;
+    }
+}
 
 /**
  * Streaming download writes this many bytes per buffer so a multi-megabyte body
@@ -1282,7 +1310,7 @@ export class Api {
         });
     }
 
-    /** Buffer a response body, parse JSON if possible, and store cookies. */
+    /** Buffer a response body, parse it (see parseBody), and store cookies. */
     private readResponse(res: http.IncomingMessage): Promise<ApiResult> {
         return new Promise<ApiResult>((resolve) => {
             const chunks: Buffer[] = [];
@@ -1292,20 +1320,12 @@ export class Api {
             });
 
             res.on("end", () => {
-                const raw = Buffer.concat(chunks).toString("utf-8");
                 const respHeaders = flattenHeaders(res.headers);
                 this.storeCookies(res.headers["set-cookie"]);
 
-                let parsed: unknown;
-                try {
-                    parsed = JSON.parse(raw);
-                } catch {
-                    parsed = raw;
-                }
-
                 resolve({
                     http_code: res.statusCode ?? null,
-                    body: parsed,
+                    body: parseBody(Buffer.concat(chunks)),
                     headers: respHeaders,
                     error: null,
                 });
