@@ -7,7 +7,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 */
 
 /**
- * ADR-0109 (tina4-python#336): a file that fails to load at boot stops a
+ * ADR-0112 (tina4-python#336): a file that fails to load at boot stops a
  * production start instead of the server answering without it.
  *
  * Before: a route file that threw on import was logged and marked and the
@@ -159,7 +159,7 @@ async function status(port: number, path: string): Promise<number> {
 }
 
 try {
-  console.log("\n  ADR-0109: boot discovery fails closed in production\n");
+  console.log("\n  ADR-0112: boot discovery fails closed in production\n");
 
   {
     const root = project({ "src/routes/ping/get.ts": PING, "src/routes/guard/get.ts": GUARD });

@@ -2158,13 +2158,13 @@ function startLoopbackSiblings(
 
 /**
  * Exit code a cluster worker uses to tell the primary that boot discovery
- * refused to start (ADR-0109). The primary then stops instead of re-forking a
+ * refused to start (ADR-0112). The primary then stops instead of re-forking a
  * worker that can only fail the same way, and exits 1 itself. EX_CONFIG.
  */
 const DISCOVERY_REFUSED_EXIT = 78;
 
 /**
- * A file failed to load during the strict boot pass (ADR-0109): never serve
+ * A file failed to load during the strict boot pass (ADR-0112): never serve
  * without it. A single process exits 1; a cluster worker exits with
  * DISCOVERY_REFUSED_EXIT so the primary stops the whole cluster.
  */
@@ -2206,7 +2206,7 @@ ${reset}`);
   cluster.on("exit", (worker, code) => {
     if (code === DISCOVERY_REFUSED_EXIT) {
       // A file failed to load at boot: every worker would fail the same way,
-      // so re-forking would only loop. Stop the cluster (ADR-0109).
+      // so re-forking would only loop. Stop the cluster (ADR-0112).
       console.error(`  Worker ${worker.process.pid} refused to start (a file failed to load); stopping the cluster.`);
       for (const id in cluster.workers) cluster.workers[id]?.kill();
       process.exit(1);
@@ -2388,7 +2388,7 @@ export async function startServer(config?: Tina4Config): Promise<{
 
   // Discover file-based routes
   if (existsSync(routesDir)) {
-    // Outside debug the boot pass is strict (ADR-0109, tina4-python#336): a
+    // Outside debug the boot pass is strict (ADR-0112, tina4-python#336): a
     // route file that fails to load stops the boot instead of the server
     // answering without it.
     let routes: Awaited<ReturnType<typeof discoverRoutes>>;
@@ -2898,7 +2898,7 @@ async function initializeOrm(
         ormStage = "models";
 
         // Discover from src/orm/ (primary) and src/models/ (fallback), merge results.
-        // Same boot rule as routes (ADR-0109): a model file that fails to load
+        // Same boot rule as routes (ADR-0112): a model file that fails to load
         // is marked, and outside debug stops the boot.
         const strict = strictDiscover();
         const modelOptions = {

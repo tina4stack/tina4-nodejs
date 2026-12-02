@@ -21,7 +21,7 @@ export interface DiscoverModelsOptions {
   /**
    * Called for a model file that fails to load, in place of the default
    * console line. The server's boot passes one that writes the broken-import
-   * marker and, in a strict pass (ADR-0109), throws to stop the boot - a throw
+   * marker and, in a strict pass (ADR-0112), throws to stop the boot - a throw
    * from here propagates out of discoverModels.
    */
   onError?: (filePath: string, error: unknown) => void;

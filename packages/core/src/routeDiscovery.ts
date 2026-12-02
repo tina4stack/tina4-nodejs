@@ -17,7 +17,7 @@ const VALID_METHODS = new Set(["get", "post", "put", "delete", "patch"]);
 
 /**
  * A file under src/ failed to load during a STRICT discovery pass - the boot
- * pass outside debug (ADR-0109, tina4-python#336). `file` names the file; the
+ * pass outside debug (ADR-0112, tina4-python#336). `file` names the file; the
  * original error is `cause`.
  */
 export class DiscoveryError extends Error {
@@ -28,7 +28,7 @@ export class DiscoveryError extends Error {
     super(
       `Refusing to start: ${file} failed to load (${err.name}: ${err.message}). ` +
         `A production boot stops on a file that cannot load, so the app never serves without it. ` +
-        `Fix the file, or set TINA4_STRICT_DISCOVER=false to serve without it (ADR-0109).`,
+        `Fix the file, or set TINA4_STRICT_DISCOVER=false to serve without it (ADR-0112).`,
       { cause: err },
     );
     this.name = "DiscoveryError";
@@ -44,7 +44,7 @@ export interface DiscoverOptions {
 
 /**
  * Whether the BOOT discovery pass stops on the first file that fails to load
- * (ADR-0109): strict outside debug, lenient in debug, and TINA4_STRICT_DISCOVER
+ * (ADR-0112): strict outside debug, lenient in debug, and TINA4_STRICT_DISCOVER
  * set to any value overrides that either way.
  */
 export function strictDiscover(): boolean {
@@ -193,7 +193,7 @@ export function _resetRouteDiscovery(): void {
 /**
  * Write a data/.broken/discover_*.broken marker for a file that failed to load.
  * A diagnostic record only: /health does not read it (ADR-0016), and outside
- * debug the boot pass refuses to start instead (ADR-0109).
+ * debug the boot pass refuses to start instead (ADR-0112).
  */
 function recordBrokenImport(filePath: string, error: Error): void {
   try {
