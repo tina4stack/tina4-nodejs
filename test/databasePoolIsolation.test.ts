@@ -18,6 +18,15 @@ async function check(name: string, fn: () => Promise<void>) {
   catch (error) { failed++; console.error(`FAIL ${name}`, error); }
 }
 const url = process.env.TINA4_TEST_PG_URL;
+// ADR-0074: a borrower WAITS for a lent connection, up to TINA4_DB_POOL_TIMEOUT,
+// then fails closed. The exhaustion cases shorten the wait so they observe the
+// failure in a fraction of a second instead of the 30s default.
+async function withPoolTimeout<T>(seconds: string, fn: () => Promise<T>): Promise<T> {
+  const before = process.env.TINA4_DB_POOL_TIMEOUT;
+  process.env.TINA4_DB_POOL_TIMEOUT = seconds;
+  try { return await fn(); }
+  finally { if (before === undefined) delete process.env.TINA4_DB_POOL_TIMEOUT; else process.env.TINA4_DB_POOL_TIMEOUT = before; }
+}
 if (!url) {
   console.log('SKIP [needs:postgres] TINA4_TEST_PG_URL is not configured');
 } else {
@@ -48,7 +57,7 @@ if (!url) {
     try {
       await db.startTransaction();
       try {
-        await assert.rejects(outside.runInAsyncScope(() => db.fetchOne('SELECT 1 AS n')), /pool exhausted/);
+        await withPoolTimeout('0.1', () => assert.rejects(outside.runInAsyncScope(() => db.fetchOne('SELECT 1 AS n')), /pool exhausted.*TINA4_DB_POOL/));
         assert.throws(() => outside.runInAsyncScope(() => db.getAdapter()), /pool exhausted/);
       } finally { await db.rollback(); }
       assert.equal((await db.fetchOne<{n:number}>('SELECT 1 AS n'))!.n, 1);
@@ -57,8 +66,16 @@ if (!url) {
   await check('ordinary async operation reserves its connection', async () => {
     const db = await Database.create(url, undefined, undefined, 1);
     try {
-      const slow = db.fetchOne('SELECT pg_sleep(0.1)');
-      await assert.rejects(db.fetchOne('SELECT 1 AS n'), /pool exhausted/);
+      // A competing operation never shares the lent connection: with a short
+      // wait it fails closed, and with a long enough wait it runs AFTER the first.
+      const slow = db.fetchOne('SELECT pg_sleep(0.3)');
+      await withPoolTimeout('0.05', () => assert.rejects(db.fetchOne('SELECT 1 AS n'), /pool exhausted/));
+      const order: string[] = [];
+      await Promise.all([
+        db.fetchOne('SELECT pg_sleep(0.2)').then(() => order.push('first')),
+        db.fetchOne('SELECT 1 AS n').then(() => order.push('second')),
+      ]);
+      assert.deepEqual(order, ['first', 'second']);
       await slow;
       assert.equal((await db.fetchOne<{n:number}>('SELECT 1 AS n'))!.n, 1);
     } finally { db.close(); }
@@ -84,7 +101,7 @@ if (!url) {
       await db.startTransaction();
       await db.execute(`INSERT INTO ${table} VALUES (1), (1)`);
       await assert.rejects(db.commit());
-      await assert.rejects(outside.runInAsyncScope(() => db.fetchOne('SELECT 1')), /pool exhausted/);
+      await withPoolTimeout('0.1', () => assert.rejects(outside.runInAsyncScope(() => db.fetchOne('SELECT 1')), /pool exhausted/));
       await db.rollback();
       assert.equal(Number((await db.fetchOne<{n:string}>(`SELECT COUNT(*) AS n FROM ${table}`))!.n), 0);
       await db.startTransaction();

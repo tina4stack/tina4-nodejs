@@ -23,6 +23,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  *
  * Run with: npx tsx test/poolTransactionAtomicity.test.ts
  */
+import { AsyncResource } from "node:async_hooks";
 import { Database } from "../packages/orm/src/database.ts";
 import { mkdirSync, rmSync, mkdtempSync } from "node:fs";
 import { join } from "node:path";
@@ -46,6 +47,24 @@ console.log("=== Pool Transaction Atomicity Tests ===\n");
 const tmpDir = mkdtempSync(join(tmpdir(), "tina4-pool-tx-test-"));
 rmSync(tmpDir, { recursive: true, force: true });
 mkdirSync(tmpDir, { recursive: true });
+
+/**
+ * Whether another request (its own async context) can use the database right
+ * now. A pin that outlived its commit/rollback would make it wait; a short
+ * TINA4_DB_POOL_TIMEOUT turns that wait into a fast failure.
+ */
+async function freeForAnotherRequest(db: Database, other: AsyncResource): Promise<boolean> {
+  const before = process.env.TINA4_DB_POOL_TIMEOUT;
+  process.env.TINA4_DB_POOL_TIMEOUT = "0.2";
+  try {
+    await other.runInAsyncScope(() => db.fetchOne("SELECT 1 AS n"));
+    return true;
+  } catch {
+    return false;
+  } finally {
+    if (before === undefined) delete process.env.TINA4_DB_POOL_TIMEOUT; else process.env.TINA4_DB_POOL_TIMEOUT = before;
+  }
+}
 
 async function makePool(name: string, pool: number): Promise<Database> {
   const path = join(tmpDir, name);
@@ -99,43 +118,45 @@ async function makePool(name: string, pool: number): Promise<Database> {
 
 // ── 3. Pin released after commit — round-robin resumes ───────────
 {
-  console.log("\n--- pin released after commit (round-robin resumes) ---");
+  console.log("\n--- pin released after commit (another request can use the connection) ---");
   const db = await makePool("releaseCommit.db", 4);
+  // SQLite is one connection in Node whatever the pool says (ADR-0074): the
+  // pin is released when another request can borrow that one connection.
+  assert("SQLite ignores pool=4 (one connection)", db.poolSize() === 0, `poolSize=${db.poolSize()}`);
+  const other = new AsyncResource("another-request");
 
   await db.startTransaction();
+  assert("while the transaction is open another request waits", !(await freeForAnotherRequest(db, other)));
   await db.commit();
 
-  // After commit, getAdapter() should rotate again. Sample a few times
-  // and confirm we see more than one distinct adapter.
-  const seen = new Set<unknown>();
-  for (let i = 0; i < 8; i++) {
-    seen.add(db.getAdapter());
-  }
   assert(
-    "round-robin resumes after commit (>1 distinct adapter seen)",
-    seen.size > 1,
-    `only saw ${seen.size} distinct adapter(s) — pin still active`,
+    "the pin is released after commit (another request gets the connection)",
+    await freeForAnotherRequest(db, other),
+    "another request still could not borrow the connection - pin still active",
   );
+  other.emitDestroy();
   db.close();
 }
 
 // ── 4. Pin released after rollback — round-robin resumes ─────────
 {
-  console.log("\n--- pin released after rollback (round-robin resumes) ---");
+  console.log("\n--- pin released after rollback (another request can use the connection) ---");
   const db = await makePool("releaseRollback.db", 4);
+  // SQLite is one connection in Node whatever the pool says (ADR-0074): the
+  // pin is released when another request can borrow that one connection.
+  assert("SQLite ignores pool=4 (one connection)", db.poolSize() === 0, `poolSize=${db.poolSize()}`);
+  const other = new AsyncResource("another-request");
 
   await db.startTransaction();
+  assert("while the transaction is open another request waits", !(await freeForAnotherRequest(db, other)));
   await db.rollback();
 
-  const seen = new Set<unknown>();
-  for (let i = 0; i < 8; i++) {
-    seen.add(db.getAdapter());
-  }
   assert(
-    "round-robin resumes after rollback (>1 distinct adapter seen)",
-    seen.size > 1,
-    `only saw ${seen.size} distinct adapter(s) — pin still active`,
+    "the pin is released after rollback (another request gets the connection)",
+    await freeForAnotherRequest(db, other),
+    "another request still could not borrow the connection - pin still active",
   );
+  other.emitDestroy();
   db.close();
 }
 

@@ -49,7 +49,41 @@ export function stripTrailingSemicolons(sql: string): string {
  * instantly; for async adapters the awaited promise does the real work. This is
  * the single chokepoint every public read/write flows through.
  */
+/**
+ * The Database that lends each of its connections (ADR-0074, #231).
+ *
+ * The ORM reaches the database through these helpers with the BOUND adapter
+ * (`getAdapter()`), not through the Database facade. Without this registry an
+ * ORM call skipped the facade's lending entirely: a model.save() in one request
+ * ran its BEGIN/INSERT/COMMIT on the connection another request's transaction
+ * held, and committed it. Every helper now asks the lender first, so an ORM
+ * call borrows a connection exactly the way a facade call does.
+ */
+const lenders = new WeakMap<DatabaseAdapter, Database>();
+
+/** Run `direct` on the connection this context holds, else on one borrowed for the call. */
+async function lent<T>(adapter: DatabaseAdapter, direct: (connection: DatabaseAdapter) => Promise<T>): Promise<T> {
+  const lender = lenders.get(adapter);
+  return lender ? lender._onConnection(direct) : direct(adapter);
+}
+
+/**
+ * The connection this async context holds on `adapter`'s lender (its open
+ * transaction or current operation), else `adapter` itself - for synchronous
+ * follow-ups such as `lastInsertId()` that must read the connection the
+ * statement ran on.
+ */
+export function connectionFor(adapter: DatabaseAdapter): DatabaseAdapter {
+  return lenders.get(adapter)?._ownedAdapter() ?? adapter;
+}
+
 export async function adapterFetch<T = Record<string, unknown>>(
+  adapter: DatabaseAdapter, sql: string, params?: unknown[], limit?: number, skip?: number, noCache?: boolean,
+): Promise<T[]> {
+  return lent(adapter, (c) => directFetch<T>(c, sql, params, limit, skip, noCache));
+}
+
+async function directFetch<T = Record<string, unknown>>(
   adapter: DatabaseAdapter, sql: string, params?: unknown[], limit?: number, skip?: number, noCache?: boolean,
 ): Promise<T[]> {
   // `noCache` is forwarded to the CachedDatabaseAdapter so a single read can
@@ -73,12 +107,24 @@ export function quoteIdentifier(adapter: DatabaseAdapter | null | undefined, nam
 export async function adapterQuery<T = Record<string, unknown>>(
   adapter: DatabaseAdapter, sql: string, params?: unknown[],
 ): Promise<T[]> {
+  return lent(adapter, (c) => directQuery<T>(c, sql, params));
+}
+
+async function directQuery<T = Record<string, unknown>>(
+  adapter: DatabaseAdapter, sql: string, params?: unknown[],
+): Promise<T[]> {
   return (adapter as any).queryAsync
     ? await (adapter as any).queryAsync(sql, params)
     : adapter.query<T>(sql, params);
 }
 
 export async function adapterFetchOne<T = Record<string, unknown>>(
+  adapter: DatabaseAdapter, sql: string, params?: unknown[],
+): Promise<T | null> {
+  return lent(adapter, (c) => directFetchOne<T>(c, sql, params));
+}
+
+async function directFetchOne<T = Record<string, unknown>>(
   adapter: DatabaseAdapter, sql: string, params?: unknown[],
 ): Promise<T | null> {
   return (adapter as any).fetchOneAsync
@@ -92,6 +138,12 @@ export async function adapterFetchOne<T = Record<string, unknown>>(
  * forwarding either). `undefined` means the adapter has none and NOTHING ran.
  */
 export async function adapterExecuteRows(
+  adapter: DatabaseAdapter, sql: string, params?: unknown[],
+): Promise<unknown[] | undefined> {
+  return lent(adapter, (c) => directExecuteRows(c, sql, params));
+}
+
+async function directExecuteRows(
   adapter: DatabaseAdapter, sql: string, params?: unknown[],
 ): Promise<unknown[] | undefined> {
   const a = adapter as unknown as {
@@ -120,6 +172,12 @@ export function rowsFromExecuteResult(result: unknown): unknown[] | undefined {
 export async function adapterExecute(
   adapter: DatabaseAdapter, sql: string, params?: unknown[],
 ): Promise<unknown> {
+  return lent(adapter, (c) => directExecute(c, sql, params));
+}
+
+async function directExecute(
+  adapter: DatabaseAdapter, sql: string, params?: unknown[],
+): Promise<unknown> {
   return (adapter as any).executeAsync
     ? await (adapter as any).executeAsync(sql, params)
     : adapter.execute(sql, params);
@@ -136,6 +194,12 @@ export async function adapterExecute(
  * is uniform without touching each of the five adapter files' internals).
  */
 export async function adapterExecuteMany(
+  adapter: DatabaseAdapter, sql: string, paramsList: unknown[][],
+): Promise<import("./types.js").DatabaseResult> {
+  return lent(adapter, (c) => directExecuteMany(c, sql, paramsList));
+}
+
+async function directExecuteMany(
   adapter: DatabaseAdapter, sql: string, paramsList: unknown[][],
 ): Promise<import("./types.js").DatabaseResult> {
   const raw = (adapter as any).executeManyAsync
@@ -165,6 +229,12 @@ export async function adapterExecuteMany(
 export async function adapterInsert(
   adapter: DatabaseAdapter, table: string, data: Record<string, unknown>,
 ): Promise<unknown> {
+  return lent(adapter, (c) => directInsert(c, table, data));
+}
+
+async function directInsert(
+  adapter: DatabaseAdapter, table: string, data: Record<string, unknown>,
+): Promise<unknown> {
   const result: any = (adapter as any).insertAsync
     ? await (adapter as any).insertAsync(table, data)
     : adapter.insert(table, data);
@@ -181,40 +251,80 @@ export async function adapterInsert(
   return result;
 }
 
-export async function adapterStartTransaction(adapter: DatabaseAdapter): Promise<void> {
+/** The connection's own BEGIN / COMMIT / ROLLBACK - what the Database facade itself runs. */
+async function directStartTransaction(adapter: DatabaseAdapter): Promise<void> {
   if ((adapter as any).startTransactionAsync) await (adapter as any).startTransactionAsync();
   else adapter.startTransaction();
 }
 
-export async function adapterCommit(adapter: DatabaseAdapter): Promise<void> {
+async function directCommit(adapter: DatabaseAdapter): Promise<void> {
   if ((adapter as any).commitAsync) await (adapter as any).commitAsync();
   else adapter.commit();
 }
 
-export async function adapterRollback(adapter: DatabaseAdapter): Promise<void> {
+async function directRollback(adapter: DatabaseAdapter): Promise<void> {
   if ((adapter as any).rollbackAsync) await (adapter as any).rollbackAsync();
   else adapter.rollback();
 }
 
+export async function adapterStartTransaction(adapter: DatabaseAdapter): Promise<void> {
+  // Outside a facade operation this is an ORM transaction: it borrows and pins
+  // a connection exactly like db.startTransaction() (the Python master's ORM
+  // calls db.start_transaction() too). Inside one, it is the facade's own BEGIN.
+  const lender = lenders.get(adapter);
+  if (lender && !lender._inOperation()) return lender.startTransaction();
+  return directStartTransaction(adapter);
+}
+
+export async function adapterCommit(adapter: DatabaseAdapter): Promise<void> {
+  const lender = lenders.get(adapter);
+  if (lender && !lender._inOperation()) return lender.commit();
+  return directCommit(adapter);
+}
+
+export async function adapterRollback(adapter: DatabaseAdapter): Promise<void> {
+  const lender = lenders.get(adapter);
+  if (lender && !lender._inOperation()) return lender.rollback();
+  return directRollback(adapter);
+}
+
 export async function adapterTableExists(adapter: DatabaseAdapter, name: string): Promise<boolean> {
+  return lent(adapter, (c) => directTableExists(c, name));
+}
+
+async function directTableExists(adapter: DatabaseAdapter, name: string): Promise<boolean> {
   return (adapter as any).tableExistsAsync
     ? await (adapter as any).tableExistsAsync(name)
     : adapter.tableExists(name);
 }
 
 export async function adapterTables(adapter: DatabaseAdapter): Promise<string[]> {
+  return lent(adapter, (c) => directTables(c));
+}
+
+async function directTables(adapter: DatabaseAdapter): Promise<string[]> {
   return (adapter as any).tablesAsync
     ? await (adapter as any).tablesAsync()
     : adapter.getTables();
 }
 
 export async function adapterColumns(adapter: DatabaseAdapter, table: string): Promise<ColumnInfo[]> {
+  return lent(adapter, (c) => directColumns(c, table));
+}
+
+async function directColumns(adapter: DatabaseAdapter, table: string): Promise<ColumnInfo[]> {
   return (adapter as any).columnsAsync
     ? await (adapter as any).columnsAsync(table)
     : adapter.getColumns(table);
 }
 
 export async function adapterCreateTable(
+  adapter: DatabaseAdapter, name: string, columns: Record<string, FieldDefinition>,
+): Promise<void> {
+  return lent(adapter, (c) => directCreateTable(c, name, columns));
+}
+
+async function directCreateTable(
   adapter: DatabaseAdapter, name: string, columns: Record<string, FieldDefinition>,
 ): Promise<void> {
   if ((adapter as any).createTableAsync) await (adapter as any).createTableAsync(name, columns);
@@ -487,6 +597,44 @@ export function parseDatabaseUrl(url: string, username?: string, password?: stri
   return new DatabaseUrl(url, username, password);
 }
 
+/** Default seconds a borrower waits for a connection (ADR-0074, parity with Python). */
+export const DEFAULT_POOL_TIMEOUT_SECONDS = 30;
+
+/** Seconds a borrower may wait: TINA4_DB_POOL_TIMEOUT, default 30; 0 or less waits forever (null). */
+export function resolvePoolTimeoutSeconds(): number | null {
+  const raw = (process.env.TINA4_DB_POOL_TIMEOUT ?? "").trim();
+  if (!raw) return DEFAULT_POOL_TIMEOUT_SECONDS;
+  const seconds = Number(raw);
+  if (!Number.isFinite(seconds)) {
+    console.warn(`[tina4] TINA4_DB_POOL_TIMEOUT=${JSON.stringify(raw)} is not a number of seconds - using ${DEFAULT_POOL_TIMEOUT_SECONDS}`);
+    return DEFAULT_POOL_TIMEOUT_SECONDS;
+  }
+  return seconds <= 0 ? null : seconds;
+}
+
+/**
+ * Every connection stayed lent out for longer than TINA4_DB_POOL_TIMEOUT
+ * (ADR-0074). The message names TINA4_DB_POOL, so the fix travels with the failure.
+ */
+export class DatabasePoolExhausted extends Error {
+  constructor(poolSize: number, waitedSeconds: number, timeoutSeconds: number) {
+    const connections = Math.max(1, poolSize);
+    super(
+      `Database pool exhausted: all ${connections} connection(s) stayed in use for ` +
+      `${waitedSeconds.toFixed(1)}s (TINA4_DB_POOL=${poolSize}, TINA4_DB_POOL_TIMEOUT=${timeoutSeconds}s). ` +
+      `Raise TINA4_DB_POOL, commit or roll back long transactions sooner, or raise TINA4_DB_POOL_TIMEOUT.`,
+    );
+    this.name = "DatabasePoolExhausted";
+  }
+}
+
+interface PoolWaiter {
+  owner: object;
+  resolve: (adapter: DatabaseAdapter) => void;
+  reject: (error: unknown) => void;
+  timer: ReturnType<typeof setTimeout> | null;
+}
+
 /**
  * A wrapper class around a DatabaseAdapter that provides a clean, high-level API.
  *
@@ -556,8 +704,8 @@ export class Database {
    */
   private leases = new Map<DatabaseAdapter, object>();
   private discardedSlots = new Set<number>();
-  private repairs = new Map<number, Promise<void>>();
   private leaseOwner = new AsyncLocalStorage<object>();
+  private waiters: PoolWaiter[] = [];
   private operationStore = new AsyncLocalStorage<{ adapter: DatabaseAdapter; active: boolean }>();
 
   private txStore: AsyncLocalStorage<{ adapter: DatabaseAdapter | null; depth?: number }> = new AsyncLocalStorage();
@@ -569,6 +717,27 @@ export class Database {
    */
   constructor(adapter: DatabaseAdapter) {
     this.adapter = adapter;
+    if (adapter) lenders.set(adapter, this);
+  }
+
+  /** @internal The connection this async context holds (transaction or operation), or null. */
+  _ownedAdapter(): DatabaseAdapter | null {
+    const pinned = this.txStore.getStore()?.adapter;
+    if (pinned) return pinned;
+    const operation = this.operationStore.getStore();
+    return operation?.active ? operation.adapter : null;
+  }
+
+  /** @internal True while a facade operation runs in this async context. */
+  _inOperation(): boolean {
+    return !!this.operationStore.getStore()?.active;
+  }
+
+  /** @internal Run `fn` on this context's connection, or on one borrowed for the call. */
+  async _onConnection<T>(fn: (connection: DatabaseAdapter) => Promise<T>): Promise<T> {
+    const owned = this._ownedAdapter();
+    if (owned) return fn(owned);
+    return this.withConnectionOperation(() => fn(this.getNextAdapter()));
   }
 
   /**
@@ -591,10 +760,13 @@ export class Database {
    * @param url - Connection URL
    * @param username - Optional username
    * @param password - Optional password
-   * @param pool - Number of pooled connections (0 = single, N>0 = round-robin)
+   * @param pool - Pool size. Omitted: TINA4_DB_POOL, else 10 (ADR-0074). 0 is one
+   *   connection; N > 0 is up to N connections, opened as they are needed. SQLite
+   *   always uses one connection (see effectivePoolSize).
    */
-  static async create(url: string, username?: string, password?: string, pool: number = 0): Promise<Database> {
+  static async create(url: string, username?: string, password?: string, pool?: number): Promise<Database> {
     const parsed = parseDatabaseUrl(url, username, password);
+    pool = effectivePoolSize(parsed.engine, pool ?? resolveDbPool());
     // One hooks array, shared with every adapter this Database opens (ADR-0110).
     const hooks: ConnectHook[] = [];
     const open = async (): Promise<DatabaseAdapter> => {
@@ -605,21 +777,21 @@ export class Database {
     };
 
     if (pool > 0) {
-      // Pooled mode — create all adapters eagerly, then wrap each with the
+      // Pooled mode — one connection now (it names the engine, proves the URL
+      // and backs the ORM's bound adapter), the rest opened as they are needed:
+      // an idle app holds one connection. Every connection is wrapped with the
       // query cache backed by ONE shared store so a write on any pooled
       // connection invalidates reads cached by all of them.
       const sharedCache = new QueryCache({ maxSize: 10000 });
-      const adapters: DatabaseAdapter[] = [];
-      for (let i = 0; i < pool; i++) {
-        adapters.push(wrapWithCache(await open(), { sharedCache }));
-      }
+      const first = wrapWithCache(await open(), { sharedCache });
 
       // Set the first adapter as the global default (already cache-wrapped).
-      activeAdapter = adapters[0];
+      activeAdapter = first;
 
-      const db = new Database(adapters[0]);
+      const db = new Database(first);
       db._poolSize = pool;
-      db.pool = adapters;
+      db.pool = [first, ...Array<DatabaseAdapter | null>(pool - 1).fill(null)];
+      for (let idx = 1; idx < pool; idx++) db.discardedSlots.add(idx);
       db.poolIndex = 0;
       db.adapter = null;  // Don't use single-adapter path
       db.adapterFactory = async () => wrapWithCache(await open(), { sharedCache });
@@ -642,9 +814,9 @@ export class Database {
   /**
    * Create a Database from an environment variable.
    * @param envKey - Name of the env var holding the connection URL. Defaults to "TINA4_DATABASE_URL".
-   * @param pool - Number of pooled connections (0 = single, N>0 = round-robin)
+   * @param pool - Pool size; omitted means TINA4_DB_POOL, else 10 (ADR-0074).
    */
-  static async fromEnv(envKey = "TINA4_DATABASE_URL", pool: number = 0): Promise<Database> {
+  static async fromEnv(envKey = "TINA4_DATABASE_URL", pool?: number): Promise<Database> {
     const url = process.env[envKey];
     if (!url) {
       throw new Error(`Environment variable "${envKey}" is not set.`);
@@ -653,12 +825,17 @@ export class Database {
   }
 
   /**
-   * Get the next adapter — from pool (round-robin) or single connection.
+   * The connection slots this Database lends: the pool, or its one connection.
    *
-   * If a transaction is active (an adapter is pinned in async-local storage),
-   * that adapter is returned for every call so the whole transaction is
-   * atomic on one connection. Otherwise pooled mode round-robins.
+   * ADR-0074: a connection is lent to ONE borrower at a time, and that includes
+   * the single-connection mode (pool 0). It used to be shared, so a concurrent
+   * request's statement ran inside another request's open transaction and its
+   * auto-commit committed that transaction (#231). Pool 0 is now a pool of one.
    */
+  private slots(): (DatabaseAdapter | null)[] {
+    return this._poolSize > 0 ? this.pool : [this.adapter];
+  }
+
   /** Connect hooks, shared with every adapter this Database opens (ADR-0110). */
   private connectHooks: ConnectHook[] = [];
 
@@ -668,12 +845,13 @@ export class Database {
    * statement runs on it (ADR-0110, tina4-python#337). Use it to restore session
    * state a reconnect would otherwise lose: SET search_path,
    * set_config(..., false). State that changes per request cannot be a hook:
-   * set TINA4_DB_RECONNECT_RETRY=false and restore it yourself.
+   * set TINA4_DB_RECONNECT_RETRY=false and restore it yourself. Connections a
+   * pool opens later (ADR-0074: only as concurrency needs them) run the hooks
+   * as they open.
    */
   async addConnectHook(hook: ConnectHook): Promise<void> {
     this.connectHooks.push(hook);
-    const open = this._poolSize > 0 ? this.pool : [this.adapter];
-    for (const adapter of open) {
+    for (const adapter of this.slots()) {
       if (!adapter) continue;
       adapter.useConnectHooks?.(this.connectHooks);
       const raw = adapter instanceof CachedDatabaseAdapter ? adapter.rawAdapter() : adapter;
@@ -681,29 +859,114 @@ export class Database {
     }
   }
 
-  private availableAdapter(): DatabaseAdapter {
-    if (this._poolSize === 0) return this.adapter!;
-    for (let offset = 0; offset < this._poolSize; offset++) {
-      const idx = (this.poolIndex + offset) % this._poolSize;
-      const adapter = this.pool[idx];
+  /** A free connection (round-robin), or null when every one is lent out. */
+  private freeAdapter(): DatabaseAdapter | null {
+    const slots = this.slots();
+    for (let offset = 0; offset < slots.length; offset++) {
+      const idx = (this.poolIndex + offset) % slots.length;
+      const adapter = slots[idx];
       if (adapter && !this.leases.has(adapter)) {
-        this.poolIndex = (idx + 1) % this._poolSize;
+        this.poolIndex = (idx + 1) % slots.length;
         return adapter;
       }
     }
-    throw new Error("Database connection pool exhausted");
+    return null;
   }
 
-  private reserveAdapter(owner: object): DatabaseAdapter {
-    const adapter = this.availableAdapter();
-    if (this._poolSize > 0) this.leases.set(adapter, owner);
+  /**
+   * Non-owning peek for synchronous metadata (cache stats, last id). The single
+   * connection is always returned; a pool never exposes another context's lease.
+   */
+  private availableAdapter(): DatabaseAdapter {
+    if (this._poolSize === 0) return this.adapter!;
+    const adapter = this.freeAdapter();
+    if (!adapter) throw new Error(`Database connection pool exhausted (TINA4_DB_POOL=${this._poolSize})`);
     return adapter;
   }
 
+  /** Lend a free connection now, without waiting (the synchronous checkout()). */
+  private reserveAdapter(owner: object): DatabaseAdapter {
+    const adapter = this.freeAdapter();
+    if (!adapter) throw new Error(`Database connection pool exhausted (TINA4_DB_POOL=${this._poolSize})`);
+    this.leases.set(adapter, owner);
+    return adapter;
+  }
+
+  /**
+   * Lend a connection, waiting for one to come back when all are lent out
+   * (ADR-0074, parity with Python's ConnectionPool.checkout_async). Waiters are
+   * served first come, first served; a wait longer than TINA4_DB_POOL_TIMEOUT
+   * (30s; 0 or less waits forever) fails with DatabasePoolExhausted naming
+   * TINA4_DB_POOL, and never touches the owner's transaction.
+   */
+  private async acquireAdapter(owner: object): Promise<DatabaseAdapter> {
+    if (!this.waiters.length) {
+      const adapter = this.freeAdapter();
+      if (adapter) { this.leases.set(adapter, owner); return adapter; }
+      // Every open connection is busy: open the next one while under the bound.
+      const slot = this.unopenedSlot();
+      if (slot !== undefined) return this.openSlot(slot, owner);
+    }
+    const timeout = resolvePoolTimeoutSeconds();
+    const started = Date.now();
+    return new Promise<DatabaseAdapter>((resolve, reject) => {
+      const waiter: PoolWaiter = { owner, resolve, reject, timer: null };
+      if (timeout !== null) {
+        waiter.timer = setTimeout(() => {
+          const at = this.waiters.indexOf(waiter);
+          if (at >= 0) this.waiters.splice(at, 1);
+          reject(new DatabasePoolExhausted(this._poolSize, (Date.now() - started) / 1000, timeout));
+        }, timeout * 1000);
+      }
+      this.waiters.push(waiter);
+      this.dispatchWaiters();
+    });
+  }
+
+  /** A slot with no open connection (never opened, or discarded), reserved, or undefined. */
+  private unopenedSlot(): number | undefined {
+    if (!this.adapterFactory) return undefined;
+    for (const idx of this.discardedSlots) {
+      this.discardedSlots.delete(idx);
+      return idx;
+    }
+    return undefined;
+  }
+
+  /** Open the connection for a reserved slot and lend it to `owner`. */
+  private async openSlot(idx: number, owner: object): Promise<DatabaseAdapter> {
+    let adapter: DatabaseAdapter;
+    try { adapter = await this.adapterFactory!(); }
+    catch (error) { this.discardedSlots.add(idx); this.dispatchWaiters(); throw error; }
+    lenders.set(adapter, this);
+    this.pool[idx] = adapter;
+    this.leases.set(adapter, owner);
+    return adapter;
+  }
+
+  /** Hand free connections to waiters in arrival order. */
+  private dispatchWaiters(): void {
+    while (this.waiters.length) {
+      const adapter = this.freeAdapter();
+      if (!adapter) {
+        const slot = this.unopenedSlot();
+        if (slot === undefined) return;
+        const waiter = this.waiters.shift()!;
+        if (waiter.timer) clearTimeout(waiter.timer);
+        this.openSlot(slot, waiter.owner).then(waiter.resolve, waiter.reject);
+        continue;
+      }
+      const waiter = this.waiters.shift()!;
+      if (waiter.timer) clearTimeout(waiter.timer);
+      this.leases.set(adapter, waiter.owner);
+      waiter.resolve(adapter);
+    }
+  }
+
   private async releaseAdapter(adapter: DatabaseAdapter, discard = false): Promise<void> {
-    if (this._poolSize === 0) return;
     try {
-      if (discard) {
+      // The single connection has no factory to reopen it, so it is kept.
+      if (discard && this._poolSize > 0) {
         const idx = this.pool.indexOf(adapter);
         if (idx >= 0) {
           this.pool[idx] = null;
@@ -711,32 +974,21 @@ export class Database {
           adapter.close();
         }
       }
-    } finally { this.leases.delete(adapter); }
-  }
-
-  private async repairDiscardedConnections(): Promise<void> {
-    for (const idx of this.discardedSlots) {
-      let repair = this.repairs.get(idx);
-      if (!repair) {
-        repair = (async () => {
-          if (!this.adapterFactory) throw new Error("Database connection pool cannot reconnect");
-          const replacement = await this.adapterFactory();
-          this.pool[idx] = replacement;
-          this.discardedSlots.delete(idx);
-        })();
-        this.repairs.set(idx, repair);
-      }
-      try { await repair; }
-      finally { if (this.repairs.get(idx) === repair) this.repairs.delete(idx); }
+    } finally {
+      this.leases.delete(adapter);
+      this.dispatchWaiters();
     }
   }
 
   private async withConnectionOperation<T>(fn: () => Promise<T>): Promise<T> {
-    if (this._poolSize === 0 || this.txStore.getStore()?.adapter || this.operationStore.getStore()?.active) return fn();
-    if (this.discardedSlots.size) await this.repairDiscardedConnections();
-    const adapter = this.reserveAdapter({});
-    const operation = { adapter, active: true };
+    if (this.txStore.getStore()?.adapter || this.operationStore.getStore()?.active) return fn();
+    // Claim the operation context BEFORE awaiting the lease, so the waiting
+    // continuation and every nested call inside fn() share the one lease.
+    const operation = { adapter: null as unknown as DatabaseAdapter, active: false };
     return this.operationStore.run(operation, async () => {
+      const adapter = await this.acquireAdapter({});
+      operation.adapter = adapter;
+      operation.active = true;
       try { return await fn(); }
       finally {
         operation.active = false;
@@ -786,11 +1038,11 @@ export class Database {
 
   /** Only the borrowing async context can release an explicit lease. */
   checkin(adapter: DatabaseAdapter): void {
-    if (this._poolSize === 0) return;
     if (!this.leases.has(adapter) || this.leases.get(adapter) !== this.leaseOwner.getStore()) {
       throw new Error("Database connection lease owner mismatch");
     }
     this.leases.delete(adapter);
+    this.dispatchWaiters();
   }
 
   /**
@@ -935,7 +1187,7 @@ export class Database {
    */
   private async commitFetchWrite(adapter: DatabaseAdapter): Promise<void> {
     if (this.autoCommit && !this.inExplicitTransaction()) {
-      try { await adapterCommit(adapter); } catch { /* no active transaction */ }
+      try { await directCommit(adapter); } catch { /* no active transaction */ }
     }
   }
 
@@ -977,7 +1229,7 @@ export class Database {
           result = await adapterExecute(adapter, sql, params);
         }
         if (this.autoCommit && !this.inExplicitTransaction()) {
-          try { await adapterCommit(adapter); } catch { /* no active transaction */ }
+          try { await directCommit(adapter); } catch { /* no active transaction */ }
         }
         this.lastError = null;
         if (kind && rows !== undefined && (kind !== "procedure" || rows.length > 0)) {
@@ -1015,7 +1267,7 @@ export class Database {
         ? await (adapter as any).insertAsync(table, data)
         : adapter.insert(table, data);
       if (this.autoCommit && !this.inExplicitTransaction()) {
-        try { await adapterCommit(adapter); } catch { /* no active transaction */ }
+        try { await directCommit(adapter); } catch { /* no active transaction */ }
       }
       return Database.assertWrote(result, "insert", table);
     });
@@ -1160,7 +1412,7 @@ export class Database {
         ? await (adapter as any).updateAsync(table, effectiveData, effectiveFilter, params)
         : adapter.update(table, effectiveData, effectiveFilter, params);
       if (this.autoCommit && !this.inExplicitTransaction()) {
-        try { await adapterCommit(adapter); } catch { /* no active transaction */ }
+        try { await directCommit(adapter); } catch { /* no active transaction */ }
       }
       return Database.assertWrote(result, "update", table);
     });
@@ -1219,7 +1471,7 @@ export class Database {
           affectedRows += Number(Database.assertWrote(one, "delete", table)?.affectedRows ?? 0);
         }
         if (this.autoCommit && !this.inExplicitTransaction()) {
-          try { await adapterCommit(adapter); } catch { /* no active transaction */ }
+          try { await directCommit(adapter); } catch { /* no active transaction */ }
         }
         return { success: true, affectedRows };
       }
@@ -1227,7 +1479,7 @@ export class Database {
         ? await (adapter as any).deleteAsync(table, effectiveFilter, params)
         : adapter.delete(table, effectiveFilter, params);
       if (this.autoCommit && !this.inExplicitTransaction()) {
-        try { await adapterCommit(adapter); } catch { /* no active transaction */ }
+        try { await directCommit(adapter); } catch { /* no active transaction */ }
       }
       return Database.assertWrote(result, "delete", table);
     });
@@ -1242,7 +1494,7 @@ export class Database {
         ? await (adapter as any).deleteAsync(table, "1 = 1", [])
         : adapter.delete(table, "1 = 1" as any, []);
       if (this.autoCommit && !this.inExplicitTransaction()) {
-        try { await adapterCommit(adapter); } catch { /* no active transaction */ }
+        try { await directCommit(adapter); } catch { /* no active transaction */ }
       }
       return Database.assertWrote(result, "truncate", table);
     });
@@ -1303,11 +1555,13 @@ export class Database {
     // Establish the mutable context before awaiting a reconnect/BEGIN so the
     // caller's continuation retains the pin, including after a discarded slot.
     if (!store) { store = { adapter: null, depth: 0 }; this.txStore.enterWith(store); }
-    if (this.discardedSlots.size) await this.repairDiscardedConnections();
-    const adapter = this.reserveAdapter({});
+    // Inside an ordinary operation the transaction adopts that operation's lease;
+    // otherwise it waits for a connection like any other borrower.
+    const operation = this.operationStore.getStore();
+    const adapter = operation?.active ? operation.adapter : await this.acquireAdapter({});
     store.adapter = adapter;
     store.depth = 1;
-    try { await adapterStartTransaction(adapter); }
+    try { await directStartTransaction(adapter); }
     catch (error) {
       const current = this.txStore.getStore();
       if (current) { current.adapter = null; current.depth = 0; }
@@ -1338,7 +1592,7 @@ export class Database {
       }
       const adapter = this.getNextAdapter();
       try {
-        await adapterCommit(adapter);
+        await directCommit(adapter);
         this.lastError = null;
       } catch (e: any) {
         // Keep the pin so rollback() reaches this same connection.
@@ -1365,7 +1619,7 @@ export class Database {
       const store = this.txStore.getStore();
       let failed = false;
       try {
-        await adapterRollback(adapter);
+        await directRollback(adapter);
         this.lastError = null;
       } catch (e: any) {
         this.lastError = e?.message ?? String(e);
@@ -1446,7 +1700,7 @@ export class Database {
       // owns_txn guard).
       const owns = !this.inExplicitTransaction();
       const adapter = this.getNextAdapter();
-      if (owns) await adapterStartTransaction(adapter);
+      if (owns) await directStartTransaction(adapter);
 
       let result: DatabaseWriteResult;
       try {
@@ -1455,9 +1709,9 @@ export class Database {
         // against 15.8ms batched — 625x, MySQL 216x, MSSQL 121x) is the
         // ADAPTER's job, not a facade loop.
         result = await adapterExecuteMany(adapter, sql, paramSets);
-        if (owns) await adapterCommit(adapter);
+        if (owns) await directCommit(adapter);
       } catch (e) {
-        if (owns) await adapterRollback(adapter);
+        if (owns) await directRollback(adapter);
         throw e;
       }
 
@@ -1538,7 +1792,7 @@ export class Database {
             "current_value INTEGER NOT NULL DEFAULT 0)"
           );
         }
-        try { await adapterCommit(adapter); } catch { /* no active transaction */ }
+        try { await directCommit(adapter); } catch { /* no active transaction */ }
       }
     });
   }
@@ -1645,12 +1899,12 @@ export class Database {
       "INSERT IGNORE INTO tina4_sequences (seq_name, current_value) VALUES (?, ?)",
       [seqName, seed],
     );
-    try { await adapterCommit(adapter); } catch { /* no active transaction */ }
+    try { await directCommit(adapter); } catch { /* no active transaction */ }
     await adapterExecute(adapter,
       "UPDATE tina4_sequences SET current_value = LAST_INSERT_ID(current_value + 1) WHERE seq_name = ?",
       [seqName],
     );
-    try { await adapterCommit(adapter); } catch { /* no active transaction */ }
+    try { await directCommit(adapter); } catch { /* no active transaction */ }
     const row = await adapterFetchOne<Record<string, unknown>>(adapter, "SELECT LAST_INSERT_ID() AS next_id");
     if (!row) {
       throw new Error(`getNextId: LAST_INSERT_ID() returned nothing for '${seqName}'`);
@@ -1671,7 +1925,7 @@ export class Database {
       "SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM tina4_sequences WHERE seq_name = ?)",
       [seqName, seed, seqName],
     );
-    try { await adapterCommit(adapter); } catch { /* no active transaction */ }
+    try { await directCommit(adapter); } catch { /* no active transaction */ }
     // Single atomic statement: increment + return the new value via OUTPUT.
     const result = await adapterExecute(adapter,
       "UPDATE tina4_sequences SET current_value = current_value + 1 " +
@@ -1696,10 +1950,10 @@ export class Database {
         "INSERT INTO tina4_sequences (seq_name, current_value) VALUES (?, ?)",
         [seqName, seed],
       );
-      try { await adapterCommit(adapter); } catch { /* no active transaction */ }
+      try { await directCommit(adapter); } catch { /* no active transaction */ }
     } catch {
       // Row likely already exists (PK conflict) — fine, keep going.
-      try { await adapterRollback(adapter); } catch { /* nothing to roll back */ }
+      try { await directRollback(adapter); } catch { /* nothing to roll back */ }
     }
     // Single ATOMIC increment-and-return. The old path did the UPDATE then a
     // SEPARATE SELECT, with an `await` between them: another concurrent caller
@@ -1711,7 +1965,7 @@ export class Database {
       "UPDATE tina4_sequences SET current_value = current_value + 1 WHERE seq_name = ? RETURNING current_value",
       [seqName],
     );
-    try { await adapterCommit(adapter); } catch { /* no active transaction */ }
+    try { await directCommit(adapter); } catch { /* no active transaction */ }
     if (!row || row.current_value == null) {
       throw new Error(`getNextId: sequence row '${seqName}' missing`);
     }
@@ -1783,7 +2037,7 @@ export class Database {
           );
           const start = maxRow?.max_id != null ? Number(maxRow.max_id) + 1 : 1;
           await adapterExecute(adapter, `CREATE SEQUENCE IF NOT EXISTS ${seqName} START WITH ${start}`);
-          try { await adapterCommit(adapter); } catch { /* no active transaction */ }
+          try { await directCommit(adapter); } catch { /* no active transaction */ }
         } catch {
           // A concurrent creator won the catalog race — the sequence exists now.
         }
@@ -1917,19 +2171,41 @@ async function buildAdapterFromUrl(url: string, username?: string, password?: st
  *   2. process.env.TINA4_DATABASE_URL
  *   3. config.type + config.path (legacy)
  */
+/** ADR-0074: the default pool size, the same in every framework. */
+export const DEFAULT_POOL_SIZE = 10;
+
 /**
- * Resolve the connection-pool size from `TINA4_DB_POOL`.
+ * Resolve the connection-pool size from `TINA4_DB_POOL` (ADR-0074).
  *
- * Default: 0 (single-connection mode). Any positive integer enables
- * round-robin pooling with that many connections — Database.create() honours
- * this transparently. The env var is the simple deploy-time override; tests
- * and library users can still pass `pool` directly to Database.create().
+ * Unset: 10 - big enough that ordinary concurrent requests never queue, and
+ * connections open as they are needed, so an idle app holds one. `0` keeps a
+ * single connection (lent to one request at a time), and so does a negative
+ * number. A value that is not a whole number warns and uses the default. Callers can still pass `pool`
+ * directly to Database.create().
  */
 export function resolveDbPool(): number {
-  const raw = process.env.TINA4_DB_POOL;
-  if (raw === undefined || raw.trim() === "") return 0;
-  const n = parseInt(raw, 10);
-  return isNaN(n) || n < 0 ? 0 : n;
+  const raw = (process.env.TINA4_DB_POOL ?? "").trim();
+  if (raw === "") return DEFAULT_POOL_SIZE;
+  const n = Number(raw);
+  if (!Number.isInteger(n)) {
+    console.warn(`[tina4] TINA4_DB_POOL=${JSON.stringify(raw)} is not a whole number - using ${DEFAULT_POOL_SIZE}`);
+    return DEFAULT_POOL_SIZE;
+  }
+  return Math.max(0, n);  // below zero is the single connection, as in Python
+}
+
+/**
+ * The pool size an engine can actually use. SQLite is always ONE connection in
+ * Node (ADR-0074 amendment): `node:sqlite` is synchronous and runs on the one
+ * event loop, so a second connection that meets the first one's write lock
+ * either fails at once ("database is locked") or, with a busy timeout, blocks
+ * the very loop the lock holder needs to commit. One connection lent to one
+ * request at a time serialises SQLite writes without either. An in-memory
+ * database is one connection in every framework: a second would open a
+ * different, empty database.
+ */
+export function effectivePoolSize(engine: string, pool: number): number {
+  return engine === "sqlite" ? 0 : pool;
 }
 
 /**
@@ -1984,7 +2260,7 @@ export async function initDatabase(config?: DatabaseConfig): Promise<Database> {
   const url = config?.url ?? process.env.TINA4_DATABASE_URL;
 
   if (url) {
-    const pool = resolveDbPool();
+    const pool = effectivePoolSize(parseDatabaseUrl(url, resolvedUser, resolvedPassword).engine, resolveDbPool());
     if (pool > 0) {
       // Pool-aware path — delegate to Database.create which manages
       // round-robin adapter rotation and async-local-storage transaction pinning.

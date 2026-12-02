@@ -11,7 +11,7 @@ import {
   adapterQuery, adapterFetch, adapterExecute, adapterFetchOne,
   adapterStartTransaction, adapterCommit, adapterRollback,
   adapterTableExists, adapterCreateTable, extractLastInsertId,
-  probeTotal, DEFAULT_ROW_CAP, quoteIdentifier,
+  probeTotal, DEFAULT_ROW_CAP, quoteIdentifier, connectionFor,
 } from "./database.js";
 import { ModelCollection } from "./modelCollection.js";
 import { validate as validateFields } from "./validation.js";
@@ -1680,7 +1680,9 @@ function applyInsertedId(
     const rows = (result as { rows?: Array<Record<string, unknown>> }).rows;
     if (Array.isArray(rows) && rows[0]) newId = (rows[0][pkCol] ?? rows[0].id ?? null) as typeof newId;
   }
-  if (newId === null) newId = db.lastInsertId();
+  // The connection the INSERT ran on (this save's transaction lease), not
+  // whichever connection the bound adapter happens to name.
+  if (newId === null) newId = connectionFor(db).lastInsertId();
   if (newId !== null && newId !== undefined) instance[pk] = newId;
 }
 
