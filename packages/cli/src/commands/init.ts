@@ -128,14 +128,14 @@ data/
     writeFileSync(
       join(targetDir, "Dockerfile"),
       `# Build stage
-FROM node:22-alpine AS build
+FROM node:24-alpine3.23 AS build
 WORKDIR /app
 COPY package*.json ./
 RUN npm ci --production
 COPY . .
 
 # Runtime stage
-FROM node:22-alpine
+FROM node:24-alpine3.23
 WORKDIR /app
 COPY --from=build /app .
 ENV HOST=0.0.0.0
