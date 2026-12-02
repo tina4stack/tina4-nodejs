@@ -48,6 +48,19 @@ export interface MssqlConfig {
   options?: Record<string, unknown>;
 }
 
+/**
+ * The URL's `encrypt` / `trustServerCertificate` options (ADR-0113, already
+ * checked to be `true` or `false`) as tedious options. An absent option leaves
+ * the adapter's default in place.
+ */
+export function mssqlTlsFromOptions(options: Record<string, string>): Record<string, boolean> {
+  const tls: Record<string, boolean> = {};
+  for (const key of ["encrypt", "trustServerCertificate"]) {
+    if (options[key] !== undefined) tls[key] = options[key] === "true";
+  }
+  return tls;
+}
+
 export class MssqlAdapter implements DatabaseAdapter {
   /**
    * Postgres, MySQL and MSSQL all REQUIRE a name for a derived table, so

@@ -10,7 +10,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { ConnectHook, DatabaseAdapter, DatabaseResult as DatabaseWriteResult, ColumnInfo, FieldDefinition } from "./types.js";
 import { runConnectHooks } from "./reconnect.js";
 import { DatabaseResult } from "./databaseResult.js";
-import { DatabaseUrl } from "./databaseUrl.js";
+import { DatabaseUrl, checkOptions, postgresOptions } from "./databaseUrl.js";
 import { canonicalConnectionUrl, splitConnectionUrl } from "../../core/src/connectionUrl.js";
 import { CachedDatabaseAdapter, type CachedAdapterOptions } from "./cachedDatabase.js";
 import { QueryCache, SQLTranslator } from "./sqlTranslator.js";
@@ -1848,27 +1848,39 @@ async function buildAdapterFromUrl(url: string, username?: string, password?: st
       const { SQLiteAdapter } = await import("./adapters/sqlite.js");
       return new SQLiteAdapter(parsed.database || "./data/tina4.db");
     }
+    // ADR-0113: the query string is connection options. Each engine honours its
+    // own keys or the URL is refused HERE, before the driver is imported or a
+    // socket opened - an option is never dropped.
     case "postgres": {
-      const { PostgresAdapter } = await import("./adapters/postgres.js");
-      const adapter = new PostgresAdapter(serverConfig);
+      const options = postgresOptions(parsed.options);
+      const { PostgresAdapter, postgresConfigFromOptions } = await import("./adapters/postgres.js");
+      const adapter = new PostgresAdapter({ ...serverConfig, ...postgresConfigFromOptions(options) });
       await adapter.connect();
       return adapter;
     }
     case "mysql": {
+      const { charset } = checkOptions("mysql", parsed.options, { charset: null });
       const { MysqlAdapter } = await import("./adapters/mysql.js");
-      const adapter = new MysqlAdapter(serverConfig);
+      const adapter = new MysqlAdapter({ ...serverConfig, charset });
       await adapter.connect();
       return adapter;
     }
     case "mssql": {
-      const { MssqlAdapter } = await import("./adapters/mssql.js");
-      const adapter = new MssqlAdapter(serverConfig);
+      const options = checkOptions("mssql", parsed.options, {
+        encrypt: ["true", "false"],
+        trustServerCertificate: ["true", "false"],
+      });
+      const { MssqlAdapter, mssqlTlsFromOptions } = await import("./adapters/mssql.js");
+      const adapter = new MssqlAdapter({ ...serverConfig, options: mssqlTlsFromOptions(options) });
       await adapter.connect();
       return adapter;
     }
     case "firebird": {
+      // `?charset=` used to reach nothing on this path: the adapter only read it
+      // from a URL STRING, and the factory hands it a config object.
+      const { charset } = checkOptions("firebird", parsed.options, { charset: null });
       const { FirebirdAdapter } = await import("./adapters/firebird.js");
-      const adapter = new FirebirdAdapter(serverConfig);
+      const adapter = new FirebirdAdapter({ ...serverConfig, charset });
       await adapter.connect();
       return adapter;
     }

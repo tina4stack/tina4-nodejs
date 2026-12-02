@@ -312,6 +312,12 @@ export class FirebirdAdapter implements DatabaseAdapter {
       fbConfig.database = normalizeFirebirdDbIdentifier(fbConfig.database);
     }
 
+    // node-firebird reads the connection charset (isc_dpb_lc_ctype) from
+    // `encoding`, not `charset`: with only `charset` set, every attachment ran as
+    // UTF8 whatever the URL or config asked for (measured on Firebird 5:
+    // MON$ATTACHMENTS showed UTF8 for ?charset=NONE).
+    fbConfig.encoding = fbConfig.charset;
+
     // Kept so a dead connection can re-attach with the same config (FB-DEC-01).
     this.fbConfig = fbConfig;
 

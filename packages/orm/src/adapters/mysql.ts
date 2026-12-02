@@ -45,6 +45,8 @@ export interface MysqlConfig {
   password?: string;
   database?: string;
   connectionString?: string;
+  /** Connection character set (a URL `?charset=`, ADR-0113). Absent: mysql2's default. */
+  charset?: string;
 }
 
 export class MysqlAdapter implements DatabaseAdapter {
@@ -121,6 +123,7 @@ export class MysqlAdapter implements DatabaseAdapter {
             user: this.config.user,
             password: this.config.password,
             database: this.config.database,
+            ...(this.config.charset !== undefined ? { charset: this.config.charset } : {}),
             ...timeoutOption,
           });
         }

@@ -20,6 +20,7 @@ import { SQLTranslator } from "../sqlTranslator.js";
 import { connectTarget, connectTimeoutMillis, driverConnectTimeoutMillis, withConnectTimeout } from "../connectTimeout.js";
 
 import { createRequire } from "node:module";
+import { readFileSync } from "node:fs";
 
 let pg: typeof import("pg") | null = null;
 let typeParsersRegistered = false;
@@ -76,6 +77,37 @@ export interface PostgresConfig {
   password?: string;
   database?: string;
   connectionString?: string;
+  /** node-postgres TLS: false for none, or tls.connect options. */
+  ssl?: boolean | { rejectUnauthorized: boolean; ca?: string; checkServerIdentity?: () => undefined };
+  application_name?: string;
+}
+
+/**
+ * The URL query options (ADR-0113) as node-postgres config, with libpq's meaning.
+ *
+ *   sslmode=disable      no TLS
+ *   sslmode=require      TLS, certificate not verified - unless sslrootcert is
+ *                        given, when libpq verifies the CA (verify-ca)
+ *   sslmode=verify-ca    TLS, certificate chain verified, host name not
+ *   sslmode=verify-full  TLS, chain and host name verified
+ *   sslrootcert=<file>   the CA bundle for verification
+ *   application_name     reported by the server for the session
+ *
+ * `allow` / `prefer` and every other libpq keyword are refused by
+ * postgresOptions() before this runs: pg cannot fall back between TLS and plain
+ * text, and it would silently ignore a keyword it does not know.
+ */
+export function postgresConfigFromOptions(options: Record<string, string>): Partial<PostgresConfig> {
+  const config: Partial<PostgresConfig> = {};
+  if (options.application_name !== undefined) config.application_name = options.application_name;
+  const ca = options.sslrootcert !== undefined ? readFileSync(options.sslrootcert, "utf-8") : undefined;
+  let mode = options.sslmode;
+  if (mode === "require" && ca !== undefined) mode = "verify-ca";
+  if (mode === "disable") config.ssl = false;
+  else if (mode === "require") config.ssl = { rejectUnauthorized: false };
+  else if (mode === "verify-ca") config.ssl = { rejectUnauthorized: true, ca, checkServerIdentity: () => undefined };
+  else if (mode === "verify-full") config.ssl = { rejectUnauthorized: true, ca };
+  return config;
 }
 
 export class PostgresAdapter implements DatabaseAdapter {
