@@ -91,7 +91,7 @@ function complete(raw: string): boolean {
  * (its terminating chunk or full Content-Length) - false when the connection
  * hung until the timeout or was cut short.
  */
-function rawGet(path: string, timeoutMs = 3000): Promise<Wire> {
+function rawGet(path: string, timeoutMs = 10000): Promise<Wire> {
   return new Promise((resolve) => {
     const sock = net.connect(PORT, "127.0.0.1");
     let raw = "";
@@ -119,6 +119,10 @@ function logText(): string {
 const server = await startServer({ port: PORT, host: "127.0.0.1", basePath: root });
 
 try {
+  // Warm-up: the first request after boot lazily loads and compiles modules,
+  // which on a loaded CI box can take seconds. Measure only warm requests.
+  await rawGet("/started/ok", 60000);
+
   console.log("=== An error after the response has started (real server) ===");
 
   {

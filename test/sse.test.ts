@@ -201,7 +201,7 @@ function complete(raw: Buffer): boolean {
  * the connection alive, so the server does not close it), on close, or at the
  * timeout - an unterminated stream then shows up as terminated === false.
  */
-function rawGet(path: string, timeoutMs = 5000): Promise<Wire> {
+function rawGet(path: string, timeoutMs = 10000): Promise<Wire> {
   return new Promise((resolve, reject) => {
     const sock = net.connect(PORT, "127.0.0.1");
     let raw = Buffer.alloc(0);
@@ -220,7 +220,7 @@ function getThenHangUp(path: string): Promise<boolean> {
     const sock = net.connect(PORT, "127.0.0.1");
     let raw = Buffer.alloc(0);
     const done = (gotChunk: boolean) => { sock.destroy(); resolve(gotChunk); };
-    const timer = setTimeout(() => done(false), 5000);
+    const timer = setTimeout(() => done(false), 10000);
     sock.on("connect", () => sock.write(`GET ${path} HTTP/1.1\r\nHost: 127.0.0.1:${PORT}\r\n\r\n`));
     sock.on("data", (d: Buffer) => {
       raw = Buffer.concat([raw, d]);
@@ -242,6 +242,10 @@ async function waitFor(check: () => boolean, ms = 3000): Promise<boolean> {
 const server = await startServer({ port: PORT, host: "127.0.0.1", basePath: root });
 
 try {
+  // Warm-up: the first request after boot lazily loads and compiles modules,
+  // which on a loaded CI box can take seconds. Measure only warm requests.
+  await rawGet("/sse/plain", 60000);
+
   console.log("=== Response.stream() on the wire (real server, raw socket) ===\n");
 
   console.log("--- Headers and return value ---");
