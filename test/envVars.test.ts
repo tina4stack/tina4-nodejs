@@ -515,13 +515,15 @@ assert("default omits info.contact when no email",
 console.log("\n--- TINA4_DB_POOL ---");
 
 delete process.env.TINA4_DB_POOL;
-assert("TINA4_DB_POOL default 0 (single connection)", resolveDbPool() === 0);
+assert("TINA4_DB_POOL default 10 (ADR-0074)", resolveDbPool() === 10);
+process.env.TINA4_DB_POOL = "0";
+assert("TINA4_DB_POOL=0 keeps the single connection", resolveDbPool() === 0);
 process.env.TINA4_DB_POOL = "4";
 assert("TINA4_DB_POOL=4 honoured", resolveDbPool() === 4);
 process.env.TINA4_DB_POOL = "garbage";
-assert("TINA4_DB_POOL non-numeric falls back to 0", resolveDbPool() === 0);
+assert("TINA4_DB_POOL non-numeric falls back to the default 10", resolveDbPool() === 10);
 process.env.TINA4_DB_POOL = "-1";
-assert("TINA4_DB_POOL negative falls back to 0", resolveDbPool() === 0);
+assert("TINA4_DB_POOL negative is the single connection", resolveDbPool() === 0);
 delete process.env.TINA4_DB_POOL;
 
 // ── Cleanup ───────────────────────────────────────────────────────

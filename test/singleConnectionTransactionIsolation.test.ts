@@ -9,7 +9,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 /**
  * Single-connection mode lends its one connection exclusively (ADR-0074, #231).
  *
- * THE DEFECT: with TINA4_DB_POOL unset (the default single-connection mode) two
+ * THE DEFECT: with TINA4_DB_POOL unset (then the single-connection mode) two
  * concurrent requests shared one connection. Request B's plain write ran inside
  * request A's open transaction, B's auto-commit committed A's work, and A's later
  * rollback() had nothing left to undo. B's reads also saw A's uncommitted rows.
@@ -47,10 +47,11 @@ function check(name: string, ok: boolean, detail = ""): void {
   else { failed++; console.log(`  FAIL ${name} ${detail}`); }
 }
 
-delete process.env.TINA4_DB_POOL;           // the default single-connection mode
+delete process.env.TINA4_DB_POOL;           // each run sets the mode it tests
 delete process.env.TINA4_DATABASE_URL;      // the server must not boot its own db
 process.env.TINA4_NO_BROWSER = "true";
 process.env.TINA4_NO_AI_PORT = "true";
+process.env.TINA4_RATE_LIMIT = "10000";        // many runs from one client in a minute
 if (Buffer.byteLength(process.env.TINA4_SECRET ?? "", "utf8") < 32) {
   process.env.TINA4_SECRET = "tina4-single-connection-isolation-secret-0123456789";
 }
@@ -117,14 +118,19 @@ async function notes(): Promise<string[]> {
   return (await db.fetchAll<{ note: string }>(`SELECT note FROM ${table} ORDER BY id`)).map((r) => r.note);
 }
 
-async function runEngine(label: string, url: string, ddl: string, pool = 0): Promise<void> {
-  if (pool) { label = `${label} (TINA4_DB_POOL=${pool})`; process.env.TINA4_DB_POOL = String(pool); }
+/**
+ * `pool` is what TINA4_DB_POOL is set to (undefined: unset, the default) and
+ * `expected` the pool size that must result: 0 is the single connection.
+ */
+async function runEngine(label: string, url: string, ddl: string, pool: number | undefined, expected: number): Promise<void> {
+  label = `${label} (TINA4_DB_POOL=${pool ?? "unset"})`;
+  if (pool !== undefined) process.env.TINA4_DB_POOL = String(pool);
   console.log(`\n${label}`);
   try { db = await initDatabase({ url }); } finally { delete process.env.TINA4_DB_POOL; }
   table = `ledger231_${process.pid}_${Date.now()}`;
   Ledger.tableName = table;
   try {
-    check(`${label}: ${pool ? "pooled" : "default single-connection"} mode`, db.poolSize() === pool, `poolSize=${db.poolSize()}`);
+    check(`${label}: ${expected ? `a pool of ${expected}` : "the single connection"}`, db.poolSize() === expected, `poolSize=${db.poolSize()}`);
     await db.execute(`DROP TABLE IF EXISTS ${table}`);
     await db.execute(ddl.replace("{t}", table));
 
@@ -153,7 +159,7 @@ async function runEngine(label: string, url: string, ddl: string, pool = 0): Pro
     //    and the owner's transaction is untouched (its rollback still undoes it).
     //    (Single connection only: a pool has a free connection for B.)
     await db.execute(`DELETE FROM ${table}`);
-    if (!pool) {
+    if (!expected) {
       process.env.TINA4_DB_POOL_TIMEOUT = "0.2";
       try {
         const [, b4] = await Promise.all([fetch(`${base}/a/rollback?hold=900`), fetch(`${base}/b`)]);
@@ -205,20 +211,23 @@ async function runEngine(label: string, url: string, ddl: string, pool = 0): Pro
 
 try {
   await runEngine("sqlite (file)", `sqlite:///${join(root, "ledger.db").replace(/\\/g, "/")}`,
-    "CREATE TABLE {t} (id INTEGER PRIMARY KEY AUTOINCREMENT, note TEXT NOT NULL)");
+    "CREATE TABLE {t} (id INTEGER PRIMARY KEY AUTOINCREMENT, note TEXT NOT NULL)", undefined, 0);  // SQLite: always one connection
   const pg = process.env.TINA4_TEST_PG_URL;
   // The pooled runs prove the ORM path borrows the way the facade does: the
   // ORM used to write on the bound connection even while another request's
   // transaction held it.
   if (pg) {
-    await runEngine("postgresql", pg, "CREATE TABLE {t} (id SERIAL PRIMARY KEY, note TEXT NOT NULL)");
-    await runEngine("postgresql", pg, "CREATE TABLE {t} (id SERIAL PRIMARY KEY, note TEXT NOT NULL)", 2);
+    const ddl = "CREATE TABLE {t} (id SERIAL PRIMARY KEY, note TEXT NOT NULL)";
+    await runEngine("postgresql", pg, ddl, 0, 0);
+    await runEngine("postgresql", pg, ddl, undefined, 10);
+    await runEngine("postgresql", pg, ddl, 2, 2);
   } else console.log("SKIP [needs:postgres] TINA4_TEST_PG_URL is not configured");
   const my = process.env.TINA4_TEST_MYSQL_URL;
   if (my) {
     const ddl = "CREATE TABLE {t} (id INT AUTO_INCREMENT PRIMARY KEY, note VARCHAR(100) NOT NULL) ENGINE=InnoDB";
-    await runEngine("mysql", my, ddl);
-    await runEngine("mysql", my, ddl, 2);
+    await runEngine("mysql", my, ddl, 0, 0);
+    await runEngine("mysql", my, ddl, undefined, 10);
+    await runEngine("mysql", my, ddl, 2, 2);
   } else console.log("SKIP [needs:mysql] TINA4_TEST_MYSQL_URL is not configured");
 } finally {
   server.close();

@@ -703,7 +703,6 @@ export class Database {
    */
   private leases = new Map<DatabaseAdapter, object>();
   private discardedSlots = new Set<number>();
-  private repairs = new Map<number, Promise<void>>();
   private leaseOwner = new AsyncLocalStorage<object>();
   private waiters: PoolWaiter[] = [];
   private operationStore = new AsyncLocalStorage<{ adapter: DatabaseAdapter; active: boolean }>();
@@ -760,29 +759,30 @@ export class Database {
    * @param url - Connection URL
    * @param username - Optional username
    * @param password - Optional password
-   * @param pool - Number of pooled connections (0 = single, N>0 = round-robin)
+   * @param pool - Pool size. Omitted: TINA4_DB_POOL, else 10 (ADR-0074). 0 is one
+   *   connection; N > 0 is up to N connections, opened as they are needed. SQLite
+   *   always uses one connection (see effectivePoolSize).
    */
-  static async create(url: string, username?: string, password?: string, pool: number = 0): Promise<Database> {
+  static async create(url: string, username?: string, password?: string, pool?: number): Promise<Database> {
     const parsed = parseDatabaseUrl(url, username, password);
+    pool = effectivePoolSize(parsed.engine, pool ?? resolveDbPool());
 
     if (pool > 0) {
-      // Pooled mode — create all adapters eagerly, then wrap each with the
+      // Pooled mode — one connection now (it names the engine, proves the URL
+      // and backs the ORM's bound adapter), the rest opened as they are needed:
+      // an idle app holds one connection. Every connection is wrapped with the
       // query cache backed by ONE shared store so a write on any pooled
       // connection invalidates reads cached by all of them.
       const sharedCache = new QueryCache({ maxSize: 10000 });
-      const adapters: DatabaseAdapter[] = [];
-      for (let i = 0; i < pool; i++) {
-        const raw = await createAdapterFromUrl(url, username, password);
-        adapters.push(wrapWithCache(raw, { sharedCache }));
-      }
+      const first = wrapWithCache(await createAdapterFromUrl(url, username, password), { sharedCache });
 
       // Set the first adapter as the global default (already cache-wrapped).
-      activeAdapter = adapters[0];
+      activeAdapter = first;
 
-      const db = new Database(adapters[0]);
+      const db = new Database(first);
       db._poolSize = pool;
-      db.pool = adapters;
-      for (const pooled of adapters) lenders.set(pooled, db);
+      db.pool = [first, ...Array<DatabaseAdapter | null>(pool - 1).fill(null)];
+      for (let idx = 1; idx < pool; idx++) db.discardedSlots.add(idx);
       db.poolIndex = 0;
       db.adapter = null;  // Don't use single-adapter path
       db.adapterFactory = async () => wrapWithCache(await createAdapterFromUrl(url, username, password), { sharedCache });
@@ -803,9 +803,9 @@ export class Database {
   /**
    * Create a Database from an environment variable.
    * @param envKey - Name of the env var holding the connection URL. Defaults to "TINA4_DATABASE_URL".
-   * @param pool - Number of pooled connections (0 = single, N>0 = round-robin)
+   * @param pool - Pool size; omitted means TINA4_DB_POOL, else 10 (ADR-0074).
    */
-  static async fromEnv(envKey = "TINA4_DATABASE_URL", pool: number = 0): Promise<Database> {
+  static async fromEnv(envKey = "TINA4_DATABASE_URL", pool?: number): Promise<Database> {
     const url = process.env[envKey];
     if (!url) {
       throw new Error(`Environment variable "${envKey}" is not set.`);
@@ -866,10 +866,12 @@ export class Database {
    * TINA4_DB_POOL, and never touches the owner's transaction.
    */
   private async acquireAdapter(owner: object): Promise<DatabaseAdapter> {
-    if (this.discardedSlots.size) await this.repairDiscardedConnections();
     if (!this.waiters.length) {
       const adapter = this.freeAdapter();
       if (adapter) { this.leases.set(adapter, owner); return adapter; }
+      // Every open connection is busy: open the next one while under the bound.
+      const slot = this.unopenedSlot();
+      if (slot !== undefined) return this.openSlot(slot, owner);
     }
     const timeout = resolvePoolTimeoutSeconds();
     const started = Date.now();
@@ -887,18 +889,38 @@ export class Database {
     });
   }
 
+  /** A slot with no open connection (never opened, or discarded), reserved, or undefined. */
+  private unopenedSlot(): number | undefined {
+    if (!this.adapterFactory) return undefined;
+    for (const idx of this.discardedSlots) {
+      this.discardedSlots.delete(idx);
+      return idx;
+    }
+    return undefined;
+  }
+
+  /** Open the connection for a reserved slot and lend it to `owner`. */
+  private async openSlot(idx: number, owner: object): Promise<DatabaseAdapter> {
+    let adapter: DatabaseAdapter;
+    try { adapter = await this.adapterFactory!(); }
+    catch (error) { this.discardedSlots.add(idx); this.dispatchWaiters(); throw error; }
+    lenders.set(adapter, this);
+    this.pool[idx] = adapter;
+    this.leases.set(adapter, owner);
+    return adapter;
+  }
+
   /** Hand free connections to waiters in arrival order. */
   private dispatchWaiters(): void {
     while (this.waiters.length) {
       const adapter = this.freeAdapter();
       if (!adapter) {
-        if (this.discardedSlots.size && this.adapterFactory) {
-          this.repairDiscardedConnections().then(() => this.dispatchWaiters(), (error) => {
-            const waiter = this.waiters.shift();
-            if (waiter) { if (waiter.timer) clearTimeout(waiter.timer); waiter.reject(error); }
-          });
-        }
-        return;
+        const slot = this.unopenedSlot();
+        if (slot === undefined) return;
+        const waiter = this.waiters.shift()!;
+        if (waiter.timer) clearTimeout(waiter.timer);
+        this.openSlot(slot, waiter.owner).then(waiter.resolve, waiter.reject);
+        continue;
       }
       const waiter = this.waiters.shift()!;
       if (waiter.timer) clearTimeout(waiter.timer);
@@ -921,24 +943,6 @@ export class Database {
     } finally {
       this.leases.delete(adapter);
       this.dispatchWaiters();
-    }
-  }
-
-  private async repairDiscardedConnections(): Promise<void> {
-    for (const idx of this.discardedSlots) {
-      let repair = this.repairs.get(idx);
-      if (!repair) {
-        repair = (async () => {
-          if (!this.adapterFactory) throw new Error("Database connection pool cannot reconnect");
-          const replacement = await this.adapterFactory();
-          lenders.set(replacement, this);
-          this.pool[idx] = replacement;
-          this.discardedSlots.delete(idx);
-        })();
-        this.repairs.set(idx, repair);
-      }
-      try { await repair; }
-      finally { if (this.repairs.get(idx) === repair) this.repairs.delete(idx); }
     }
   }
 
@@ -2121,19 +2125,41 @@ async function buildAdapterFromUrl(url: string, username?: string, password?: st
  *   2. process.env.TINA4_DATABASE_URL
  *   3. config.type + config.path (legacy)
  */
+/** ADR-0074: the default pool size, the same in every framework. */
+export const DEFAULT_POOL_SIZE = 10;
+
 /**
- * Resolve the connection-pool size from `TINA4_DB_POOL`.
+ * Resolve the connection-pool size from `TINA4_DB_POOL` (ADR-0074).
  *
- * Default: 0 (single-connection mode). Any positive integer enables
- * round-robin pooling with that many connections — Database.create() honours
- * this transparently. The env var is the simple deploy-time override; tests
- * and library users can still pass `pool` directly to Database.create().
+ * Unset: 10 - big enough that ordinary concurrent requests never queue, and
+ * connections open as they are needed, so an idle app holds one. `0` keeps a
+ * single connection (lent to one request at a time), and so does a negative
+ * number. A value that is not a whole number warns and uses the default. Callers can still pass `pool`
+ * directly to Database.create().
  */
 export function resolveDbPool(): number {
-  const raw = process.env.TINA4_DB_POOL;
-  if (raw === undefined || raw.trim() === "") return 0;
-  const n = parseInt(raw, 10);
-  return isNaN(n) || n < 0 ? 0 : n;
+  const raw = (process.env.TINA4_DB_POOL ?? "").trim();
+  if (raw === "") return DEFAULT_POOL_SIZE;
+  const n = Number(raw);
+  if (!Number.isInteger(n)) {
+    console.warn(`[tina4] TINA4_DB_POOL=${JSON.stringify(raw)} is not a whole number - using ${DEFAULT_POOL_SIZE}`);
+    return DEFAULT_POOL_SIZE;
+  }
+  return Math.max(0, n);  // below zero is the single connection, as in Python
+}
+
+/**
+ * The pool size an engine can actually use. SQLite is always ONE connection in
+ * Node (ADR-0074 amendment): `node:sqlite` is synchronous and runs on the one
+ * event loop, so a second connection that meets the first one's write lock
+ * either fails at once ("database is locked") or, with a busy timeout, blocks
+ * the very loop the lock holder needs to commit. One connection lent to one
+ * request at a time serialises SQLite writes without either. An in-memory
+ * database is one connection in every framework: a second would open a
+ * different, empty database.
+ */
+export function effectivePoolSize(engine: string, pool: number): number {
+  return engine === "sqlite" ? 0 : pool;
 }
 
 /**
@@ -2188,7 +2214,7 @@ export async function initDatabase(config?: DatabaseConfig): Promise<Database> {
   const url = config?.url ?? process.env.TINA4_DATABASE_URL;
 
   if (url) {
-    const pool = resolveDbPool();
+    const pool = effectivePoolSize(parseDatabaseUrl(url, resolvedUser, resolvedPassword).engine, resolveDbPool());
     if (pool > 0) {
       // Pool-aware path — delegate to Database.create which manages
       // round-robin adapter rotation and async-local-storage transaction pinning.

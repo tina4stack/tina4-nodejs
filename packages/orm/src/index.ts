@@ -23,7 +23,7 @@ export { DatabaseResult } from "./databaseResult.js";
 export type { ColumnInfoResult } from "./databaseResult.js";
 export { ModelCollection } from "./modelCollection.js";
 export type { PaginateEnvelope } from "./modelCollection.js";
-export { Database, initDatabase, getAdapter, setAdapter, bindDatabase, createAdapterFromUrl, closeDatabase, parseDatabaseUrl, setNamedAdapter, getNamedAdapter, resolveDbPool, stripTrailingSemicolons, wrapWithCache, resetRequestCaches, DatabasePoolExhausted, resolvePoolTimeoutSeconds, DEFAULT_POOL_TIMEOUT_SECONDS } from "./database.js";
+export { Database, initDatabase, getAdapter, setAdapter, bindDatabase, createAdapterFromUrl, closeDatabase, parseDatabaseUrl, setNamedAdapter, getNamedAdapter, resolveDbPool, effectivePoolSize, DEFAULT_POOL_SIZE, stripTrailingSemicolons, wrapWithCache, resetRequestCaches, DatabasePoolExhausted, resolvePoolTimeoutSeconds, DEFAULT_POOL_TIMEOUT_SECONDS } from "./database.js";
 export {
   adapterFetch, adapterQuery, adapterFetchOne, adapterExecute, adapterInsert,
   adapterStartTransaction, adapterCommit, adapterRollback,
