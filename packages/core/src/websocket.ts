@@ -293,6 +293,28 @@ export function maxFrameSize(): number {
   return value > 0 && Number.isSafeInteger(value) ? value : DEFAULT_MAX_FRAME_SIZE;
 }
 
+/** Default for TINA4_WS_MAX_CONNECTIONS, the same 10000 as tina4-python. */
+export const DEFAULT_MAX_CONNECTIONS = 10000;
+
+/**
+ * The most open WebSocket connections a server holds, `TINA4_WS_MAX_CONNECTIONS`.
+ * A value that is not a positive whole number uses the default.
+ */
+export function maxConnections(): number {
+  const raw = (process.env.TINA4_WS_MAX_CONNECTIONS ?? "").trim();
+  const value = /^[0-9]+$/.test(raw) ? Number(raw) : 0;
+  return value > 0 && Number.isSafeInteger(value) ? value : DEFAULT_MAX_CONNECTIONS;
+}
+
+/**
+ * True when `open` connections already reach `TINA4_WS_MAX_CONNECTIONS`: the
+ * next upgrade is answered 503 before the handshake. A closed connection frees
+ * its slot. Mirrors Python's at_connection_cap().
+ */
+export function atConnectionCap(open: number): boolean {
+  return open >= maxConnections();
+}
+
 /** A frame's declared payload length was refused by {@link parseFrame}. */
 export class FrameLengthError extends RangeError {
   constructor(message: string) {
@@ -891,6 +913,13 @@ export class WebSocketServer {
       return;
     }
 
+    // Connection cap (TINA4_WS_MAX_CONNECTIONS, default 10000): past it the
+    // upgrade is answered 503 before the handshake. Mirrors Python.
+    if (atConnectionCap(this.clients.size)) {
+      rejectUpgrade(socket, "503 Service Unavailable");
+      return;
+    }
+
     // Compute accept key and send upgrade response. Echo the `bearer`
     // subprotocol when the client offered it (the browser token transport).
     const acceptKey = computeAcceptKey(Array.isArray(wsKey) ? wsKey[0] : wsKey);
@@ -1263,6 +1292,27 @@ function rejectUpgrade(socket: Socket, statusLine: string): void {
 }
 
 /**
+ * Why a route upgrade is refused before the handshake (an HTTP status line), or
+ * null with the verified token payload when it may proceed. In order: the
+ * origin allow-list (TINA4_WS_ALLOWED_ORIGINS, 403), per-route auth (public by
+ * default; a secured route needs a valid JWT via header / bearer subprotocol /
+ * ?token=, 401), then the connection cap over the route connections
+ * (TINA4_WS_MAX_CONNECTIONS, 503).
+ */
+function routeUpgradeRefusal(
+  route: Parameters<typeof wsAuthorized>[0],
+  req: IncomingMessage,
+  reqQuery: string,
+  offeredProto: string,
+): [string | null, ReturnType<typeof wsAuthorized>[0]] {
+  if (!originAllowed(req.headers)) return ["403 Forbidden", null];
+  const [authPayload, authOk] = wsAuthorized(route, req.headers, reqQuery, offeredProto);
+  if (!authOk) return ["401 Unauthorized", null];
+  if (atConnectionCap(wsRouteManager.size)) return ["503 Service Unavailable", null];
+  return [null, authPayload];
+}
+
+/**
  * Serve a user WebSocket route on the integrated server's `upgrade` event.
  *
  * This is the second half of per-route WS auth in Node: it's the entry point
@@ -1293,18 +1343,10 @@ export function serveWebSocketRoute(req: IncomingMessage, socket: Socket, head: 
     return true;
   }
 
-  // Origin allow-list (opt-in via TINA4_WS_ALLOWED_ORIGINS). Unset = allow all.
-  if (!originAllowed(req.headers)) {
-    rejectUpgrade(socket, "403 Forbidden");
-    return true;
-  }
-
-  // Per-route auth: AFTER the origin check, BEFORE accept. Public by default;
-  // a secured route requires a valid JWT (header / bearer subprotocol / ?token=).
   const offeredProto = (req.headers["sec-websocket-protocol"] as string | undefined) ?? "";
-  const [authPayload, authOk] = wsAuthorized(route, req.headers, reqQuery, offeredProto);
-  if (!authOk) {
-    rejectUpgrade(socket, "401 Unauthorized");
+  const [refusal, authPayload] = routeUpgradeRefusal(route, req, reqQuery, offeredProto);
+  if (refusal) {
+    rejectUpgrade(socket, refusal);
     return true;
   }
 
@@ -1455,6 +1497,16 @@ class DevReloadWsManager {
   }
 
   /**
+   * Why a dev-reload upgrade is refused (an HTTP status line), or null: a
+   * missing Sec-WebSocket-Key (400), or the connection cap over the dev-reload
+   * sockets (TINA4_WS_MAX_CONNECTIONS, 503).
+   */
+  private upgradeRefusal(wsKey: string | string[] | undefined): string | null {
+    if (!wsKey || wsKey.length === 0) return "400 Bad Request";
+    return atConnectionCap(this.clients.size) ? "503 Service Unavailable" : null;
+  }
+
+  /**
    * Accept a WebSocket upgrade on `/__dev_reload` and hold the socket open.
    *
    * Completes the RFC 6455 handshake, registers the connection, and drains
@@ -1463,13 +1515,9 @@ class DevReloadWsManager {
    */
   handleUpgrade(req: IncomingMessage, socket: Socket, head: Buffer): boolean {
     const wsKey = req.headers["sec-websocket-key"];
-    if (!wsKey || (typeof wsKey === "string" && wsKey.length === 0)) {
-      try {
-        socket.write("HTTP/1.1 400 Bad Request\r\n\r\n");
-        socket.destroy();
-      } catch {
-        /* socket already gone */
-      }
+    const refusal = this.upgradeRefusal(wsKey);
+    if (refusal !== null || !wsKey) {
+      rejectUpgrade(socket, refusal ?? "400 Bad Request");
       return false;
     }
 
