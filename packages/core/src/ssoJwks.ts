@@ -1,0 +1,147 @@
+/*
+Copyright (c) 2026 Code Infinity
+SPDX-License-Identifier: MPL-2.0
+This Source Code Form is subject to the terms of the Mozilla Public
+License, v. 2.0. If a copy of the MPL was not distributed with this
+file, You can obtain one at https://mozilla.org/MPL/2.0/.
+*/
+
+/**
+ * ID-token verification against the provider's JWKS (ADR-0114, TINA4_SSO_VERIFY=jwks).
+ * node:crypto does the signature maths; this module only parses and checks.
+ */
+import { createPublicKey, timingSafeEqual, verify as verifySignature, type KeyObject } from "node:crypto";
+
+/** An OIDC configuration, protocol or verification failure. Re-exported by sso.ts. */
+export class SsoError extends Error {}
+
+type Json = Record<string, any>;
+
+/**
+ * Only these algorithms are accepted, each pinned to the key type (and curve) that
+ * may verify it. none, HS* and everything else are refused before a key is used.
+ */
+const ALGORITHMS: Record<string, { kty: string; crv?: string }> = {
+  RS256: { kty: "RSA" },
+  ES256: { kty: "EC", crv: "P-256" },
+};
+
+/** At most one unknown-kid refetch per window (ms): invented kids never become a fetch per request. */
+const REFETCH_COOLDOWN_MS = 60_000;
+
+/** An RFC 7519 NumericDate: a JSON number. */
+function numeric(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+function equal(left: unknown, right: unknown): boolean {
+  const a = Buffer.from(String(left ?? "")); const b = Buffer.from(String(right ?? ""));
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+/** Verifies ID tokens for one issuer and client, caching the provider's keys by kid. */
+export class JwksVerifier {
+  private keys: Map<string, Json> | null = null;
+  private refetchedAt: number | null = null;
+
+  constructor(
+    private readonly issuer: string,
+    private readonly clientId: string,
+    private readonly clockSkew: number,
+    private readonly fetchJwks: () => Promise<Json>,
+  ) {}
+
+  /** The verified claims of an ID token, or SsoError. An undefined nonce skips the nonce check. */
+  async verify(token: unknown, nonce?: string): Promise<Json> {
+    const { parts, header, claims, signature } = JwksVerifier.parse(token);
+    const { alg, kid } = JwksVerifier.algorithm(header);
+    const key = JwksVerifier.publicKey(await this.signingKey(kid), alg);
+    JwksVerifier.checkSignature(alg, key, Buffer.from(`${parts[0]}.${parts[1]}`), signature);
+    this.checkClaims(claims, nonce);
+    return claims;
+  }
+
+  private static parse(token: unknown): { parts: string[]; header: Json; claims: Json; signature: Buffer } {
+    const parts = typeof token === "string" ? token.split(".") : [];
+    if (parts.length !== 3) throw new SsoError("OIDC ID token is malformed");
+    let header: unknown; let claims: unknown;
+    try {
+      header = JSON.parse(Buffer.from(parts[0], "base64url").toString());
+      claims = JSON.parse(Buffer.from(parts[1], "base64url").toString());
+    } catch { throw new SsoError("OIDC ID token is malformed"); }
+    const object = (value: unknown) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
+    if (!object(header) || !object(claims)) throw new SsoError("OIDC ID token is malformed");
+    return { parts, header: header as Json, claims: claims as Json, signature: Buffer.from(parts[2], "base64url") };
+  }
+
+  private static algorithm(header: Json): { alg: string; kid: string } {
+    const { alg, kid } = header;
+    if (typeof alg !== "string" || !Object.hasOwn(ALGORITHMS, alg)) throw new SsoError("OIDC ID token algorithm is not allowed");
+    if (typeof kid !== "string" || !kid) throw new SsoError("OIDC ID token has no key id");
+    return { alg, kid };
+  }
+
+  /** Fetch the key set and REPLACE the cache, so a key the provider removed stops verifying. */
+  private async load(): Promise<void> {
+    const keys = (await this.fetchJwks()).keys;
+    if (!Array.isArray(keys)) throw new SsoError("OIDC JWKS is malformed");
+    this.keys = new Map(keys
+      .filter((key: unknown) => key && typeof key === "object" && typeof (key as Json).kid === "string")
+      .map((key: Json) => [key.kid, key]));
+  }
+
+  private async signingKey(kid: string): Promise<Json> {
+    if (!this.keys) await this.load();
+    const now = Date.now();
+    if (!this.keys!.has(kid) && (this.refetchedAt === null || now - this.refetchedAt >= REFETCH_COOLDOWN_MS)) {
+      this.refetchedAt = now;
+      await this.load();
+    }
+    const key = this.keys!.get(kid);
+    if (!key) throw new SsoError("OIDC ID token signing key is unknown");
+    return key;
+  }
+
+  /** Import a JWK the algorithm may use; the JWK's own use and alg must agree with it. */
+  private static publicKey(jwk: Json, alg: string): KeyObject {
+    const { kty, crv } = ALGORITHMS[alg];
+    if (jwk.kty !== kty || (crv && jwk.crv !== crv)) throw new SsoError("OIDC ID token signing key does not match its algorithm");
+    if ((jwk.use ?? "sig") !== "sig" || (jwk.alg ?? alg) !== alg) throw new SsoError("OIDC ID token signing key does not match its algorithm");
+    const material = kty === "RSA" ? { kty, n: jwk.n, e: jwk.e } : { kty, crv, x: jwk.x, y: jwk.y };
+    try { return createPublicKey({ key: material as any, format: "jwk" }); }
+    catch { throw new SsoError("OIDC ID token signing key is malformed"); }
+  }
+
+  private static checkSignature(alg: string, key: KeyObject, signingInput: Buffer, signature: Buffer): void {
+    let valid = false;
+    try {
+      valid = alg === "ES256"
+        ? signature.length === 64 && verifySignature("sha256", signingInput, { key, dsaEncoding: "ieee-p1363" }, signature)
+        : verifySignature("sha256", signingInput, key, signature);
+    } catch { valid = false; }
+    if (!valid) throw new SsoError("OIDC ID token signature is invalid");
+  }
+
+  private checkClaims(claims: Json, nonce?: string): void {
+    if (claims.iss !== this.issuer) throw new SsoError("OIDC ID token issuer mismatch");
+    this.checkAudience(claims);
+    this.checkTimes(claims);
+    if (nonce !== undefined && !equal(claims.nonce, nonce)) throw new SsoError("OIDC ID token nonce mismatch");
+  }
+
+  private checkAudience(claims: Json): void {
+    const audience = claims.aud;
+    const valid = typeof audience === "string" ? audience === this.clientId : Array.isArray(audience) && audience.includes(this.clientId);
+    if (!valid) throw new SsoError("OIDC ID token audience mismatch");
+    if ("azp" in claims && claims.azp !== this.clientId) throw new SsoError("OIDC ID token authorized party mismatch");
+  }
+
+  private checkTimes(claims: Json): void {
+    const now = Date.now() / 1000;
+    if (!numeric(claims.exp)) throw new SsoError("OIDC ID token exp is missing or invalid");
+    if (now >= claims.exp + this.clockSkew) throw new SsoError("OIDC ID token has expired");
+    if (!("nbf" in claims)) return;
+    if (!numeric(claims.nbf)) throw new SsoError("OIDC ID token nbf is invalid");
+    if (now < claims.nbf - this.clockSkew) throw new SsoError("OIDC ID token is not yet valid");
+  }
+}
