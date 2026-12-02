@@ -42,10 +42,6 @@ function assert(name: string, condition: boolean, detail = ""): void {
   if (condition) { console.log(`  \x1b[32mPASS\x1b[0m ${name}`); pass++; }
   else { console.log(`  \x1b[31mFAIL\x1b[0m ${name} ${detail}`); fail++; }
 }
-/** An error's class only: its message can carry the connection URL. */
-function errorName(err: unknown): string {
-  return err instanceof Error ? err.name : typeof err;
-}
 function summaryAndExit(code = 0): never {
   console.log(`\n  Results: ${pass} passed, ${fail} failed\n`);
   process.exit(code);
@@ -107,6 +103,7 @@ async function threw(fn: () => Promise<unknown>): Promise<unknown> {
 }
 
 const opened: Array<{ close(): unknown }> = [];
+let unexpected: unknown = null;
 
 try {
   delete process.env.TINA4_DB_RECONNECT_RETRY;
@@ -262,15 +259,19 @@ try {
     failOn = calls + 1;
     await drop(before.p);
     const err = await threw(() => setting(db));
-    assert("a hook that fails on the replay reaches the caller", err instanceof Error && /tenant lookup failed/.test(err.message), errorName(err));
+    assert("a hook that fails on the replay reaches the caller", err instanceof Error && /tenant lookup failed/.test(err.message));
     const after = await setting(db);
     assert("no statement runs on a session whose hook failed", after.v === "acme", JSON.stringify(after));
   }
 } catch (err) {
-  assert("no unexpected error", false, errorName(err));
+  // Never logged here: driver error text can carry the connection URL. It is
+  // rethrown after cleanup, so the runtime reports it and the run fails.
+  assert("no unexpected error", false);
+  unexpected = err ?? new Error("rejected");
 } finally {
   for (const item of opened) { try { await item.close(); } catch { /* best effort */ } }
   try { await killer.close(); } catch { /* best effort */ }
 }
 
+if (unexpected !== null) throw unexpected;
 summaryAndExit(fail > 0 ? 1 : 0);
