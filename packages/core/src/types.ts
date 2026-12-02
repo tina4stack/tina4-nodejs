@@ -122,8 +122,11 @@ export interface Tina4ResponseMethods {
   file(path: string, options?: { download?: boolean; contentType?: string }): Tina4Response;
   error(code: string, message: string, status?: number): Tina4Response;
   render(template: string, data?: Record<string, unknown>, status?: number, templateDir?: string): Promise<Tina4Response>;
-  /** Stream response from an async generator (SSE or chunked). */
-  stream(source: AsyncIterable<string | Buffer>, contentType?: string): Promise<Tina4Response>;
+  /**
+   * Stream response from an async generator (SSE or chunked). String chunks
+   * are sent as UTF-8; Buffer / Uint8Array chunks are sent byte-for-byte.
+   */
+  stream(source: AsyncIterable<string | Uint8Array>, contentType?: string): Promise<Tina4Response>;
   /** The underlying ServerResponse for advanced use */
   raw: ServerResponse;
   /**
