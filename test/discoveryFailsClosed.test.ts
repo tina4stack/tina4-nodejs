@@ -119,10 +119,27 @@ async function runToExit(b: Boot, timeoutMs = 60000, readyMeansServed = true): P
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (b.child.exitCode !== null) return [b.child.exitCode, false];
-    if ((readyMeansServed && b.out().includes("TEST-SERVER-READY")) || await portOpen(b.port)) return [null, true];
+    if ((readyMeansServed && b.out().includes("TEST-SERVER-READY")) || await servesOurApp(b.port)) return [null, true];
     await new Promise((r) => setTimeout(r, 100));
   }
   return [null, false];
+}
+
+/**
+ * Whether OUR app answers on the port - its /ping route - not merely whether
+ * the port accepts. On Windows a free 127.0.0.1 port can still be held by
+ * another process listening on 0.0.0.0 (an orphan from an earlier test), so a
+ * bare connect would count someone else's server as ours.
+ */
+async function servesOurApp(port: number): Promise<boolean> {
+  if (!(await portOpen(port))) return false;
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/ping`, { signal: AbortSignal.timeout(1000) });
+    const body = await res.text();
+    return res.status === 200 && body.includes('"ok":true');
+  } catch {
+    return false;
+  }
 }
 
 async function waitReady(b: Boot, timeoutMs = 60000): Promise<boolean> {
