@@ -380,6 +380,17 @@ function nextClientFrame(buffer: Buffer, socket: Socket): ReturnType<typeof pars
 }
 
 /**
+ * Release a WebSocket connection when the peer closes its side of the TCP
+ * connection. Node's HTTP server hands upgraded sockets over with half-open
+ * connections allowed, so without this a peer that leaves without a close
+ * frame stayed open on this side and stayed counted; WebSocket has no use for
+ * a half-closed connection (closing is done with close frames).
+ */
+function releaseOnPeerClose(socket: Socket): void {
+  socket.on("end", () => socket.destroy());
+}
+
+/**
  * Reassembles fragmented messages (RFC 6455 section 5.4). A browser sends a large message - a pasted image in a chat,
  * base64 inside JSON - as a TEXT or BINARY frame with FIN clear, then CONTINUATION frames; control frames may arrive
  * between the pieces. Returns a complete message when one is done, a control frame as it comes, and null while a
@@ -924,6 +935,7 @@ export class WebSocketServer {
       });
     });
 
+    releaseOnPeerClose(socket);
     socket.on("close", () => {
       client.closed = true;
       this.clients.delete(clientId);
@@ -1375,6 +1387,7 @@ export function serveWebSocketRoute(req: IncomingMessage, socket: Socket, head: 
       }
     }
   });
+  releaseOnPeerClose(socket);
   socket.on("close", fireClose);
   socket.on("error", fireClose);
   return true;
@@ -1514,6 +1527,7 @@ class DevReloadWsManager {
         }
       }
     });
+    releaseOnPeerClose(socket);
     socket.on("close", cleanup);
     socket.on("error", cleanup);
     return true;
