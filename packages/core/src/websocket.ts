@@ -302,6 +302,24 @@ export class FrameLengthError extends RangeError {
 }
 
 /**
+ * A frame's declared payload length - the 7-bit value, or the 16- or 64-bit
+ * extended length after it - and the offset where the frame continues; null
+ * while the header is incomplete. A 64-bit length with its most significant bit
+ * set (forbidden by RFC 6455 section 5.2) throws {@link FrameLengthError}.
+ */
+function readPayloadLength(data: Buffer): { payloadLen: number; offset: number } | null {
+  const short = data[1] & 0x7f;
+  if (short < 126) return { payloadLen: short, offset: 2 };
+  if (short === 126) return data.length < 4 ? null : { payloadLen: data.readUInt16BE(2), offset: 4 };
+  if (data.length < 10) return null;
+  const length = data.readBigUInt64BE(2);
+  if (length >= 1n << 63n) {
+    throw new FrameLengthError("WebSocket frame length has its most significant bit set");
+  }
+  return { payloadLen: Number(length), offset: 10 };
+}
+
+/**
  * Parse a WebSocket frame from a buffer.
  * Returns { fin, opcode, payload, bytesConsumed } or null if not enough data.
  *
@@ -319,22 +337,10 @@ export function parseFrame(
   const fin = (data[0] >> 7) & 1;
   const opcode = data[0] & 0x0f;
   const masked = (data[1] >> 7) & 1;
-  let payloadLen = data[1] & 0x7f;
-  let offset = 2;
-
-  if (payloadLen === 126) {
-    if (data.length < 4) return null;
-    payloadLen = data.readUInt16BE(2);
-    offset = 4;
-  } else if (payloadLen === 127) {
-    if (data.length < 10) return null;
-    const declared = data.readBigUInt64BE(2);
-    if (declared >= 1n << 63n) {
-      throw new FrameLengthError("WebSocket frame length has its most significant bit set");
-    }
-    payloadLen = Number(declared);
-    offset = 10;
-  }
+  const declared = readPayloadLength(data);
+  if (!declared) return null;
+  const { payloadLen } = declared;
+  let { offset } = declared;
 
   if (maxPayload !== undefined && payloadLen > maxPayload) {
     throw new FrameLengthError(`WebSocket frame payload of ${payloadLen} bytes is past the ${maxPayload}-byte limit`);
