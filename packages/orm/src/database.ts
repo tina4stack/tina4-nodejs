@@ -1838,13 +1838,8 @@ async function buildAdapterFromUrl(url: string, username?: string, password?: st
         encrypt: ["true", "false"],
         trustServerCertificate: ["true", "false"],
       });
-      const tls: Record<string, boolean> = {};
-      if (options.encrypt !== undefined) tls.encrypt = options.encrypt === "true";
-      if (options.trustServerCertificate !== undefined) {
-        tls.trustServerCertificate = options.trustServerCertificate === "true";
-      }
-      const { MssqlAdapter } = await import("./adapters/mssql.js");
-      const adapter = new MssqlAdapter({ ...serverConfig, options: tls });
+      const { MssqlAdapter, mssqlTlsFromOptions } = await import("./adapters/mssql.js");
+      const adapter = new MssqlAdapter({ ...serverConfig, options: mssqlTlsFromOptions(options) });
       await adapter.connect();
       return adapter;
     }
