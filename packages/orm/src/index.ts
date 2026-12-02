@@ -32,7 +32,7 @@ export {
 } from "./database.js";
 export type { DatabaseConfig } from "./database.js";
 export { DatabaseUrl, redactCredentials } from "./databaseUrl.js";
-export type { DatabaseEngine } from "./databaseUrl.js";
+export type { DatabaseEngine, DatabaseUrlOptions } from "./databaseUrl.js";
 export { discoverModels } from "./model.js";
 export type { DiscoveredModel } from "./model.js";
 export {

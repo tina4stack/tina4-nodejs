@@ -66,6 +66,22 @@ async function networkEngine(label: string, url: string, sleep: (s: number) => s
     check(`${label}: on the single connection concurrent statements take turns`, Date.now() - started >= 380, `took ${Date.now() - started}ms`);
   } finally { single.close(); }
 
+  // A connect hook (ADR-0110) reaches the connections the pool opens LATER, as
+  // concurrency needs them - not only the one open when the hook was added.
+  if (label === "postgresql") {
+    const hooked = await withPoolEnv(undefined, () => Database.create(url));
+    try {
+      await hooked.addConnectHook(async (adapter: any) => {
+        await (adapter.executeAsync ? adapter.executeAsync("SET application_name = 'tina4-hooked'") : adapter.execute("SET application_name = 'tina4-hooked'"));
+      });
+      const names = await Promise.all([1, 2, 3].map(() =>
+        hooked.fetchOne<{ name: string }>("SELECT current_setting('application_name') AS name, pg_sleep(0.2) AS s")));
+      check(`${label}: a connect hook runs on connections the pool opens later`,
+        hooked.activeCount() === 3 && names.every((row) => row?.name === "tina4-hooked"),
+        `activeCount=${hooked.activeCount()} names=${JSON.stringify(names.map((row) => row?.name))}`);
+    } finally { hooked.close(); }
+  }
+
   // initDatabase() (what the server boots with) follows the same default.
   const booted = await withPoolEnv(undefined, () => initDatabase({ url }));
   try {

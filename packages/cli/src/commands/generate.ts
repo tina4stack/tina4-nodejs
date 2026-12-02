@@ -40,8 +40,8 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  *   tina4nodejs generate websocket chat
  *   tina4nodejs generate listener user.created
  */
-import { existsSync, mkdirSync, writeFileSync, readdirSync, copyFileSync } from "node:fs";
-import { join, relative, resolve, sep, dirname } from "node:path";
+import { existsSync, mkdirSync, writeFileSync, readdirSync, copyFileSync, rmdirSync, statSync, unlinkSync } from "node:fs";
+import { isAbsolute, join, relative, resolve, sep, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseFlags } from "../util.js";
 
@@ -64,10 +64,69 @@ const FIELD_TYPE_MAP: Record<string, { orm: string; sql: string; defaultVal: str
 
 // ── Helpers ─────────────────────────────────────────────────────────
 
+/**
+ * Everything the CURRENT generate run put on disk, newest last. A generator that
+ * fails part-way must leave nothing behind (a route half-scaffolded and a test
+ * file that never arrives is worse than no route), so every write goes through
+ * writeFileSafe/ensureDir/copyTemplate, which record here, and
+ * `rollbackWrites()` undoes the lot.
+ */
+const __written: { files: string[]; dirs: string[] } = { files: [], dirs: [] };
+
+function beginWrites(): void {
+  __written.files = [];
+  __written.dirs = [];
+}
+
+/** Undo this run's writes: files first, then the folders it created (deepest first). */
+function rollbackWrites(): void {
+  for (const file of __written.files.reverse()) {
+    try { unlinkSync(file); } catch { /* already gone */ }
+  }
+  for (const dir of [...__written.dirs].sort((a, b) => b.length - a.length)) {
+    try { rmdirSync(dir); } catch { /* not empty / already gone: leave it */ }
+  }
+  __written.files = [];
+  __written.dirs = [];
+  __resolution.actionsTaken = [];
+}
+
+/** Every missing folder from `dir` up to the first one that exists, deepest first. */
+function missingDirs(dir: string): string[] {
+  const missing: string[] = [];
+  let d = dir;
+  while (!existsSync(d)) {
+    missing.push(d);
+    const parent = dirname(d);
+    if (parent === d) break;
+    d = parent;
+  }
+  return missing;
+}
+
+/**
+ * Refuse a target that cannot be written, BEFORE anything is written: a path
+ * that leaves the project, or one whose nearest existing ancestor is a file.
+ * Runs under --dry-run too, so a preview never promises a write that would fail.
+ */
+function assertWritable(path: string): void {
+  const rel = relative(process.cwd(), resolve(path));
+  if (rel === ".." || rel.startsWith(".." + sep) || isAbsolute(rel)) {
+    throw new Error(`refusing to write outside the project: ${path}`);
+  }
+  const missing = missingDirs(dirname(resolve(path)));
+  const anchor = missing.length ? dirname(missing[missing.length - 1]) : dirname(resolve(path));
+  if (existsSync(anchor) && !statSync(anchor).isDirectory()) {
+    throw new Error(`cannot create ${path}: ${anchor} is a file, not a folder`);
+  }
+}
+
 function ensureDir(dir: string): void {
   if (__resolution.dryRun) return; // dry-run creates NO directories
-  if (!existsSync(dir)) {
+  const missing = missingDirs(dir);
+  if (missing.length) {
     mkdirSync(dir, { recursive: true });
+    __written.dirs.push(...missing);
   }
 }
 
@@ -78,6 +137,10 @@ function writeFileSafe(path: string, content: string): void {
   // committing to disk.
   captureEditHints(path, content);
 
+  // Same checks live and under --dry-run, so a preview can't promise a write
+  // that would then fail half-way.
+  assertWritable(path);
+
   if (__resolution.dryRun) {
     // Dry-run: touch no disk state and print no per-file line to stdout
     // (that would leak into --json).
@@ -87,7 +150,9 @@ function writeFileSafe(path: string, content: string): void {
     if (!__resolution.jsonMode) console.log(`  File already exists: ${path}`);
     return;
   }
+  ensureDir(dirname(path)); // a nested name's parent folders
   writeFileSync(path, content, "utf-8");
+  __written.files.push(path);
   __resolution.actionsTaken.push(`wrote ${path}`);
   if (!__resolution.jsonMode) console.log(`  Created ${path}`);
 }
@@ -783,6 +848,35 @@ const NEXT_STEPS: Record<string, (c: NextContext) => string[]> = {
   },
 };
 
+// ── Name rules ──────────────────────────────────────────────────────
+
+/** Generators whose name may nest (`reports/sales`): the name IS a URL path. */
+const NESTED_NAME_GENERATORS: ReadonlySet<string> = new Set(["route"]);
+/** Generators that already turn any name into a flat slug, so a `/` is harmless. */
+const SLUGGING_GENERATORS: ReadonlySet<string> = new Set(["queue", "websocket", "listener"]);
+
+/**
+ * Why `name` can't be used for `generate <what>`, or null when it can. Checked
+ * BEFORE anything is written. A model, middleware, service, ... name becomes a
+ * class / function identifier, so a nested name has no valid spelling there;
+ * a route name is a URL path and nests.
+ */
+export function nameProblem(what: string, name: string): string | null {
+  if (!name || SLUGGING_GENERATORS.has(what)) return null;
+  const nested = NESTED_NAME_GENERATORS.has(what);
+  const body = nested ? name.replace(/^\//, "") : name;
+  if (/[\\:]/.test(body)) return `'${name}' has a backslash or colon; use '/' to nest (route only)`;
+  if (!body.includes("/")) return null;
+  if (!nested) {
+    return `nested names ('${name}') are not supported for 'generate ${what}': use a flat name. `
+      + "Only 'generate route' takes a nested name (reports/sales -> /api/reports/sales)";
+  }
+  if (body.split("/").some((seg) => seg === "" || seg === "." || seg === "..")) {
+    return `'${name}' has an empty, '.' or '..' segment`;
+  }
+  return null;
+}
+
 // ── Main entry point ────────────────────────────────────────────────
 
 export async function generate(what: string, name: string, extraArgs: string[] = []): Promise<void> {
@@ -820,6 +914,12 @@ export async function generate(what: string, name: string, extraArgs: string[] =
     process.exit(1);
   }
 
+  const problem = nameProblem(what, name);
+  if (problem) {
+    console.error(`  Cannot generate ${what}: ${problem}. Nothing was written.`);
+    process.exit(1);
+  }
+
   const { flags } = parseCliArgs(extraArgs);
 
   // Feature B (3.13.117): resolution transparency. `--json` emits a stable
@@ -835,7 +935,16 @@ export async function generate(what: string, name: string, extraArgs: string[] =
   // `bin.ts` help + the `commands --json` manifest subcommands).
   const spec = GENERATORS[what];
   if (spec) {
-    spec.handler(name, flags);
+    beginWrites();
+    try {
+      spec.handler(name, flags);
+    } catch (err) {
+      // A generator that fails part-way leaves NOTHING behind.
+      rollbackWrites();
+      console.error(`  Generate ${what} failed: ${err instanceof Error ? err.message : String(err)}`);
+      console.error("  Nothing was written.");
+      process.exit(1);
+    }
   } else {
     console.error(`  Unknown generator: ${what}`);
     console.error(`  Available: ${GENERATOR_LIST}`);
@@ -884,6 +993,9 @@ export async function generateProgrammatic(
   const spec = GENERATORS[what];
   if (!spec) throw new Error(`Unknown generator: ${what} (available: ${GENERATOR_LIST})`);
 
+  const problem = nameProblem(what, name);
+  if (problem) throw new Error(`Cannot generate ${what}: ${problem}`);
+
   const { flags } = parseCliArgs(extraArgs);
   const dryRun = Boolean(flags["dry-run"]);
   // jsonMode:true suppresses writeFileSafe's per-file console.log so nothing
@@ -891,7 +1003,13 @@ export async function generateProgrammatic(
   // Files are still written — jsonMode gates PRINTS only, not disk writes.
   resetResolution(what, { name, fields: (flags.fields as string) ?? null }, { dryRun, jsonMode: true });
 
-  spec.handler(name, flags);
+  beginWrites();
+  try {
+    spec.handler(name, flags);
+  } catch (err) {
+    rollbackWrites(); // a failed generate leaves nothing behind
+    throw err;
+  }
 
   // v1.1 (ADR-0063): populate `resolution.next[]` from the per-verb curator —
   // same logic `generate()` runs, using the RESOLVED table_name when the
@@ -1000,6 +1118,7 @@ function generateRoute(name: string, flags: Record<string, string | boolean>, em
   // model` running us as a sub-step doesn't overwrite the model's file_path.
   pushRoute(`/api/${routePath}`);
   pushRoute(`/api/${routePath}/{id}`);
+  if (emitTest) pushTestPath(`tests/${routePath.replace(/[/]/g, "_")}.test.ts`);
   if (__resolution.target === "route") {
     setResolutionField("file_path", `src/routes/api/${routePath}/get.ts`);
   }
@@ -1009,8 +1128,10 @@ function generateRoute(name: string, flags: Record<string, string | boolean>, em
   // Model import path is RELATIVE to the route file's directory. Files directly
   // under src/routes/api/<name>/ are 3 levels above src/models/; the [id]/ files
   // are one deeper (4 levels).
-  const modelImportBase = model ? `import ${model} from "../../../models/${model}.js";\n` : "";
-  const modelImportId = model ? `import ${model} from "../../../../models/${model}.js";\n` : "";
+  // A nested name (reports/sales) sits one folder deeper per segment.
+  const up = "../".repeat(2 + routePath.split("/").length);
+  const modelImportBase = model ? `import ${model} from "${up}models/${model}.js";\n` : "";
+  const modelImportId = model ? `import ${model} from "../${up}models/${model}.js";\n` : "";
 
   const writeDoc = isPublic
     ? "Public (--public): no token required."
@@ -1363,6 +1484,7 @@ function copyCrudTemplates(): void {
     }
     if (__resolution.dryRun) continue;
     copyFileSync(join(sourceDir, file), dest);
+    __written.files.push(dest);
     __resolution.actionsTaken.push(`wrote ${dest}`);
     if (!__resolution.jsonMode) console.log(`  Created ${dest}`);
   }
@@ -1636,7 +1758,7 @@ function generateTest(name: string, flags: Record<string, string | boolean>): vo
 
   const dir = resolve("tests");
   ensureDir(dir);
-  const path = join(dir, `${snake}.test.ts`);
+  const path = join(dir, `${snake.replace(/[/]/g, "_")}.test.ts`); // a nested route name flattens: the test imports ../src/...
 
   // Secure-by-default CRUD gate test (emitted by `generate crud`): a REAL
   // boot-gate through TestClient over the generated file-based routes and a
@@ -2307,7 +2429,8 @@ function generateSeeder(name: string, flags: Record<string, string | boolean>): 
     `e.g. return { email: (f) => f.email(), status: "active" }; ground: tina4_context("seed ORM model with FakeData", "nodejs")`,
   );
 
-  const content = `import { pathToFileURL } from "node:url";
+  const content = `import { realpathSync } from "node:fs";
+import { pathToFileURL } from "node:url";
 import { FakeData, seedOrm, initDatabase } from "tina4-nodejs/orm";
 import ${name} from "../models/${name}.js";
 
@@ -2332,7 +2455,11 @@ export async function run(): Promise<void> {
 
 // Only seed when executed as a script (\`tina4nodejs seed\` runs it via tsx) —
 // importing this module (e.g. in a test) must NOT trigger seeding.
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+// argv[1] is the node_modules/.bin link when run through it; import.meta.url is the
+// real file, so compare real paths (a realpath failure keeps the literal path).
+let entry = process.argv[1] ?? "";
+try { entry = realpathSync(entry); } catch { /* keep the literal path */ }
+if (entry && import.meta.url === pathToFileURL(entry).href) {
   await run();
 }
 `;
@@ -2589,7 +2716,7 @@ try {
 } catch {
   // still the scaffold stub (throws until filled) — expected
 }`;
-  writeTest(route, standaloneTest(doc, body));
+  writeTest(route.replace(/[/]/g, "_"), standaloneTest(doc, body));
 }
 
 /** middleware → the scaffolded before/after driven through the REAL

@@ -490,7 +490,13 @@ export function createResponse(res: ServerResponse): Tina4Response {
   };
 
   /**
-   * Stream response from an async generator for Server-Sent Events (SSE).
+   * Stream response from an async generator: Server-Sent Events (the default
+   * content type) or any other chunked body.
+   *
+   * A string chunk is sent as UTF-8; a Buffer or Uint8Array chunk is sent as
+   * its bytes, unchanged, so binary bodies (images, archives) stream intact.
+   * The `: keep-alive` heartbeat comment is an SSE construct and is only
+   * written on a `text/event-stream` response.
    *
    * Usage:
    *   export default async function (req, res) {
@@ -503,7 +509,7 @@ export function createResponse(res: ServerResponse): Tina4Response {
    *   }
    */
   (response as any).stream = async function (
-    source: AsyncIterable<string | Buffer>,
+    source: AsyncIterable<string | Uint8Array>,
     contentType: string = "text/event-stream",
   ): Promise<Tina4Response> {
     assertSafeHeader("Content-Type", contentType);
@@ -526,9 +532,12 @@ export function createResponse(res: ServerResponse): Tina4Response {
     // healthy connection. Opt-out via TINA4_SSE_HEARTBEAT=0 (any non-positive
     // value disables it). The interval is unref'd so it never holds the
     // process open on its own.
+    // The comment line is SSE framing, so only an event stream gets it: on any
+    // other content type it would be spliced into the body (tina4-nodejs#228).
+    const isEventStream = contentType.split(";")[0].trim().toLowerCase() === "text/event-stream";
     const heartbeatSeconds = parseFloat(process.env.TINA4_SSE_HEARTBEAT ?? "15");
     let heartbeat: ReturnType<typeof setInterval> | null = null;
-    if (Number.isFinite(heartbeatSeconds) && heartbeatSeconds > 0) {
+    if (isEventStream && Number.isFinite(heartbeatSeconds) && heartbeatSeconds > 0) {
       heartbeat = setInterval(() => {
         if (streamClosed()) return;
         try {
@@ -555,8 +564,9 @@ export function createResponse(res: ServerResponse): Tina4Response {
           await closeSource(source);
           break;
         }
-        const data = typeof chunk === "string" ? chunk : chunk.toString();
-        const ok = res.write(data);
+        // A string goes out as UTF-8; bytes go out as they are. Decoding a
+        // Buffer to text turned every non-UTF-8 byte into U+FFFD (#228).
+        const ok = res.write(chunk);
         // Slow-client backpressure: when write() returns false the kernel
         // buffer is full. Wait for it to drain before pulling the next chunk
         // so we don't unboundedly buffer ahead of a client that can't keep up.

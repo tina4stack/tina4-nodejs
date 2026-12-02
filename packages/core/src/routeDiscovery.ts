@@ -10,8 +10,58 @@ import { readdirSync, statSync, mkdirSync, writeFileSync, existsSync } from "nod
 import { join, relative, basename, extname } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { RouteDefinition, RouteHandler, RouteMeta } from "./types.js";
+import { isTruthy } from "./dotenv.js";
+import { isDebugMode } from "./errorOverlay.js";
 
 const VALID_METHODS = new Set(["get", "post", "put", "delete", "patch"]);
+
+/**
+ * A file under src/ failed to load during a STRICT discovery pass - the boot
+ * pass outside debug (ADR-0112, tina4-python#336). `file` names the file; the
+ * original error is `cause`.
+ */
+export class DiscoveryError extends Error {
+  readonly file: string;
+
+  constructor(file: string, error: unknown) {
+    const err = error instanceof Error ? error : new Error(String(error));
+    super(
+      `Refusing to start: ${file} failed to load (${err.name}: ${err.message}). ` +
+        `A production boot stops on a file that cannot load, so the app never serves without it. ` +
+        `Fix the file, or set TINA4_STRICT_DISCOVER=false to serve without it (ADR-0112).`,
+      { cause: err },
+    );
+    this.name = "DiscoveryError";
+    this.file = file;
+  }
+}
+
+/** Options for a discovery pass. */
+export interface DiscoverOptions {
+  /** Throw DiscoveryError on the first file that fails to load (the boot pass outside debug). */
+  strict?: boolean;
+}
+
+/**
+ * Whether the BOOT discovery pass stops on the first file that fails to load
+ * (ADR-0112): strict outside debug, lenient in debug, and TINA4_STRICT_DISCOVER
+ * set to any value overrides that either way.
+ */
+export function strictDiscover(): boolean {
+  const raw = (process.env.TINA4_STRICT_DISCOVER ?? "").trim();
+  if (raw !== "") return isTruthy(raw);
+  return !isDebugMode();
+}
+
+/**
+ * Log a file that failed to load and write its marker. In a strict pass also
+ * throw DiscoveryError, so the boot stops instead of serving without it.
+ */
+export function discoveryFailure(kind: string, filePath: string, err: unknown, strict: boolean, label: string = filePath): void {
+  console.error(`  Error loading ${kind} ${label}:`, err);
+  recordBrokenImport(filePath, err instanceof Error ? err : new Error(String(err)));
+  if (strict) throw new DiscoveryError(filePath, err);
+}
 
 /**
  * A route file may export a boolean flag (`secure`, `noAuth`, `noCsrf`). Only a
@@ -42,7 +92,7 @@ const _seenMtimes = new Map<string, number>();
 /** The last directory passed to discoverRoutes() — used by rediscoverRoutes(). */
 let _lastRoutesDir = "";
 
-export async function discoverRoutes(routesDir: string): Promise<RouteDefinition[]> {
+export async function discoverRoutes(routesDir: string, options: DiscoverOptions = {}): Promise<RouteDefinition[]> {
   _lastRoutesDir = routesDir;
   const definitions: RouteDefinition[] = [];
   const files = walkDir(routesDir);
@@ -103,8 +153,7 @@ export async function discoverRoutes(routesDir: string): Promise<RouteDefinition
       _seenMtimes.set(filePath, currentMtime);
       registeredFromThisScan++;
     } catch (err) {
-      console.error(`  Error loading route ${relativePath}:`, err);
-      recordBrokenImport(filePath, err as Error);
+      discoveryFailure("route", filePath, err, options.strict === true, relativePath);
     }
   }
 
@@ -142,8 +191,9 @@ export function _resetRouteDiscovery(): void {
 }
 
 /**
- * Write a .broken sentinel so /health and the dev dashboard surface auto-discover
- * failures rather than swallowing them into a console line nobody reads.
+ * Write a data/.broken/discover_*.broken marker for a file that failed to load.
+ * A diagnostic record only: /health does not read it (ADR-0016), and outside
+ * debug the boot pass refuses to start instead (ADR-0112).
  */
 function recordBrokenImport(filePath: string, error: Error): void {
   try {

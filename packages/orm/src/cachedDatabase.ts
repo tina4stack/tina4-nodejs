@@ -516,6 +516,16 @@ export class CachedDatabaseAdapter implements DatabaseAdapter {
     return this.adapter.lastInsertId();
   }
 
+  /** Forward the connect hooks to the wrapped adapter (ADR-0110). */
+  useConnectHooks(hooks: import("./types.js").ConnectHook[]): void {
+    this.adapter.useConnectHooks?.(hooks);
+  }
+
+  /** The adapter this cache wraps. */
+  rawAdapter(): DatabaseAdapter {
+    return this.adapter;
+  }
+
   close(): void {
     CachedDatabaseAdapter.instances.delete(this);
     this.adapter.close();
