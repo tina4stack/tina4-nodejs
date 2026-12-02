@@ -751,16 +751,11 @@ async function main(): Promise<void> {
 
 // Run only when invoked as the entrypoint — importing this module (e.g. in a
 // test to inspect COMMANDS / buildCommandManifest) must NOT dispatch a command.
-/**
- * True when this file is the process entrypoint. Node resolves symlinks for the
- * main module, so `import.meta.url` is the real file while `process.argv[1]` is
- * the `node_modules/.bin/tina4nodejs` link; compare real paths or `npx` is a no-op.
- */
+// Node resolves symlinks for the main module, so compare argv[1]'s real path (npx runs the .bin link).
 export function isEntrypoint(url: string, argv1: string | undefined): boolean {
   if (!argv1) return false;
-  let real = argv1;
-  try { real = realpathSync(argv1); } catch { /* keep the literal path */ }
-  return url === pathToFileURL(real).href;
+  try { argv1 = realpathSync(argv1); } catch { /* keep the literal path */ }
+  return url === pathToFileURL(argv1).href;
 }
 
 if (isEntrypoint(import.meta.url, process.argv[1])) {
