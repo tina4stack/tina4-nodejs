@@ -14,7 +14,8 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 import { ANSI_DIALECT, POSTGRES_DIALECT } from "./sqlDialect.js";
 import { buildDelete, buildInsertRow, buildInsertRows, buildUpdate } from "./sqlCrud.js";
-import type { DatabaseAdapter, DatabaseResult, ColumnInfo, FieldDefinition } from "../types.js";
+import type { ConnectHook, DatabaseAdapter, DatabaseResult, ColumnInfo, FieldDefinition } from "../types.js";
+import { reconnectRetryEnabled, runConnectHooks } from "../reconnect.js";
 import { SQLTranslator } from "../sqlTranslator.js";
 import { connectTarget, connectTimeoutMillis, driverConnectTimeoutMillis, withConnectTimeout } from "../connectTimeout.js";
 
@@ -140,7 +141,16 @@ export class PostgresAdapter implements DatabaseAdapter {
         // (failover, idle reap, pg_terminate_backend). With no listener Node
         // throws it as an uncaught exception and crashes the process, so absorb
         // it and mark the link dead - the next statement rebuilds it (#236/#242).
-        (this.client as unknown as NodeJS.EventEmitter).on("error", () => { this.connectionIsDead = true; });
+        //
+        // Bound to THIS client: a late event from a client already replaced must
+        // not mark the new one dead. A drop learned here, before any statement
+        // failed, has not been reported to the caller (ADR-0110).
+        const client = this.client;
+        (client as unknown as NodeJS.EventEmitter).on("error", () => {
+          if (this.client !== client) return;
+          if (!this.connectionIsDead) this.droppedUnreported = true;
+          this.connectionIsDead = true;
+        });
         return this.client!.connect();
       },
       budgetMs,
@@ -170,10 +180,24 @@ export class PostgresAdapter implements DatabaseAdapter {
   // error surfaces. A reconnect that itself fails leaves the link dead (not null-
   // guarded away), so the NEXT statement retries and recovers once a server returns.
   private connectionIsDead = false;
+  /**
+   * The server dropped the link and pg reported it through its 'error' event,
+   * before any statement failed - so the caller has not heard about it.
+   */
+  private droppedUnreported = false;
 
   private isConnectionError(e: unknown): boolean {
     const msg = e instanceof Error ? e.message : String(e);
     return /connection terminated|terminating connection|server closed the connection|encountered a connection error|connection closed|not queryable|ECONNRESET|EPIPE|socket hang up/i.test(msg);
+  }
+
+  /** The owning Database's connect hooks, replayed after a reconnect (ADR-0110). */
+  private connectHooks: ConnectHook[] = [];
+  /** True from a reconnect until its connect hooks ran on the new connection. */
+  private hooksOwed = false;
+
+  useConnectHooks(hooks: ConnectHook[]): void {
+    this.connectHooks = hooks;
   }
 
   private async reconnect(): Promise<void> {
@@ -182,24 +206,82 @@ export class PostgresAdapter implements DatabaseAdapter {
     void Promise.resolve(this.client?.end()).catch(() => { /* already gone */ });
     this.client = null;
     this.connectionIsDead = false;
+    this.droppedUnreported = false;
+    this.hooksOwed = true;
     await this.connect(); // rebuilds this.client from the stored config
+    console.warn("  PostgreSQL connection was closed by the server - reconnected.");
+    await this.replayConnectHooks();
+  }
+
+  /**
+   * Run the connect hooks on a connection a reconnect just opened, before any
+   * statement runs on it: session state (SET, set_config) does not survive a
+   * reconnect otherwise (ADR-0110, tina4-python#337). A hook that fails drops
+   * the new connection again, so the next statement reconnects and replays them
+   * afresh instead of running on a session without its state.
+   */
+  private async replayConnectHooks(): Promise<void> {
+    if (!this.hooksOwed) return;
+    try {
+      await runConnectHooks(this, this.connectHooks);
+    } catch (err) {
+      void Promise.resolve(this.client?.end()).catch(() => { /* already gone */ });
+      this.client = null;
+      throw err;
+    }
+    this.hooksOwed = false;
+  }
+
+  /**
+   * The SERVER's transaction status from the last ReadyForQuery - a local read.
+   * A transaction opened with raw SQL ("BEGIN") leaves _inTransaction false but
+   * is not idle here, so a drop then is never retried alone (ADR-0110).
+   */
+  private serverIdle(): boolean {
+    const client = this.client as unknown as { getTransactionStatus?: () => string | null; _txStatus?: string | null } | null;
+    if (!client) return true;
+    const status = typeof client.getTransactionStatus === "function" ? client.getTransactionStatus() : client._txStatus;
+    return status === "I" || status === null || status === undefined;
   }
 
   private async ensureLiveConnection(): Promise<void> {
     if (!this._inTransaction && (this.client === null || this.connectionIsDead)) {
+      // A drop the caller never heard about (pg's 'error' event on an idle
+      // link) follows the same rule as one a statement hits (ADR-0110): with
+      // uncommitted work on the old link (a raw BEGIN), or with
+      // TINA4_DB_RECONNECT_RETRY=false, the link heals but this statement is
+      // not run, so it cannot run silently on a session without its state.
+      const unreported = this.droppedUnreported;
+      const idle = this.serverIdle();
       await this.reconnect();
+      if (unreported && (!idle || !reconnectRetryEnabled())) {
+        throw new Error(
+          "PostgreSQL connection was closed by the server; reconnected, but the statement was not run " +
+            (idle ? "(TINA4_DB_RECONNECT_RETRY=false)" : "(a transaction was open on the dropped connection)"),
+        );
+      }
     }
   }
 
   private async runQuery(sql: string, params?: unknown[]): Promise<import("pg").QueryResult> {
     await this.ensureLiveConnection();
     this.ensureConnected();
+    // Read before the statement: once the link is gone the status is unknown.
+    const idle = this.serverIdle();
     try {
       return await this.client!.query(sql, params);
     } catch (e) {
       if (!this.isConnectionError(e)) throw e;   // a genuine SQL error
       this.connectionIsDead = true;              // a later statement rebuilds the link
+      this.droppedUnreported = false;            // this error reaches the caller
       if (this._inTransaction) throw e;          // the caller owns the open transaction
+      if (!idle || !reconnectRetryEnabled()) {
+        // Uncommitted work went down with the old link (a raw BEGIN), or
+        // TINA4_DB_RECONNECT_RETRY=false: heal the link now, but the caller
+        // sees the error - nothing is re-run on its own (ADR-0110).
+        try { await this.reconnect(); } catch { /* the next statement retries the reconnect */ }
+        throw e;
+      }
       await this.reconnect();                    // nothing uncommitted: heal and retry once
       return await this.client!.query(sql, params);
     }

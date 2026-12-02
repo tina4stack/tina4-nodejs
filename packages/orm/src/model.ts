@@ -7,7 +7,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 */
 
 import { readdirSync, statSync } from "node:fs";
-import { join, extname } from "node:path";
+import { basename, join, extname } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { ModelDefinition, FieldDefinition, RelationshipDefinition } from "./types.js";
 
@@ -17,8 +17,21 @@ export interface DiscoveredModel {
   modelClass: any;
 }
 
-export async function discoverModels(modelsDir: string): Promise<DiscoveredModel[]> {
+export interface DiscoverModelsOptions {
+  /**
+   * Called for a model file that fails to load, in place of the default
+   * console line. The server's boot passes one that writes the broken-import
+   * marker and, in a strict pass (ADR-0112), throws to stop the boot - a throw
+   * from here propagates out of discoverModels.
+   */
+  onError?: (filePath: string, error: unknown) => void;
+}
+
+export async function discoverModels(modelsDir: string, options: DiscoverModelsOptions = {}): Promise<DiscoveredModel[]> {
   const models: DiscoveredModel[] = [];
+  const report = options.onError ?? ((filePath: string, err: unknown) => {
+    console.error(`  Error loading model ${basename(filePath)}:`, err);
+  });
   let files: string[];
 
   try {
@@ -63,7 +76,7 @@ export async function discoverModels(modelsDir: string): Promise<DiscoveredModel
 
       models.push({ definition, filePath, modelClass: ModelClass });
     } catch (err) {
-      console.error(`  Error loading model ${file}:`, err);
+      report(filePath, err);
     }
   }
 
