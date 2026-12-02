@@ -20,7 +20,7 @@ import { runSeeds } from "./commands/seed.js";
 import { queueCommand, QUEUE_FLAGS, QUEUE_SUBCOMMAND_NAMES } from "./commands/queue.js";
 import { buildImage } from "./commands/build.js";
 import { spawnSyncAllowingBatch } from "../../core/src/batchSpawn.js";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { findOnPath } from "./util.js";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -751,7 +751,19 @@ async function main(): Promise<void> {
 
 // Run only when invoked as the entrypoint — importing this module (e.g. in a
 // test to inspect COMMANDS / buildCommandManifest) must NOT dispatch a command.
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+/**
+ * True when this file is the process entrypoint. Node resolves symlinks for the
+ * main module, so `import.meta.url` is the real file while `process.argv[1]` is
+ * the `node_modules/.bin/tina4nodejs` link; compare real paths or `npx` is a no-op.
+ */
+export function isEntrypoint(url: string, argv1: string | undefined): boolean {
+  if (!argv1) return false;
+  let real = argv1;
+  try { real = realpathSync(argv1); } catch { /* keep the literal path */ }
+  return url === pathToFileURL(real).href;
+}
+
+if (isEntrypoint(import.meta.url, process.argv[1])) {
   main().catch((err) => {
     console.error(err);
     process.exit(1);
