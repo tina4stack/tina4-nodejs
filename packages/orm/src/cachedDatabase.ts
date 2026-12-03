@@ -119,6 +119,12 @@ export class CachedDatabaseAdapter implements DatabaseAdapter {
 
   constructor(adapter: DatabaseAdapter, options: CachedAdapterOptions = {}) {
     this.adapter = adapter;
+    // getTableColumns/addColumn are SQLite's legacy helpers. syncModels() and
+    // the tracking-table upgrade take the SQLite path when they exist, so the
+    // wrapper may only have them when the wrapped adapter does: always having
+    // them sent PostgreSQL/MySQL/MSSQL through a no-op that added no columns.
+    if (!adapter?.getTableColumns) this.getTableColumns = undefined;
+    if (!adapter?.addColumn) this.addColumn = undefined;
     this.identity = adapter?.cacheIdentity ?? "";
     this.cachePersistent = options.persistent ?? isTruthy(process.env.TINA4_DB_CACHE);
     // Request-scoped cache defaults to OFF (opt-in). A request-scoped cache

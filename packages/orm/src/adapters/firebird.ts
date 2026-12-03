@@ -927,7 +927,7 @@ function firebirdFieldTypeToString(typeCode: unknown): string {
   }
 }
 
-function fieldTypeToFirebird(def: FieldDefinition): string {
+export function fieldTypeToFirebird(def: FieldDefinition): string {
   if (def.primaryKey && def.autoIncrement) {
     return "INTEGER PRIMARY KEY";
   }
