@@ -6,6 +6,38 @@ number means the same thing everywhere.
 **The authoritative release notes for every shipped version live in the documentation:**
 https://tina4.com/nodejs/36-releases
 
+## 3.13.169 - 2026-12-02
+
+### Changed (behaviour changes, read before upgrading)
+
+- **Strict boot discovery (ADR-0112).** Outside `TINA4_DEBUG`, a file in `src/routes`, `src/orm` or `src/models` that fails to load now stops startup: the server names the file and exits 1 before listening, instead of serving without it. In the production cluster a worker reports the refusal to the primary, which stops the cluster and exits 1 rather than re-forking workers that fail again. `TINA4_STRICT_DISCOVER=false` restores the old behaviour; debug and re-discovery keep skip-and-log. `DiscoveryError` is exported (#244).
+- **Database URL query options are connection options (ADR-0113).** The query string no longer ends up in the database name and is passed to the driver. An option the engine cannot honour now fails at connect, naming the key and never the value, instead of being ignored: for example `?sslmode=prefer` on PostgreSQL. Honoured keys: PostgreSQL `sslmode` (`disable`, `require`, `verify-ca`, `verify-full`), `sslrootcert`, `application_name`; MySQL `charset`; SQL Server `encrypt`, `trustServerCertificate`; Firebird `charset`. `?sslmode=require` on PostgreSQL and MySQL now applies; before, the query was dropped and the connection was plain text. Firebird `?charset=` now reaches the driver (#249).
+- **Default connection pool of 10 (ADR-0074).** `TINA4_DB_POOL` unset now means 10 connections, opened as needed (one at rest). `0` keeps the single exclusive connection. SQLite always uses one connection. A single connection is lent exclusively (the ORM borrows it too), and a busy pool makes a borrower wait up to `TINA4_DB_POOL_TIMEOUT` seconds (default 30) before it fails with `DatabasePoolExhausted` (#247).
+- **Binary `Api` response bodies (ADR-0109).** A response body that is not valid UTF-8 comes back as a `Buffer` instead of a garbled string (#240).
+- **Docker base pinned.** The image and the `init` scaffold use `node:24-alpine3.23` (the scaffold was `node:22-alpine`) (#245).
+
+### Security
+
+- WebSocket connections are released when the peer closes its side, on every server path (`WebSocketServer`, the integrated server, the dev-reload channel), so a half-closed connection no longer stays counted (GHSA-fmhv-22fq-j3p4, high; #246).
+- New `TINA4_WS_MAX_CONNECTIONS` cap (default 10000): a connection past it is answered 503 before the handshake, and a closed connection frees its slot (#246).
+- New `TINA4_WS_MAX_FRAME_SIZE` limit (default 1 MiB): a frame whose declared length is over the limit, or a 64-bit length with the top bit set, is refused on its header before the payload is buffered. The connection is closed with a logged warning and the server keeps serving. A value that is not a positive whole number uses the default (#239).
+- An error raised after the response has started is logged and the response is ended, rather than a second status line being written, so the server keeps serving (GHSA-438h-c748-8274, medium; #250).
+- The value of a secret-valued URL option (`pass`, `pwd`, `passwd`, or any name containing `password`, `secret` or `token`) is masked wherever a connection URL is shown, and the dev MCP `env_list` masks values the same way (#251).
+
+### Added
+
+- `TINA4_SSO_VERIFY=jwks` verifies the ID token against the provider's JWKS (RS256 and ES256; `iss`, `aud`, `azp`, `exp`, `nbf` and `nonce` checked), so providers without an introspection endpoint such as Microsoft Entra ID work (ADR-0114). `TINA4_SSO_CLOCK_SKEW` (default 60) and `TINA4_SSO_JWKS_MAX_AGE` (default 3600) tune it; a token with no `kid` is accepted only when exactly one key fits. In introspection mode the UserInfo claims are merged only when their `sub` matches (#242).
+- `Database.addConnectHook(hook)` runs on every connection and is replayed after a PostgreSQL reconnect, before any statement. `TINA4_DB_RECONNECT_RETRY` (default true) can be set to false to surface a dropped connection instead of re-running the statement. A drop after a raw-SQL `BEGIN` no longer re-runs the failing statement alone and commits half the transaction (#244).
+- `generate route reports/sales` accepts a nested name. Every other generator that turns the name into an identifier refuses a nested name before writing anything, and a generate that fails part-way removes the files and folders it created (#248).
+
+### Fixed
+
+- `migrate()` on PostgreSQL created its tracking table with SQLite DDL when the app went through `initDatabase()`; the engine now comes from `getDatabaseType()` (#249).
+- AutoCrud `POST` answered 500 on MySQL and SQL Server because the engine was read from a class name; it now uses the engine's own insert syntax (#252).
+- `res.stream()` sends `Buffer` and `Uint8Array` chunks byte-for-byte, and the keep-alive heartbeat comment is only written on `text/event-stream` (#240).
+- A path parameter named `request`, `req`, `response` or `res` no longer replaces the handler's request or response argument (#240).
+- `npx tina4nodejs ...` runs the CLI when started through the npm bin symlink; it printed nothing and exited 0 before. Fixed by M1gael (#237).
+
 ## 3.13.167 - 2026-11-30
 
 ### Security
