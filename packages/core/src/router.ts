@@ -261,6 +261,8 @@ export interface RouteInfo {
   middleware: string[];
   cached: boolean;
   secure: boolean;
+  /** `.noAuth()` opt-out: the auth gate skips a route that is `secure` but `noAuth`. */
+  noAuth: boolean;
 }
 
 export class Router {
@@ -576,6 +578,7 @@ export class Router {
             typeof attached === "string" ? attached : (attached?.name || attached?.constructor?.name || "(anonymous)")),
           cached: route.cached ?? false,
           secure: route.secure ?? false,
+          noAuth: route.noAuth ?? false,
         });
       }
     }
