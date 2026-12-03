@@ -18,10 +18,10 @@ https://tina4.com/nodejs/36-releases
 
 ### Security
 
-- WebSocket connections are released when the peer closes its side, on every server path (`WebSocketServer`, the integrated server, the dev-reload channel), so a half-closed connection no longer stays counted (#246).
+- WebSocket connections are released when the peer closes its side, on every server path (`WebSocketServer`, the integrated server, the dev-reload channel), so a half-closed connection no longer stays counted (GHSA-fmhv-22fq-j3p4, high; #246).
 - New `TINA4_WS_MAX_CONNECTIONS` cap (default 10000): a connection past it is answered 503 before the handshake, and a closed connection frees its slot (#246).
 - New `TINA4_WS_MAX_FRAME_SIZE` limit (default 1 MiB): a frame whose declared length is over the limit, or a 64-bit length with the top bit set, is refused on its header before the payload is buffered. The connection is closed with a logged warning and the server keeps serving. A value that is not a positive whole number uses the default (#239).
-- An error raised after the response has started is logged and the response is ended, rather than a second status line being written (#250).
+- An error raised after the response has started is logged and the response is ended, rather than a second status line being written, so the server keeps serving (GHSA-438h-c748-8274, medium; #250).
 - The value of a secret-valued URL option (`pass`, `pwd`, `passwd`, or any name containing `password`, `secret` or `token`) is masked wherever a connection URL is shown, and the dev MCP `env_list` masks values the same way (#251).
 
 ### Added
