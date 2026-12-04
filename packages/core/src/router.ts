@@ -149,7 +149,11 @@ export class RouteRef {
     return this;
   }
 
-  /** Opt out of secure-by-default auth (for public write routes). */
+  /**
+   * Opt out of secure-by-default auth (for public write routes). A .role() or
+   * .can() guard on the same route still applies and still needs a token, in
+   * either order.
+   */
   noAuth(): this {
     for (const route of this.routes) route.noAuth = true;
     return this;
@@ -228,6 +232,8 @@ export interface RouteInfo {
   secure: boolean;
   /** `.noAuth()` opt-out: the auth gate skips a route that is `secure` but `noAuth`. */
   noAuth: boolean;
+  /** True when the route carries a `.role()` / `.can()` guard: it needs a token whatever `noAuth` says. */
+  guarded: boolean;
 }
 
 export class Router {
@@ -544,6 +550,7 @@ export class Router {
           cached: route.cached ?? false,
           secure: route.secure ?? false,
           noAuth: route.noAuth ?? false,
+          guarded: (route.requiredRoles?.length ?? 0) > 0 || (route.requiredPerms?.length ?? 0) > 0,
         });
       }
     }
