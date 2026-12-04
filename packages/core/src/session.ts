@@ -34,10 +34,14 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync, unlinkSync, readdirSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync, unlinkSync, readdirSync, renameSync, openSync, closeSync } from "node:fs";
 import { join } from "node:path";
 import { Log } from "./logger.js";
 import { isTruthy } from "./dotenv.js";
+import { isTrustedProxy } from "./trustedProxy.js";
+import { sessionTtl } from "./sessionTtl.js";
+
+export { sessionTtl } from "./sessionTtl.js";
 import { RespSessionHandler } from "./sessionHandlers/respSessionHandler.js";
 import { ValkeySessionHandler } from "./sessionHandlers/valkeyHandler.js";
 import { MemcachedSessionHandler } from "./sessionHandlers/memcachedHandler.js";
@@ -190,6 +194,26 @@ export interface SessionHandler {
 
 // ── File Session Handler ──────────────────────────────────────────
 
+/**
+ * On Windows a record can be briefly unopenable while a save renames its
+ * replacement into place. A permission error there is tried again, 10 ms
+ * apart, for about a second before it is reported. POSIX has no such window.
+ */
+const WINDOWS_RETRIES = process.platform === "win32" ? 99 : 0;
+const RETRY_CODES = new Set(["EPERM", "EACCES", "EBUSY"]);
+
+function retryingOnWindows<T>(action: () => T): T {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return action();
+    } catch (err) {
+      if (attempt >= WINDOWS_RETRIES || !RETRY_CODES.has((err as NodeJS.ErrnoException).code ?? "")) throw err;
+      const until = Date.now() + 10;
+      while (Date.now() < until) { /* synchronous store: wait in place */ }
+    }
+  }
+}
+
 export class FileSessionHandler implements SessionHandler {
   private storagePath: string;
 
@@ -241,9 +265,18 @@ export class FileSessionHandler implements SessionHandler {
 
   read(sessionId: string): SessionData | null {
     const filePath = this.filePath(sessionId);
+    if (!existsSync(filePath)) return null;
+    let raw: string;
     try {
-      if (!existsSync(filePath)) return null;
-      const raw = readFileSync(filePath, "utf-8");
+      raw = retryingOnWindows(() => readFileSync(filePath, "utf-8"));
+    } catch (err) {
+      // Removed since the check: no such session. Anything else is a record
+      // that is there and could not be read: a failed read, so the request
+      // neither ends the session nor takes the client's id.
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw err;
+    }
+    try {
       const wrapper = JSON.parse(raw);
       // Check expiry
       if (wrapper._expires && wrapper._expires > 0 && Date.now() / 1000 > wrapper._expires) {
@@ -256,11 +289,28 @@ export class FileSessionHandler implements SessionHandler {
     }
   }
 
+  /**
+   * The record is written whole to a temporary file beside it and renamed into
+   * place, so a request reading the session while another process saves it
+   * sees the old record or the new one, never a half-written file. Written in
+   * place, a reader could catch the file empty or half-written and take it for
+   * no session at all, which ended the session for that request. A record the
+   * operator made read-only is still refused, as the in-place write refused
+   * it: the rename alone would replace it.
+   */
   write(sessionId: string, data: SessionData, ttl: number = 0): void {
     this.ensureDir();
     const expires = ttl > 0 ? Math.floor(Date.now() / 1000) + ttl : 0;
     const wrapper = { _data: data, _expires: expires };
-    writeFileSync(this.filePath(sessionId), JSON.stringify(wrapper), "utf-8");
+    const target = this.filePath(sessionId);
+    if (existsSync(target)) closeSync(retryingOnWindows(() => openSync(target, "r+")));
+    const tmp = `${target}.${randomBytes(6).toString("hex")}.tmp`;
+    writeFileSync(tmp, JSON.stringify(wrapper), "utf-8");
+    try {
+      retryingOnWindows(() => renameSync(tmp, target));
+    } finally {
+      try { if (existsSync(tmp)) unlinkSync(tmp); } catch { /* best effort */ }
+    }
   }
 
   destroy(sessionId: string): void {
@@ -421,8 +471,7 @@ export class Session {
         ?? "file",
     );
 
-    this.ttl = config?.ttl
-      ?? (process.env.TINA4_SESSION_TTL ? parseInt(process.env.TINA4_SESSION_TTL, 10) : 3600);
+    this.ttl = config?.ttl ?? sessionTtl();
 
     this.strict = isTruthy(process.env.TINA4_SESSION_STRICT);
 
@@ -572,21 +621,14 @@ export class Session {
       sessionId = undefined;
     }
     if (sessionId) {
+      // A read that FAILED confirms nothing, so the id is not adopted then
+      // either: a fresh one is minted below. That logs nobody out during an
+      // outage: a fresh session gets no cookie unless it is stored
+      // (isStored()), so the browser keeps its real cookie and resumes once the
+      // store answers. Adopting the id let a save later in the request write
+      // under an id the client chose, and write a near-empty record over the
+      // user's real one.
       const loaded = this.safeRead(sessionId);
-      if (!loaded && this.lastReadFailed) {
-        // The store did not ANSWER. That is not evidence the id is unknown, so
-        // keep it and degrade to an empty session rather than rotating.
-        this.sessionId = sessionId;
-        const now = Math.floor(Date.now() / 1000);
-        this.data = { _created: now, _accessed: now };
-        this.dirty = false;
-        // Not a record this request has seen, so its first save writes whole.
-        this.stored = false;
-        this.loaded = new Map();
-        this.cleared = false;
-        this.ended = false;
-        return sessionId;
-      }
       if (loaded) {
         // Expiry is the HANDLER's job, and it is decided from the record's own
         // absolute deadline. There used to be a SECOND, relative check here —
@@ -605,9 +647,10 @@ export class Session {
         this.data = loaded;
         this.data._accessed = now;
         this.dirty = false;
-        // Refresh the accessed timestamp; a write failure here is logged but
-        // must not abort the resume — the request still serves.
-        this.safeWrite(this.sessionId, this.data, this.ttl);
+        // Nothing is written here. A write at the start put back the record as
+        // this request loaded it, over whatever another request saved in the
+        // meantime. The save at the end of the request re-stamps the deadline
+        // with the merged record (ADR-0087).
         this.stored = true;
         this.loaded = fingerprints(this.data);
         this.cleared = false;
@@ -802,6 +845,10 @@ export class Session {
    * anything in it (deleting a key it never had, clear(), regenerate() on an
    * empty session) leave it fresh: a record with no data is not a session.
    */
+  isStored(): boolean {
+    return this.sessionId !== null && this.stored;
+  }
+
   isFresh(): boolean {
     if (this.stored) return false;
     return !this.data || Object.keys(this.data).every((k) => k === "_created" || k === "_accessed");
@@ -822,6 +869,7 @@ export class Session {
    *   TINA4_SESSION_SAMESITE  — SameSite attribute (default: "Lax")
    *   TINA4_SESSION_HTTPONLY  — emit HttpOnly (default: true)
    *   TINA4_SESSION_SECURE    — emit Secure (default: false)
+   *   TINA4_SESSION_TTL       — Max-Age (default: 3600; 0 sends none)
    */
   cookieHeader(cookieName?: string): string {
     return buildSessionCookie(this.sessionId, this.ttl, cookieName);
@@ -941,10 +989,11 @@ export class Session {
  * actually used; a chain of proxies appends each hop ("https, http") and the
  * FIRST is the client-facing one, which is the scheme the browser used.
  *
- * Parity with PHP `Request::isSecureScheme` (tina4-php#175). Spoofable when the
- * app is directly reachable, but the failure mode is self-limiting: a spoofed
- * `https` only makes the cookie MORE restrictive, and `request.ts` already
- * trusts the same header for URL construction — honouring it here is consistent.
+ * Parity with PHP `Request::isSecureScheme` (tina4-php#175). The caller passes
+ * `forwardedProto` only when the peer is a proxy listed in
+ * TINA4_TRUSTED_PROXIES (see sessionCookieToSend), the same gate request.ts
+ * applies for URL construction; a header any other client sent never turns
+ * Secure on or off.
  *
  * @param forwardedProto Raw `x-forwarded-proto` value (or a resolved scheme like
  *                       "https"/"http"); "" / undefined means "absent".
@@ -1037,34 +1086,55 @@ export function buildSessionCookie(
   if (httpOnly) parts.push("HttpOnly");
   parts.push(`SameSite=${sameSite}`);
   if (secure) parts.push("Secure");
-  parts.push(`Max-Age=${ttl}`);
+  // A lifetime of 0 never expires: no Max-Age, so the browser keeps the cookie
+  // until it closes. Max-Age=0 would delete it at once. A negative ttl asks for
+  // the cookie to be dropped (Max-Age=0).
+  if (ttl > 0) parts.push(`Max-Age=${ttl}`);
+  else if (ttl < 0) parts.push("Max-Age=0");
   return parts.join("; ");
 }
 
 /**
- * The Set-Cookie value that hands the client this request's session, or null
- * when none is owed: the client already holds the id, headers have gone out, or
- * the session is fresh. A fresh session (only an id: minted for this request
- * and holding no data) was not stored, so a cookie for it would name nothing:
- * the next request could not resume it and would be handed another one.
+ * The Set-Cookie value for this request's session: its cookie when the store
+ * holds it, an expired cookie when the request ended the session its cookie
+ * named, or null when none is owed (headers have gone out, or the session is
+ * not stored: a cookie for it would name nothing).
  */
 export function sessionCookieToSend(
-  sess: { isFresh(): boolean },
+  sess: { isFresh(): boolean; isStored?(): boolean },
   existingSid: string | undefined,
   rawReq: { headers: Record<string, string | string[] | undefined>; socket?: unknown },
   rawRes: { headersSent: boolean },
 ): string | null {
+  if (rawRes.headersSent) return null;
   const newSid = (sess as any).sessionId ?? (sess as any).getSessionId?.();
-  if (!newSid || newSid === existingSid || sess.isFresh() || rawRes.headersSent) return null;
-  const ttl = parseInt(process.env.TINA4_SESSION_TTL ?? "3600", 10);
-  // Thread the client's real scheme in so an HTTPS deploy behind a
-  // TLS-terminating proxy ships the session cookie with `Secure`
-  // (nodejs#34). `x-forwarded-proto` is the same header request.ts trusts
-  // for URL construction; native socket TLS is the fallback.
+  // The client's real scheme, so an HTTPS deploy behind a TLS-terminating
+  // proxy ships the session cookie with `Secure` (nodejs#34).
+  // `x-forwarded-proto` counts only from a proxy listed in
+  // TINA4_TRUSTED_PROXIES, the same gate request.ts applies for URL
+  // construction; otherwise the socket decides. Behind a TLS proxy that is not
+  // listed, TINA4_SESSION_SECURE=true forces Secure on.
+  const socket = rawReq.socket as { encrypted?: boolean; remoteAddress?: string } | undefined;
   const xfProto = rawReq.headers["x-forwarded-proto"];
-  const forwardedProto = Array.isArray(xfProto) ? xfProto[0] : xfProto;
-  const socketEncrypted = (rawReq.socket as { encrypted?: boolean } | undefined)?.encrypted === true;
-  return buildSessionCookie(newSid, ttl, undefined, forwardedProto, socketEncrypted);
+  const forwardedProto = isTrustedProxy(socket?.remoteAddress ?? "")
+    ? (Array.isArray(xfProto) ? xfProto[0] : xfProto)
+    : undefined;
+  const socketEncrypted = socket?.encrypted === true;
+  if (newSid) {
+    // Every response for a session the store holds carries its cookie, the
+    // same id included: the save just moved the stored deadline forward and
+    // the cookie's Max-Age moves with it. Sent only when the id changed, the
+    // browser dropped the cookie one TINA4_SESSION_TTL after the first visit
+    // while the server still held the session. A session the store does not
+    // hold (never written, or its write failed during an outage) gets none.
+    const stored = typeof sess.isStored === "function" ? sess.isStored() : !sess.isFresh();
+    return stored ? buildSessionCookie(newSid, sessionTtl(), undefined, forwardedProto, socketEncrypted) : null;
+  }
+  // The request ended the session its cookie named (destroy(), or a save that
+  // found another request had ended it): an expired cookie, so the browser
+  // stops presenting the dead id.
+  if (existingSid) return buildSessionCookie("", -1, undefined, forwardedProto, socketEncrypted);
+  return null;
 }
 
 // ── Form-token session (CSRF binding) ─────────────────────────────────

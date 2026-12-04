@@ -456,11 +456,14 @@ test("authenticate request api key payload shape is uniform", (check) => {
   }
 });
 
-test("backend outage does not rotate the session id", (check) => {
-  // An unreachable backend must DEGRADE, never rotate. Strict mode discards an
-  // id the store does not KNOW; a store that does not ANSWER is not evidence of
-  // that, and treating it as such rotates the id on every request for the whole
-  // outage - logging every user out over a blip and orphaning their sessions.
+test("backend outage never adopts the cookie id and keeps the browser cookie", (check) => {
+  // An unreachable backend DEGRADES: the cookie's id is adopted only when the
+  // store confirms it, and a store that does not ANSWER confirms nothing, so the
+  // request runs with an empty session under a fresh id. That fresh session
+  // gets no cookie while its write fails (isStored()), so the browser keeps the
+  // cookie it holds and resumes once the store answers: nobody is logged out
+  // over a blip. Adopting the id let a save later in the request write under an
+  // id the client chose.
   // A REAL handler whose backend is down: it throws, exactly as the shipped
   // Redis/Valkey/Mongo handlers do on an unreachable server. No doubles.
   const downBackend = {
@@ -477,9 +480,14 @@ test("backend outage does not rotate the session id", (check) => {
     seen.push(s.start(supplied));
   }
   check(
-    seen.every((id) => id === supplied),
-    `session id rotated during a backend outage: ${JSON.stringify(seen)}`,
+    !seen.includes(supplied),
+    `an id the store did not confirm was adopted: ${JSON.stringify(seen)}`,
   );
+  const during = new Session("file");
+  during.setHandler(downBackend as never);
+  during.start(supplied);
+  during.set("theme", "dark");
+  check(!during.isStored(), "a session whose write failed must get no cookie");
 
   // Negative half: a HEALTHY store that genuinely has no such session must
   // still discard the id, or strict mode has been disabled rather than fixed.
