@@ -130,6 +130,21 @@ export function tokenLifetimeMinutes(): number {
 }
 
 /**
+ * A requested lifetime in minutes, or the configured default: 0 (or a value
+ * that is not a number) means tokenLifetimeMinutes(), and a negative lifetime
+ * falls back to it too, reported once. A token is never minted without exp,
+ * and never minted already expired by accident.
+ */
+function effectiveLifetime(minutes: number): number {
+  if (Number.isFinite(minutes) && minutes > 0) return minutes;
+  if (minutes < 0 && !_reportedBadLifetimes.has(`expiresIn=${minutes}`)) {
+    _reportedBadLifetimes.add(`expiresIn=${minutes}`);
+    void _logWarning(`Auth: a token lifetime of ${minutes} minutes is not positive; the configured default lifetime is used instead.`);
+  }
+  return tokenLifetimeMinutes();
+}
+
+/**
  * The token from an `Authorization: Bearer <token>` value, or null. The scheme
  * name is matched without regard to case (RFC 9110 s11.1) and blanks around the
  * scheme and the token are ignored, so `bearer x`, `BEARER x` and `Bearer  x`
@@ -465,9 +480,9 @@ function base64urlDecode(str: string): Buffer {
  *
  * @param payload          - Claims to encode (e.g. `{ userId: 1, role: "admin" }`)
  * @param secretOrExpiresIn - Signing secret string, OR expiresIn number in MINUTES (back-compat with old 2-arg form)
- * @param expiresIn         - Lifetime in MINUTES; omitted = TINA4_TOKEN_EXPIRES_IN, then TINA4_TOKEN_LIMIT, then 60.
- *                            Every token carries `exp`: a lifetime of 0 or less gives a token that has already
- *                            expired. Only used when secret is a string.
+ * @param expiresIn         - Lifetime in MINUTES; omitted or 0 = TINA4_TOKEN_EXPIRES_IN, then TINA4_TOKEN_LIMIT,
+ *                            then 60. A negative lifetime falls back to that default too, with one warning.
+ *                            Every token carries `exp`. Only used when secret is a string.
  * @param algorithm         - Overrides TINA4_JWT_ALGORITHM for this call.
  * @returns Signed JWT string: header.payload.signature
  * @throws When the resolved algorithm is not one Tina4 can sign.
@@ -486,8 +501,9 @@ export function getToken(
     resolvedExpiresIn = secretOrExpiresIn;
   } else {
     resolvedSecret = secretOrExpiresIn ?? process.env.TINA4_SECRET ?? "";
-    resolvedExpiresIn = expiresIn ?? tokenLifetimeMinutes();
+    resolvedExpiresIn = expiresIn ?? 0;
   }
+  resolvedExpiresIn = effectiveLifetime(resolvedExpiresIn);
 
   if (!resolvedSecret) {
     _warnBlankSecret();
@@ -776,7 +792,7 @@ export function refreshToken(
   // issues a FreshToken only for an identity token. ADR-0079 s1.
   // Strip standard timing claims so getToken sets fresh ones
   const { iat: _iat, exp: _exp, ...claims } = payload;
-  return getToken(claims, expiresIn ?? tokenLifetimeMinutes());
+  return getToken(claims, expiresIn ?? 0);
 }
 
 // ── Request Authentication ───────────────────────────────────────

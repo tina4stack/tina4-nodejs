@@ -214,7 +214,7 @@ Max upload size: `TINA4_MAX_UPLOAD_SIZE` env var (default 10MB).
 ```typescript
 // expiresIn is in MINUTES; omitted = TINA4_TOKEN_EXPIRES_IN, then TINA4_TOKEN_LIMIT, then 60
 // (one rule for every helper and for Frond form tokens; a bad setting falls back to 60).
-// Every token carries exp: a lifetime of 0 or less gives a token that has already expired.
+// Every token carries exp: a lifetime of 0 means that default; a negative one falls back to it (one warning).
 // Reads TINA4_SECRET from env if not passed.
 getToken(payload, secret?, expiresIn?): string
 validToken(token, secret?): Record | null  // JSON-object payloads only; also accepts a form token

@@ -72,12 +72,14 @@ export function enforceRouteAuth(
 
   // Token slots in priority order: Bearer header, body formToken (frond.js
   // puts the auth token it received as a FreshToken there), session token.
-  // The first slot that holds a token decides: a token that fails verification
-  // is a 401, even when a later slot holds a valid one (a credential that is
-  // presented and fails is never skipped in favour of another). The one
-  // exception is a VALID Frond form token (`type: "form"`): it proves where a
-  // write came from, not who sent it, so it is skipped and the search moves on
-  // (ADR-0079 s1).
+  // A Bearer token that fails verification is always a 401, even when the body,
+  // the session or a live SSO session would authenticate the request: a
+  // credential that is presented and fails is never skipped in favour of
+  // another. A VALID Frond form token (`type: "form"`) proves where a write came
+  // from, not who sent it, so it is skipped and the search moves on (ADR-0079
+  // s1). The body slot carries form tokens, so a body token that FAILS (an
+  // expired or invalid form token) is skipped too, as if no body token had
+  // been sent (ADR-0079 s1.3).
   const unauthorized: AuthReject = { status: 401, message: "Unauthorized" };
   const headerToken = bearerFromHeader(req.headers.authorization);
 
@@ -108,8 +110,8 @@ export function enforceRouteAuth(
   // Priority 2: formToken from request body
   if (!accepted.payload) {
     const bodyToken = (req.body as Record<string, unknown>)?.formToken;
-    if (typeof bodyToken === "string" && bodyToken !== "" && judge(bodyToken, "body") === "fail") {
-      return unauthorized;
+    if (typeof bodyToken === "string" && bodyToken !== "") {
+      judge(bodyToken, "body"); // "fail" and "skip" both move on (ADR-0079 s1.3)
     }
   }
 

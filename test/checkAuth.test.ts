@@ -39,6 +39,7 @@ import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getToken, validToken, getPayload } from "../packages/core/src/auth.ts";
+import { expiredToken } from "./_expiredToken.ts";
 import { startServer } from "../packages/core/src/index.ts";
 import { Session, sessionCookieName } from "../packages/core/src/session.ts";
 
@@ -190,7 +191,7 @@ try {
     assert("Invalid Bearer header returns a real 401", r.status === 401, `status=${r.status}`);
   }
   {
-    const expired = getToken({ userId: 1 }, -1);
+    const expired = expiredToken({ userId: 1 });
     const r = await request(PORT, "GET", "/api/secure", { Authorization: `Bearer ${expired}` });
     assert("Expired Bearer header returns a real 401", r.status === 401, `status=${r.status}`);
   }
@@ -224,7 +225,7 @@ try {
     assert("Invalid body formToken returns a real 401", r.status === 401, `status=${r.status}`);
   }
   {
-    const expired = getToken({ userId: 1 }, -1);
+    const expired = expiredToken({ userId: 1 });
     const r = await postJson(PORT, "/api/secure", { formToken: expired });
     assert("Expired body formToken returns a real 401", r.status === 401, `status=${r.status}`);
   }
@@ -270,7 +271,7 @@ try {
 
     // An expired JWT genuinely stored in the real store.
     {
-      const expired = getToken({ userId: 1 }, -1);
+      const expired = expiredToken({ userId: 1 });
       const writer = new Session();
       const sid = writer.start();
       writer.set("token", expired);

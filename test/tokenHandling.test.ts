@@ -12,10 +12,12 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  *
  *   - TINA4_API_KEY sent as Bearer opens a secured route with no user attached;
  *     a role guard still refuses it.
- *   - A token that is presented and fails verification is a 401, even when a
- *     later slot (body formToken, session) holds a valid one.
- *   - Every token the framework mints carries exp; a lifetime of 0 or less
- *     expires at once.
+ *   - A Bearer token that is presented and fails verification is a 401, even
+ *     next to a valid session or a live SSO session. The body slot is the one
+ *     carve-out (ADR-0079 s1.3): a body token that fails (an expired or invalid
+ *     form token) is skipped, as if no body token had been sent.
+ *   - Every token the framework mints carries exp; a lifetime of 0 means the
+ *     configured default, and a negative one falls back to it.
  *   - One lifetime rule for every helper: the argument (minutes), else
  *     TINA4_TOKEN_EXPIRES_IN, else TINA4_TOKEN_LIMIT, else 60. A setting that is
  *     not a positive whole number falls back to 60.
@@ -33,6 +35,7 @@ import {
   authMiddleware, hashPassword, checkPassword,
 } from "../packages/core/src/index.ts";
 import { Frond } from "../packages/frond/src/index.ts";
+import { expiredToken } from "./_expiredToken.ts";
 
 const SECRET = "token-handling-secret-0123456789abcdef";
 const API_KEY = "A".repeat(40);
@@ -77,6 +80,15 @@ defaultRouter.get("/tok/login", async (req: any, res: any) => {
   req.session.set("token", getToken({ sub: "u1" }));
   return res.json({ ok: true });
 });
+defaultRouter.get("/tok/sso-login", async (req: any, res: any) => {
+  // A live provider-verified identity, as the SSO callback stores it.
+  req.session.set("_tina4_sso", { identity: { issuer: "https://id.test", subject: "s1" }, expires_at: 0 });
+  return res.json({ ok: true });
+});
+const cookieFrom = (r: any): string => {
+  const raw = r.headers["set-cookie"] ?? r.headers["Set-Cookie"] ?? "";
+  return String(Array.isArray(raw) ? raw[0] : raw).split(";")[0];
+};
 
 async function run(): Promise<void> {
   const client = new TestClient();
@@ -99,25 +111,37 @@ async function run(): Promise<void> {
   const token = getToken({ sub: "u1" });
   r = await client.post("/tok/write", { json: { formToken: token }, headers: bearer("not-a-token") });
   check("invalid Bearer + valid body token is 401", r.status === 401, `got ${r.status}`);
-  const login = await client.get("/tok/login");
-  const raw = login.headers["set-cookie"] ?? "";
-  const cookie = String(Array.isArray(raw) ? raw[0] : raw).split(";")[0];
+  const cookie = cookieFrom(await client.get("/tok/login"));
   r = await client.post("/tok/write", { json: {}, headers: { Cookie: cookie } });
   check("session alone authenticates (control)", r.status === 200, `got ${r.status}`);
   r = await client.post("/tok/write", { json: {}, headers: { ...bearer("not-a-token"), Cookie: cookie } });
   check("invalid Bearer + valid session is 401", r.status === 401, `got ${r.status}`);
+  const ssoCookie = cookieFrom(await client.get("/tok/sso-login"));
+  r = await client.post("/tok/write", { json: {}, headers: { Cookie: ssoCookie } });
+  check("live SSO session alone authenticates (control)", r.status === 200, `got ${r.status}`);
+  r = await client.post("/tok/write", { json: {}, headers: { ...bearer("not-a-token"), Cookie: ssoCookie } });
+  check("invalid Bearer + live SSO session is 401", r.status === 401, `got ${r.status}`);
+  const staleForm = expiredToken({ type: "form", nonce: "n" });
+  check("the stale form token really is expired", validToken(staleForm) === null);
+  r = await client.post("/tok/write", { json: { formToken: staleForm }, headers: { Cookie: cookie } });
+  check("expired form token in the body + valid session is 200", r.status === 200, `got ${r.status}`);
   r = await client.post("/tok/write", { json: { formToken: "not-a-token" }, headers: { Cookie: cookie } });
-  check("invalid body token + valid session is 401", r.status === 401, `got ${r.status}`);
+  check("invalid body token + valid session is 200", r.status === 200, `got ${r.status}`);
+  r = await client.post("/tok/write", { json: { formToken: "not-a-token" } });
+  check("invalid body token alone is still 401", r.status === 401, `got ${r.status}`);
   r = await client.post("/tok/write", { json: { formToken: getToken({ type: "form", nonce: "n" }) }, headers: { Cookie: cookie } });
   check("a valid form token in the body still falls through to the session", r.status === 200, `got ${r.status}`);
 
   // ── Every minted token expires ─────────────────────────────────
   for (const lt of [0, -1]) {
     const t = getToken({ sub: "u1" }, SECRET, lt);
-    check(`lifetime ${lt}: exp is stamped`, "exp" in claims(t));
-    check(`lifetime ${lt}: token is already expired`, validToken(t) === null);
+    check(`lifetime ${lt}: the configured default (60 minutes)`, lifetime(t) === 3600, String(lifetime(t)));
     r = await client.get("/tok/secure", { headers: bearer(t) });
-    check(`lifetime ${lt}: gate refuses it`, r.status === 401, `got ${r.status}`);
+    check(`lifetime ${lt}: gate accepts it`, r.status === 200, `got ${r.status}`);
+    withEnv("TINA4_TOKEN_EXPIRES_IN", "5", () => {
+      check(`lifetime ${lt}: follows TINA4_TOKEN_EXPIRES_IN`, lifetime(getToken({ sub: "u1" }, SECRET, lt)) === 300
+        && lifetime(getToken({ sub: "u1" }, lt)) === 300 && lifetime(refreshToken(getToken({ sub: "u1" }), lt)!) === 300);
+    });
   }
 
   // ── One lifetime rule for every helper ─────────────────────────
