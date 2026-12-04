@@ -23,7 +23,11 @@ import { randomBytes } from "node:crypto";
 import { Mqtt } from "../packages/core/src/mqtt.ts";
 import { exitOnceDrained } from "../packages/core/src/server.ts";
 
-const BROKER = "mqtt://127.0.0.1:1883";
+// The canonical coordinate (ADR-0038), CI's anonymous Mosquitto as the fallback.
+const BROKER = process.env.TINA4_TEST_MQTT_URL || "mqtt://127.0.0.1:1883";
+const BROKER_AT = new URL(BROKER.replace(/^mqtt:/, "http:"));
+const BROKER_HOST = BROKER_AT.hostname;
+const BROKER_PORT = Number(BROKER_AT.port || 1883);
 
 let pass = 0;
 let fail = 0;
@@ -40,7 +44,7 @@ function assert(name: string, condition: boolean, detail = ""): void {
 
 function brokerUp(): Promise<boolean> {
   return new Promise((resolve) => {
-    const sock = net.createConnection({ host: "127.0.0.1", port: 1883 });
+    const sock = net.createConnection({ host: BROKER_HOST, port: BROKER_PORT });
     const done = (up: boolean) => {
       sock.removeAllListeners();
       sock.destroy();
@@ -55,7 +59,7 @@ function brokerUp(): Promise<boolean> {
 
 async function main(): Promise<void> {
   if (!(await brokerUp())) {
-    console.log("  \x1b[33mSKIP\x1b[0m MQTT session tests (no MQTT broker on 127.0.0.1:1883)");
+    console.log(`  \x1b[33mSKIP\x1b[0m MQTT session tests (no MQTT broker on ${BROKER_HOST}:${BROKER_PORT})`);
     console.log(`\n  Results: \x1b[32m${pass} passed\x1b[0m, \x1b[31m${fail} failed\x1b[0m`);
     process.exit(0);
   }
