@@ -10,7 +10,7 @@ import type { RouteHandler, RouteDefinition, RouteMeta, Middleware, MiddlewareSp
 import { trimSlashes, rtrimSlashes } from "./slashTrim.js";
 import { isTruthy } from "./dotenv.js";
 import { MiddlewareRunner, isMiddlewareClass } from "./middleware.js";
-import { decodePercent, matchablePath } from "./routePath.js";
+import { decodePercent, matchablePath } from "./request.js";
 
 /**
  * Whether `TINA4_TRAILING_SLASH_REDIRECT` is enabled.
@@ -49,7 +49,7 @@ function coerceParam(raw: string, type: string | undefined): string | number {
   }
 }
 
-// How a request path is decoded before it is matched lives in routePath.ts, so
+// How a request path is decoded before it is matched lives in request.ts, so
 // the request object (request.path) and the router decode with ONE function.
 export { decodePercent, matchablePath };
 

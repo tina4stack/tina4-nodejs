@@ -12,7 +12,6 @@ import { dirname, join } from "node:path";
 import type { Tina4Request, UploadedFile } from "./types.js";
 import { resolveClientIp, isTrustedProxy } from "./trustedProxy.js";
 import { Log } from "./logger.js";
-import { matchablePath } from "./routePath.js";
 
 /**
  * Wrap Node's `IncomingHttpHeaders` in a Proxy so mixed-case lookups
@@ -48,6 +47,54 @@ export function makeCaseInsensitiveHeaders(
  * this function still see the real (readonly) `Tina4Request` shape
  * (REQ-IMMUTABILITY-DIVERGE, 3.13.99). */
 type Writable<T> = { -readonly [K in keyof T]: T[K] };
+
+// How a request path is decoded before it is matched. It lives beside the
+// request so `req.path` and the router (which imports it from here) decode
+// with ONE function.
+
+/**
+ * The two escapes that stay encoded while a path is matched: an encoded "/"
+ * must stay inside its segment (`/f/a%2Fb` is ONE segment, so it can never
+ * reach `/f/{x}/{y}`), and an encoded "%" must not become the start of a new
+ * escape (`%252F` is the text `%2F`, never a slash).
+ */
+const KEPT_ESCAPES = /(%2[fF]|%25)/;
+
+/** A run of one or more percent-escapes, decoded together as UTF-8. */
+const ESCAPE_RUN = /(?:%[0-9A-Fa-f]{2})+/g;
+
+/**
+ * Decode every well-formed percent-escape in `text` as UTF-8. Never throws:
+ * an invalid UTF-8 sequence becomes U+FFFD and a malformed escape ("%A",
+ * "%zz") stays as written. "+" is a literal plus in a path, never a space.
+ * Same result as Python's `unquote` / PHP's `rawurldecode`.
+ */
+export function decodePercent(text: string): string {
+  if (!text.includes("%")) return text;
+  return text.replace(ESCAPE_RUN, (run) => Buffer.from(run.replace(/%/g, ""), "hex").toString("utf8"));
+}
+
+/**
+ * The form of a request path that route patterns are matched against.
+ *
+ * `path` is the path as the URL parser left it, still percent-encoded. Every
+ * escape is decoded EXCEPT %2F and %25, so a literal route reads naturally
+ * (`/caf%C3%A9` reaches `/café`, `/two%20words` reaches `/two words`) while an
+ * encoded slash can never cross a segment boundary. Each captured parameter
+ * is then decoded exactly once by {@link decodePercent}. Same rule as
+ * tina4-php and tina4-python.
+ *
+ * `Tina4Request.path` holds this same value (decoded once from the path as
+ * sent), so a middleware that decides by path reads exactly the path the
+ * router matches. It is never decoded a second time.
+ */
+export function matchablePath(path: string): string {
+  if (!path.includes("%")) return path;
+  return path
+    .split(KEPT_ESCAPES)
+    .map((piece, i) => (i % 2 ? piece : decodePercent(piece)))
+    .join("");
+}
 
 export function createRequest(req: IncomingMessage): Tina4Request {
   const tReq = req as Tina4Request;
