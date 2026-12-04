@@ -42,7 +42,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 import { TSX_CLI } from "./_portableSpawn.ts";
-import { sessionTtl } from "../packages/core/src/sessionTtl.ts";
+import { sessionTtl } from "../packages/core/src/session.ts";
 
 let pass = 0;
 let fail = 0;

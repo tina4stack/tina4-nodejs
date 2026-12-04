@@ -38,7 +38,6 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 import { createHash } from "node:crypto";
 import type { SessionHandler } from "../session.js";
 import { syncTextCommand } from "./syncSocket.js";
-import { sessionTtl } from "../sessionTtl.js";
 
 interface SessionData {
   _created: number;
@@ -86,7 +85,10 @@ export class MemcachedSessionHandler implements SessionHandler {
         ? parseInt(process.env.TINA4_SESSION_MEMCACHED_PORT, 10)
         : 11211);
     this.prefix = config?.prefix ?? process.env.TINA4_SESSION_MEMCACHED_PREFIX ?? "tina4:session:";
-    this.ttl = config?.ttl ?? sessionTtl();
+    // The same rule as sessionTtl() in session.ts (which passes its own ttl on
+    // every write): a whole number of 0 or more, else 3600.
+    const rawTtl = (process.env.TINA4_SESSION_TTL ?? "").trim();
+    this.ttl = config?.ttl ?? (/^\d+$/.test(rawTtl) ? Number(rawTtl) : 3600);
   }
 
   private key(sessionId: string): string {
