@@ -145,6 +145,34 @@ export function shutdownSignals(platform: NodeJS.Platform = process.platform): N
 }
 
 /**
+ * How long a handled shutdown lets the event loop empty on its own before it
+ * forces the exit (see {@link exitOnceDrained}).
+ */
+export const FORCED_EXIT_GRACE_MS = 2000;
+
+/**
+ * End the process with `code` the way Node ends it when nothing is left to do,
+ * and fall back to process.exit() only if something still holds the loop.
+ *
+ * A bare process.exit() straight after the drain crashed on Windows. Once a
+ * process has made a few fetch() calls, V8 tiers up undici's WebAssembly HTTP
+ * parser on a background thread; process.exit() tears the platform down while
+ * that job can still post its result back, Node then signals a libuv handle
+ * that is already closing, and Windows' libuv aborts:
+ * `Assertion failed: !(handle->flags & UV_HANDLE_CLOSING), src\win\async.c`,
+ * exit 127 instead of 0 (nodejs/node#56645; --no-wasm-dynamic-tiering makes it
+ * vanish, which pins the trigger). A natural exit drains the platform's
+ * background tasks first, so it never races them. The fallback timer is
+ * unref'd: it never keeps the process alive itself, and fires only when an app
+ * handle (a user setInterval, an open client) would otherwise keep a stopped
+ * server running - by then no tier-up job is in flight.
+ */
+export function exitOnceDrained(code: number, graceMs: number = FORCED_EXIT_GRACE_MS): void {
+  process.exitCode = code;
+  setTimeout(() => process.exit(code), graceMs).unref();
+}
+
+/**
  * Build the startup banner's optional surface lines (issue #99).
  *
  * Only advertise a surface that is actually REACHABLE. In production, or with
@@ -2777,7 +2805,7 @@ ${reset}
         Log.info("Server stopped.");
         // Graceful shutdown owns the final call to reset() (Decision 24 /
         // LOG-I02): flush the shutdown record above, then clear the resolved
-        // snapshot, exactly once. process.exit() below makes this moot for a
+        // snapshot, exactly once. The exit below makes this moot for a
         // real process, but a test harness that drives gracefulShutdown()
         // without letting exit() actually kill the process (see
         // test/gracefulShutdown.test.ts) must not inherit a stale snapshot.
@@ -2826,8 +2854,10 @@ ${reset}
         // process killed BY a signal, i.e. one that did NOT handle it - it is a
         // diagnosis, not a target. Gunicorn and Puma both halt 0 on a handled
         // TERM, and a container exiting 0 is a clean termination rather than a
-        // signal-kill.
-        process.exit(0);
+        // signal-kill. Exited once the loop drains, not with a bare
+        // process.exit() - see exitOnceDrained() for the Windows abort that
+        // caused.
+        exitOnceDrained(0);
       };
 
       // One listener per shutdown signal: SIGTERM + SIGINT everywhere, plus

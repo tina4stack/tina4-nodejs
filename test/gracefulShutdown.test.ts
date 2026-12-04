@@ -146,7 +146,7 @@ function httpGet(port: number, path: string, timeoutMs = 30000): Promise<HttpOut
 
 interface Booted { child: ChildProcess; port: number; logPath: string }
 
-interface AppOptions { withBackgroundTask?: boolean; slowSeconds?: number; env?: Record<string, string>; bootLog?: boolean }
+interface AppOptions { withBackgroundTask?: boolean; slowSeconds?: number; env?: Record<string, string>; bootLog?: boolean; selfFetches?: number }
 
 /** A real Tina4 app on disk, ready to launch: its port, cwd, log and env. */
 interface App { port: number; root: string; logPath: string; env: NodeJS.ProcessEnv }
@@ -195,7 +195,13 @@ async function writeApp(opts: AppOptions = {}): Promise<App> {
     `import { startServer } from ${JSON.stringify(moduleUrl(join(REPO, "packages/core/src/index.ts")))};\n` +
       boot +
       bg +
-      `await startServer({ port: ${port}, routesDir: ${JSON.stringify(routes)} } as never);\n`,
+      `await startServer({ port: ${port}, routesDir: ${JSON.stringify(routes)} } as never);\n` +
+      // Outbound fetch() calls made by the app itself, then a marker the test
+      // waits for: enough requests to get undici's WebAssembly parser hot.
+      (opts.selfFetches
+        ? `for (let i = 0; i < ${opts.selfFetches}; i++) await (await fetch("http://127.0.0.1:${port}/fast")).text();\n` +
+          `console.log("SELF-FETCH-DONE");\n`
+        : ""),
   );
 
   return {
@@ -370,7 +376,7 @@ console.log("=== Graceful Shutdown (real process, real signal) ===\n");
 const SIGNALS_DELIVERABLE = process.platform !== "win32";
 if (!SIGNALS_DELIVERABLE) {
   for (const section of ["SIGTERM: the core contract", "SIGINT: same contract", "SIGHUP: deliberately NOT trapped", "REGRESSION: the background() hang", "The shutdown budget is real, not decorative", "WebSocket peers are told 1001 \"going away\"", "TINA4_DEFAULT_WEBSERVER is accepted, and is a no-op here", "A teardown THROW during shutdown still exits 0 (exception-safe teardown)"]) {
-    console.log(`  SKIP ${section} - POSIX-only: Windows has no catchable SIGTERM/SIGINT/SIGHUP`);
+    console.log(`  SKIP ${section} - [needs:posix-signals] Windows has no catchable SIGTERM/SIGINT/SIGHUP; CI Linux runs it`);
   }
 }
 
@@ -489,6 +495,54 @@ if (process.platform !== "win32") {
     breakables.delete(b.server);
     await Promise.race([b.server.exit, sleep(5000)]);
     try { rmSync(dirname(b.logPath), { recursive: true, force: true }); } catch { /* best effort */ }
+  }
+}
+
+// ── A server that has used fetch() still exits 0 ───────────────────────────
+// The handler used to end with a bare process.exit(0). In a process that had
+// made a few fetch() calls, V8 is tiering up undici's WebAssembly parser on a
+// background thread; process.exit() raced that job and Windows' libuv aborted
+// with "Assertion failed: !(handle->flags & UV_HANDLE_CLOSING)", exit 127, on
+// every handled shutdown. The server now exits once its loop drains
+// (exitOnceDrained). Run on every platform - Ctrl+Break on Windows, SIGTERM
+// elsewhere - since the contract (handled signal -> exit 0) is the same.
+{
+  const SELF_FETCHES = 8;
+  const waitForMarker = async (logPath: string): Promise<boolean> => {
+    const deadline = Date.now() + 30_000;
+    while (Date.now() < deadline) {
+      if (readFileSync(logPath, "utf8").includes("SELF-FETCH-DONE")) return true;
+      await sleep(50);
+    }
+    return false;
+  };
+  if (process.platform === "win32") {
+    const b = await bootBreakableServer({ selfFetches: SELF_FETCHES });
+    try {
+      assert("the app made its own fetch() calls before the signal", await waitForMarker(b.logPath),
+        `(no SELF-FETCH-DONE in ${b.logPath})`);
+      await b.server.sendBreak();
+      const code = await Promise.race([b.server.exit, sleep(40_000).then(() => "timeout" as const)]);
+      assert("a server that used fetch() exits 0 on Ctrl+Break", code === 0,
+        `(exit=${code} - 127 or 3221226505 (0xC0000409) is the libuv UV_HANDLE_CLOSING abort)\n${readFileSync(b.logPath, "utf8").slice(-600)}`);
+    } finally {
+      b.server.kill();
+      breakables.delete(b.server);
+      await Promise.race([b.server.exit, sleep(5000)]);
+      try { rmSync(dirname(b.logPath), { recursive: true, force: true }); } catch { /* best effort */ }
+    }
+  } else {
+    const b = await bootServer({ selfFetches: SELF_FETCHES });
+    try {
+      assert("the app made its own fetch() calls before the signal", await waitForMarker(b.logPath),
+        `(no SELF-FETCH-DONE in ${b.logPath})`);
+      kill(b.child, "SIGTERM");
+      const exit = await waitForExit(b.child, 40_000);
+      assert("a server that used fetch() exits 0 on SIGTERM", exit.code === 0 && exit.signal === null,
+        `(code=${exit.code} signal=${exit.signal} timedOut=${exit.timedOut})`);
+    } finally {
+      await cleanup(b);
+    }
   }
 }
 
