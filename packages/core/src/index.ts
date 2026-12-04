@@ -151,7 +151,7 @@ export {
 } from "./csp.js";
 export { AI_TOOLS, isInstalled, showMenu, installSelected, installAll, generateContext } from "./ai.js";
 export type { AiTool } from "./ai.js";
-export { Sso, SSO, SsoError } from "./sso.js";
+export { Sso, SSO, SsoError, SsoProviderUnavailable } from "./sso.js";
 export type { SsoOptions } from "./sso.js";
 export { Push, PushError, generateVapidKeys } from "./push.js";
 export type { PushOptions, PushSubscription, PushResult, PushPayload } from "./push.js";

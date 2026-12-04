@@ -9,8 +9,16 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 /** Provider-neutral, configuration-first OpenID Connect SSO. */
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { Router } from "./router.js";
+import { Log } from "./logger.js";
 
 export class SsoError extends Error {}
+
+/**
+ * The provider's discovery document could not be fetched (network, HTTP or a
+ * body that is not a JSON object). Not a configuration error: the SSO routes
+ * answer 503 SSO_PROVIDER_UNAVAILABLE and the fetch is retried later.
+ */
+export class SsoProviderUnavailable extends SsoError {}
 
 type Json = Record<string, any>;
 
@@ -71,6 +79,8 @@ export class Sso {
    */
   static readonly MAX_CLOCK_SKEW = 300;
   static readonly MAX_JWKS_MAX_AGE = 86400;
+  /** After a failed discovery fetch the next one waits this long. */
+  static readonly DISCOVERY_RETRY_SECONDS = 60;
   readonly issuer: string;
   readonly clientId: string;
   readonly clientSecret?: string;
@@ -83,6 +93,8 @@ export class Sso {
   readonly clockSkew: number;
   readonly jwksMaxAge: number;
   private metadata: Json = {};
+  /** When (performance.now(), ms) the last discovery failed, and with what. */
+  private discoveryFailure: { at: number; error: SsoError } | null = null;
   /** ssoJwks.ts JwksVerifier, created on first use (typed structurally so nothing imports it eagerly). */
   private jwksVerifier: { verify(token: unknown, nonce?: string): Promise<Json> } | null = null;
   private static mountedRouters = new WeakSet<Router>();
@@ -166,9 +178,44 @@ export class Sso {
     } finally { clearTimeout(timer); }
   }
 
+  /**
+   * The provider's validated discovery document, fetched on first use and cached.
+   * A fetch that fails throws SsoProviderUnavailable; a document that is wrong
+   * (another issuer, a missing or insecure endpoint) throws SsoError. Either way
+   * the next fetch waits DISCOVERY_RETRY_SECONDS (force skips the wait).
+   */
   async discover(force = false): Promise<Json> {
     if (Object.keys(this.metadata).length && !force) return { ...this.metadata };
-    const result = await this.requestJson(`${this.issuer}/.well-known/openid-configuration`);
+    const failure = this.discoveryFailure;
+    if (failure && !force && performance.now() - failure.at < Sso.DISCOVERY_RETRY_SECONDS * 1000) {
+      const Kind = failure.error instanceof SsoProviderUnavailable ? SsoProviderUnavailable : SsoError;
+      throw new Kind(failure.error.message);
+    }
+    let result: Json;
+    try {
+      result = await this.discoverDocument();
+    } catch (error) {
+      if (error instanceof SsoError) this.discoveryFailure = { at: performance.now(), error };
+      throw error;
+    }
+    this.discoveryFailure = null;
+    this.metadata = result;
+    return { ...result };
+  }
+
+  /** Forget a failed discovery, so the next use fetches at once. */
+  clearDiscoveryFailure(): void {
+    this.discoveryFailure = null;
+  }
+
+  private async discoverDocument(): Promise<Json> {
+    let result: Json;
+    try {
+      result = await this.requestJson(`${this.issuer}/.well-known/openid-configuration`);
+    } catch (error) {
+      if (error instanceof SsoError) throw new SsoProviderUnavailable("OIDC provider is unavailable");
+      throw error;
+    }
     if (result.issuer !== this.issuer) throw new SsoError("OIDC discovery issuer does not exactly match configuration");
     const required = ["authorization_endpoint", "token_endpoint"];
     required.push(this.verify === "introspection" ? "introspection_endpoint" : "jwks_uri");
@@ -176,8 +223,7 @@ export class Sso {
       if (!result[key]) throw new SsoError(`OIDC discovery is missing ${key}`);
       Sso.secureUrl(result[key], key);
     }
-    this.metadata = result;
-    return { ...result };
+    return result;
   }
 
   static safeReturn(value?: string): string {
@@ -355,11 +401,31 @@ export class Sso {
       .map((route) => `${route.method} ${route.pattern}`)
       .filter((route) => owned.has(route));
     if (collisions.length) throw new SsoError(`SSO route collision: ${collisions.join(", ")}`);
-    const sso = await Sso.fromIssuer();
-    router.get("/auth/login", async (req, res) => res.redirect(await sso.login(req, (req.query as any)?.return_to ?? "/")));
+    // Configuration errors fail here. Discovery is tried once: a wrong document
+    // stops the start-up, but a provider that cannot be reached only logs a
+    // warning - the application serves, ordinary routes never need the
+    // provider, and the SSO routes fetch discovery when they are first used.
+    const sso = new Sso();
+    try {
+      await sso.discover();
+    } catch (error) {
+      if (!(error instanceof SsoProviderUnavailable)) throw error;
+      sso.clearDiscoveryFailure();
+      Log.warning("SSO: the identity provider could not be reached at start-up; serving anyway, "
+        + "and the SSO routes will fetch its discovery document when first used");
+    }
+    const unavailable = (res: any) => res.error("SSO_PROVIDER_UNAVAILABLE", "The identity provider could not be reached", 503);
+    router.get("/auth/login", async (req, res) => {
+      try { return res.redirect(await sso.login(req, (req.query as any)?.return_to ?? "/")); }
+      catch (error) {
+        if (error instanceof SsoProviderUnavailable) return unavailable(res);
+        throw error;
+      }
+    });
     router.get("/auth/callback", async (req, res) => {
       try { return res.redirect((await sso.callback(req)).return_to); }
       catch (error) {
+        if (error instanceof SsoProviderUnavailable) return unavailable(res);
         const message = error instanceof SsoError ? error.message : "OIDC callback failed";
         return res.error("SSO_CALLBACK_FAILED", message, 400);
       }
