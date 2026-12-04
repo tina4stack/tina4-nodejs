@@ -14,6 +14,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 import { Router, runRouteMiddlewares } from "../packages/core/src/router.ts";
 import { getToken, validToken, authMiddleware } from "../packages/core/src/auth.ts";
+import { expiredToken } from "./_expiredToken.ts";
 import type { Tina4Request, Tina4Response, Middleware } from "../packages/core/src/types.ts";
 
 let passed = 0;
@@ -92,8 +93,8 @@ console.log("-- POST with authMiddleware --");
 console.log("\n-- Expired token --");
 
 {
-  const expiredToken = getToken({ userId: 1 }, -1);
-  const req = mockRequest(`Bearer ${expiredToken}`);
+  const staleToken = expiredToken({ userId: 1 });
+  const req = mockRequest(`Bearer ${staleToken}`);
   const mock = mockResponse();
   let nextCalled = false;
   authMw(req, mock.response, () => { nextCalled = true; });

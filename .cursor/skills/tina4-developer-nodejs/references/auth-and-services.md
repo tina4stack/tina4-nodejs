@@ -66,7 +66,7 @@ post("/api/login", async (request, response) => {
   if (!user || !Auth.checkPassword(password, user.password as string)) {
     return response({ error: "Invalid credentials" }, 401);
   }
-  const token = getToken({ userId: user.id, email: user.email });   // expiresIn is MINUTES (default 60)
+  const token = getToken({ userId: user.id, email: user.email });   // expiresIn is MINUTES (default: TINA4_TOKEN_EXPIRES_IN, else 60)
   return response({ token });
 }).noAuth();
 

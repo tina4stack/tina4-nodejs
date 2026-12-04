@@ -99,6 +99,63 @@ export const NON_IDENTITY_TOKEN_TYPES: readonly string[] = ["form"];
  */
 export const MIN_SECRET_BYTES = 32;
 
+/** Token lifetime in MINUTES when a caller passes none and no setting is usable. */
+export const DEFAULT_TOKEN_LIFETIME_MINUTES = 60;
+
+const _reportedBadLifetimes = new Set<string>();
+
+/**
+ * The default token lifetime in MINUTES: TINA4_TOKEN_EXPIRES_IN, else the older
+ * name TINA4_TOKEN_LIMIT, else 60. One rule for every helper that mints a token
+ * (getToken, refreshToken and Frond's form tokens). A setting that is not a
+ * positive whole number is reported once and the default is used, so a typo can
+ * never make tokens immortal or dead on arrival.
+ */
+export function tokenLifetimeMinutes(): number {
+  for (const name of ["TINA4_TOKEN_EXPIRES_IN", "TINA4_TOKEN_LIMIT"]) {
+    const raw = process.env[name];
+    if (raw === undefined || raw.trim() === "") continue;
+    const value = raw.trim();
+    if (/^\d+$/.test(value) && Number(value) > 0) return Number(value);
+    if (!_reportedBadLifetimes.has(`${name}=${raw}`)) {
+      _reportedBadLifetimes.add(`${name}=${raw}`);
+      void _logWarning(
+        `Auth: ${name}=${JSON.stringify(raw)} is not a positive whole number of minutes; ` +
+        `tokens use the default lifetime of ${DEFAULT_TOKEN_LIFETIME_MINUTES} minutes.`,
+      );
+    }
+    return DEFAULT_TOKEN_LIFETIME_MINUTES;
+  }
+  return DEFAULT_TOKEN_LIFETIME_MINUTES;
+}
+
+/**
+ * A requested lifetime in minutes, or the configured default: 0 (or a value
+ * that is not a number) means tokenLifetimeMinutes(), and a negative lifetime
+ * falls back to it too, reported once. A token is never minted without exp,
+ * and never minted already expired by accident.
+ */
+function effectiveLifetime(minutes: number): number {
+  if (Number.isFinite(minutes) && minutes > 0) return minutes;
+  if (minutes < 0 && !_reportedBadLifetimes.has(`expiresIn=${minutes}`)) {
+    _reportedBadLifetimes.add(`expiresIn=${minutes}`);
+    void _logWarning(`Auth: a token lifetime of ${minutes} minutes is not positive; the configured default lifetime is used instead.`);
+  }
+  return tokenLifetimeMinutes();
+}
+
+/**
+ * The token from an `Authorization: Bearer <token>` value, or null. The scheme
+ * name is matched without regard to case (RFC 9110 s11.1) and blanks around the
+ * scheme and the token are ignored, so `bearer x`, `BEARER x` and `Bearer  x`
+ * all yield `x`.
+ */
+export function bearerFromHeader(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const m = /^\s*bearer\s+(\S(?:[\s\S]*\S)?)\s*$/i.exec(value);
+  return m ? m[1] : null;
+}
+
 /**
  * True when a VERIFIED payload may stand for a caller's identity. A payload
  * whose `type` is a reserved non-identity purpose (a Frond form token) is
@@ -423,7 +480,9 @@ function base64urlDecode(str: string): Buffer {
  *
  * @param payload          - Claims to encode (e.g. `{ userId: 1, role: "admin" }`)
  * @param secretOrExpiresIn - Signing secret string, OR expiresIn number in MINUTES (back-compat with old 2-arg form)
- * @param expiresIn         - Lifetime in MINUTES (default 60). `0` ⇒ no `exp` claim (non-expiring). Only used when secret is a string.
+ * @param expiresIn         - Lifetime in MINUTES; omitted or 0 = TINA4_TOKEN_EXPIRES_IN, then TINA4_TOKEN_LIMIT,
+ *                            then 60. A negative lifetime falls back to that default too, with one warning.
+ *                            Every token carries `exp`. Only used when secret is a string.
  * @param algorithm         - Overrides TINA4_JWT_ALGORITHM for this call.
  * @returns Signed JWT string: header.payload.signature
  * @throws When the resolved algorithm is not one Tina4 can sign.
@@ -431,7 +490,7 @@ function base64urlDecode(str: string): Buffer {
 export function getToken(
   payload: Record<string, unknown>,
   secretOrExpiresIn?: string | number,
-  expiresIn: number = 60,
+  expiresIn?: number,
   algorithm?: string,
 ): string {
   // Back-compat: if second arg is a number, treat it as expiresIn in minutes (old 2-arg form)
@@ -442,8 +501,9 @@ export function getToken(
     resolvedExpiresIn = secretOrExpiresIn;
   } else {
     resolvedSecret = secretOrExpiresIn ?? process.env.TINA4_SECRET ?? "";
-    resolvedExpiresIn = expiresIn;
+    resolvedExpiresIn = expiresIn ?? 0;
   }
+  resolvedExpiresIn = effectiveLifetime(resolvedExpiresIn);
 
   if (!resolvedSecret) {
     _warnBlankSecret();
@@ -455,10 +515,9 @@ export function getToken(
   const now = Math.floor(Date.now() / 1000);
 
   const claims: Record<string, unknown> = { ...payload, iat: now };
-  // expiresIn is in MINUTES (parity with Python/PHP/Ruby); 0 ⇒ non-expiring.
-  if (resolvedExpiresIn !== 0) {
-    claims.exp = now + resolvedExpiresIn * 60;
-  }
+  // expiresIn is in MINUTES (parity with Python/PHP/Ruby). Always stamped: a
+  // token without exp would never expire.
+  claims.exp = now + resolvedExpiresIn * 60;
 
   const h = base64urlEncode(Buffer.from(JSON.stringify(header)));
   const p = base64urlEncode(Buffer.from(JSON.stringify(claims)));
@@ -525,41 +584,52 @@ export function validToken(token: string, secret?: string, algorithm?: string): 
       return null;
     }
 
-    const payload = JSON.parse(base64urlDecode(p).toString()) as Record<string, unknown>;
-
-    // Integer seconds, so all four frameworks compare the SAME number. PHP/Ruby
-    // read an integer clock and Python/Node a float one; with a float clock
-    // `now > exp` and `now >= exp` differ only on an exactly integral instant,
-    // so truncating here is what makes the boundary identical everywhere rather
-    // than merely close.
-    const now = Math.floor(Date.now() / 1000);
-
-    // RFC 7519 s4.1.4: "The processing of the 'exp' claim requires that the
-    // current date/time MUST be before the expiration date/time". now == exp is
-    // therefore ALREADY expired, so the test is >=. A PRESENT but malformed exp
-    // is rejected: the old `typeof payload.exp === "number"` SKIPPED the whole
-    // check for `exp: "abc"` / `exp: null`, so a malformed claim read as a token
-    // that never expires. No exp key at all stays unconstrained (non-breaking).
-    if (Object.hasOwn(payload, "exp")) {
-      const expires = numericDate(payload.exp);
-      if (expires === null || now >= expires) return null;
-    }
-
-    // "nbf" (not-before): a post-dated token is not valid YET. Was honoured only
-    // by Ruby, so Python/PHP/Node accepted tokens their issuer had explicitly
-    // marked as not-yet-usable (nodejs#39 / python#107). Tolerates
-    // JWT_LEEWAY_SECONDS of clock skew, which RFC 7519 s4.1.5 permits. Same
-    // malformed-is-rejected rule as exp, through the same helper so the two
-    // claims can never drift apart.
-    if (Object.hasOwn(payload, "nbf")) {
-      const notBefore = numericDate(payload.nbf);
-      if (notBefore === null || now + JWT_LEEWAY_SECONDS < notBefore) return null;
-    }
-
-    return payload;
+    return verifiedClaims(JSON.parse(base64urlDecode(p).toString()) as unknown);
   } catch {
     return null;
   }
+}
+
+/**
+ * Apply the claim rules to a VERIFIED, decoded payload: only a JSON object,
+ * then `exp` and `nbf`. Returns the claims, or null.
+ */
+function verifiedClaims(decoded: unknown): Record<string, unknown> | null {
+  // Only a JSON object is a token payload. A list, string or number has no
+  // claims to check, and the gate used to accept one as the user.
+  if (decoded === null || typeof decoded !== "object" || Array.isArray(decoded)) return null;
+  const payload = decoded as Record<string, unknown>;
+
+  // Integer seconds, so all four frameworks compare the SAME number. PHP/Ruby
+  // read an integer clock and Python/Node a float one; with a float clock
+  // `now > exp` and `now >= exp` differ only on an exactly integral instant,
+  // so truncating here is what makes the boundary identical everywhere rather
+  // than merely close.
+  const now = Math.floor(Date.now() / 1000);
+
+  // RFC 7519 s4.1.4: "The processing of the 'exp' claim requires that the
+  // current date/time MUST be before the expiration date/time". now == exp is
+  // therefore ALREADY expired, so the test is >=. A PRESENT but malformed exp
+  // is rejected: the old `typeof payload.exp === "number"` SKIPPED the whole
+  // check for `exp: "abc"` / `exp: null`, so a malformed claim read as a token
+  // that never expires. No exp key at all stays unconstrained (non-breaking).
+  if (Object.hasOwn(payload, "exp")) {
+    const expires = numericDate(payload.exp);
+    if (expires === null || now >= expires) return null;
+  }
+
+  // "nbf" (not-before): a post-dated token is not valid YET. Was honoured only
+  // by Ruby, so Python/PHP/Node accepted tokens their issuer had explicitly
+  // marked as not-yet-usable (nodejs#39 / python#107). Tolerates
+  // JWT_LEEWAY_SECONDS of clock skew, which RFC 7519 s4.1.5 permits. Same
+  // malformed-is-rejected rule as exp, through the same helper so the two
+  // claims can never drift apart.
+  if (Object.hasOwn(payload, "nbf")) {
+    const notBefore = numericDate(payload.nbf);
+    if (notBefore === null || now + JWT_LEEWAY_SECONDS < notBefore) return null;
+  }
+
+  return payload;
 }
 
 /**
@@ -643,8 +713,11 @@ export function checkPassword(password: string, hash: string): boolean {
     const delimiter = hash.includes("$") ? "$" : ":";
     const parts = hash.split(delimiter);
     if (parts.length !== 4 || parts[0] !== "pbkdf2_sha256") return false;
+    // A stored value that is not a well-formed hash is refused: the iteration
+    // count must be a plain positive whole number (parseInt read "1000x" as 1000).
+    if (!/^\d+$/.test(parts[1]) || Number(parts[1]) < 1 || parts[2] === "" || parts[3] === "") return false;
 
-    const iterations = parseInt(parts[1], 10);
+    const iterations = Number(parts[1]);
     const salt = parts[2];
     const expected = parts[3];
 
@@ -676,14 +749,13 @@ export function checkPassword(password: string, hash: string): boolean {
  */
 export function authMiddleware(secret?: string, algorithm?: string): Middleware {
   return (req: Tina4Request, res: Tina4Response, next: () => void): void => {
-    const authHeader = req.headers.authorization ?? "";
+    const token = bearerFromHeader(req.headers.authorization);
 
-    if (!authHeader.startsWith("Bearer ")) {
+    if (!token) {
       res({ error: "Unauthorized" }, 401);
       return;
     }
 
-    const token = authHeader.slice(7);
     const payload = validToken(token, secret, algorithm);
     // Invalid, expired, or a form token (not an identity, ADR-0079 s1).
     if (!isIdentityPayload(payload)) {
@@ -705,12 +777,12 @@ export function authMiddleware(secret?: string, algorithm?: string): Middleware 
  * Secret is always read from `process.env.TINA4_SECRET`.
  *
  * @param token     - Existing JWT to refresh
- * @param expiresIn - New lifetime in MINUTES (default 60)
+ * @param expiresIn - New lifetime in MINUTES; omitted = the configured default (see getToken)
  * @returns New signed JWT string, or null if the input token is invalid/expired
  */
 export function refreshToken(
   token: string,
-  expiresIn: number = 60,
+  expiresIn?: number,
 ): string | null {
   const payload = validToken(token);
   if (!payload) return null;
@@ -720,7 +792,7 @@ export function refreshToken(
   // issues a FreshToken only for an identity token. ADR-0079 s1.
   // Strip standard timing claims so getToken sets fresh ones
   const { iat: _iat, exp: _exp, ...claims } = payload;
-  return getToken(claims, expiresIn);
+  return getToken(claims, expiresIn ?? 0);
 }
 
 // ── Request Authentication ───────────────────────────────────────
@@ -739,12 +811,9 @@ export function authenticateRequest(
   secret?: string,
   algorithm?: string,
 ): Record<string, unknown> | null {
-  const authHeader =
-    (headers.authorization ?? headers.Authorization ?? "") as string;
+  const token = bearerFromHeader(headers.authorization ?? headers.Authorization);
 
-  if (!authHeader.startsWith("Bearer ")) return null;
-
-  const token = authHeader.slice(7);
+  if (!token) return null;
 
   // Both overrides are FORWARDED. They used to be accepted and dropped - the
   // body called bare validToken(token), so a caller passing secret= or
@@ -812,4 +881,7 @@ export class Auth {
   static refreshToken = refreshToken;
   static authenticateRequest = authenticateRequest;
   static validateApiKey = validateApiKey;
+  static tokenLifetimeMinutes = tokenLifetimeMinutes;
+  static bearerFromHeader = bearerFromHeader;
+  static isIdentityPayload = isIdentityPayload;
 }
