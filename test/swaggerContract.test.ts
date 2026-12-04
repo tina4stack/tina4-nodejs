@@ -165,7 +165,9 @@ afterAll(async () => {
   }
   children.length = 0;
   await sleep(200);
-  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  // maxRetries: a just-killed child's file handles are released a moment AFTER
+  // taskkill returns on Windows (EPERM meanwhile); rmSync retries EPERM/EBUSY.
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true, maxRetries: 50, retryDelay: 200 });
 });
 
 // ── Generator-only helpers ────────────────────────────────────────────────────

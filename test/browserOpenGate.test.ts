@@ -48,7 +48,9 @@ afterEach(() => {
     } catch {
       /* already gone */
     }
-    rmSync(root, { recursive: true, force: true });
+    // maxRetries: a just-killed child's handles are released a moment after
+    // taskkill returns on Windows (EPERM meanwhile); rmSync retries EPERM/EBUSY.
+    rmSync(root, { recursive: true, force: true, maxRetries: 50, retryDelay: 200 });
   }
 });
 
