@@ -37,6 +37,7 @@ import {
   takeOverPort,
   pidfilePath,
   TAKEOVER_KILLED,
+  TAKEOVER_NOTHING,
   TAKEOVER_REFUSED_FOREIGN,
   TAKEOVER_REFUSED_OPTOUT,
   TAKEOVER_REFUSED_PROD,
@@ -153,6 +154,64 @@ function freePort(): Promise<number> {
   });
 }
 
+/** True when a plain listener can bind 127.0.0.1:`port` right now. */
+function bindable(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const s = net.createServer();
+    s.once("error", () => resolve(false));
+    s.listen(port, "127.0.0.1", () => s.close(() => resolve(true)));
+  });
+}
+
+/**
+ * A free port P whose ten "digit-extended" neighbours P0..P9 (10P..10P+9) are
+ * free too, so a child can hold exactly those and leave P itself unheld.
+ */
+async function freePortWithFreeExtensions(): Promise<number> {
+  for (let attempt = 0; attempt < 200; attempt++) {
+    const p = 1100 + Math.floor(Math.random() * 5400); // 10P+9 stays <= 65535
+    if (!(await bindable(p))) continue;
+    let all = true;
+    for (let d = 0; d < 10 && all; d++) all = await bindable(p * 10 + d);
+    if (all) return p;
+  }
+  throw new Error("no port P with P0..P9 free");
+}
+
+/**
+ * One child holding real listeners on every port given. It reports its OWN
+ * PID: on Windows a launcher's PID is not the PID netstat shows for the socket.
+ */
+async function spawnMultiHolder(ports: number[]): Promise<Holder> {
+  const script =
+    'const net = require("node:net");'
+    + "const ports = process.argv.slice(1).map(Number);"
+    + "let up = 0;"
+    + "for (const p of ports) {"
+    + "  const s = net.createServer((c) => c.destroy());"
+    + '  s.on("error", (e) => { process.stderr.write(String(e)); process.exit(2); });'
+    + '  s.listen(p, "127.0.0.1", () => { if (++up === ports.length) process.stdout.write("READY " + process.pid + "\\n"); });'
+    + "}"
+    + "setInterval(() => {}, 1 << 30);";
+  const child = spawn(process.execPath, ["-e", script, ...ports.map(String)], { stdio: ["ignore", "pipe", "pipe"] });
+  const holder: Holder = { child, pid: -1, exited: false };
+  child.on("exit", () => { holder.exited = true; });
+  spawned.push(holder);
+  let out = "";
+  child.stdout?.on("data", (b) => { out += String(b); });
+  const deadline = Date.now() + 12000;
+  while (Date.now() < deadline) {
+    if (holder.exited) throw new Error("multi-holder exited early");
+    const m = out.match(/READY (\d+)/);
+    if (m) {
+      holder.pid = Number(m[1]);
+      return holder;
+    }
+    await sleep(50);
+  }
+  throw new Error("multi-holder never bound its ports");
+}
+
 async function main(): Promise<void> {
   const baseDir = mkdtempSync(join(tmpdir(), "tina4-takeover-"));
   try {
@@ -236,6 +295,30 @@ async function main(): Promise<void> {
         "the runtime path also spares a foreign holder",
         threw && message.includes("non-Tina4") && !foreign.exited && (await listening(port)),
         `threw=${threw} message=${JSON.stringify(message)} exited=${foreign.exited}`,
+      );
+    }
+
+    // ── 6. a free port is not "held" by listeners on its digit-extensions ──
+    // Windows' holder lookup matched `:${port}` anywhere in a netstat row, so
+    // with 51230-51239 listening, free port 5123 read as held by a non-Tina4
+    // process and takeover refused it. Hold P0..P9 for real; P must report
+    // nothing, and the holder must be left alone.
+    {
+      const port = await freePortWithFreeExtensions();
+      const extensions = Array.from({ length: 10 }, (_, d) => port * 10 + d);
+      const holder = await spawnMultiHolder(extensions);
+      const result = takeOverPort(port, true, false, baseDir);
+      assert(
+        "listeners on P0..P9 do not make free port P look held",
+        result.status === TAKEOVER_NOTHING && eq(result.killed, []) && !holder.exited,
+        `port=${port} status=${result.status} message=${JSON.stringify(result.message)} holderPid=${holder.pid}`,
+      );
+      // The same holder IS found on a port it really holds - the lookup still works.
+      const held = takeOverPort(extensions[3], true, false, baseDir);
+      assert(
+        "a port the holder really listens on is still reported as foreign-held",
+        held.status === TAKEOVER_REFUSED_FOREIGN && !holder.exited,
+        `port=${extensions[3]} status=${held.status}`,
       );
     }
   } finally {

@@ -144,20 +144,35 @@ export function removePidfile(port: number, baseDir?: string): void {
   }
 }
 
+/**
+ * The PID tokens `netstat -ano` reports for sockets whose LOCAL port is `port`.
+ *
+ * A row is `Proto  Local  Foreign  State  PID` (UDP rows have no state). Only
+ * the local address counts, compared by its last `:` field - IPv6 rows read
+ * `[::]:5123` - and only LISTENING/ESTABLISHED rows. The old test,
+ * `line.includes(":5123")`, also matched listeners on 51230-51239 and any
+ * connection whose FOREIGN end was 5123, so a free port read as "held by a
+ * non-Tina4 process" and takeover refused it.
+ */
+export function netstatHolders(netstatOutput: string, port: number): string[] {
+  const tokens: string[] = [];
+  for (const line of netstatOutput.split(/\r?\n/)) {
+    const parts = line.trim().split(/\s+/);
+    if (parts.length < 5 || !/^TCP/i.test(parts[0])) continue;
+    const local = parts[1];
+    if (local.slice(local.lastIndexOf(":") + 1) !== String(port)) continue;
+    if (parts[3] !== "LISTENING" && parts[3] !== "ESTABLISHED") continue;
+    const pid = parts[parts.length - 1];
+    if (/^\d+$/.test(pid)) tokens.push(pid);
+  }
+  return tokens;
+}
+
 /** Raw lsof/netstat PID tokens for whatever holds `port`. */
 function portHolders(port: number): string[] {
   if (process.platform === "win32") {
     try {
-      const out = execFileSync("netstat", ["-ano"], { encoding: "utf-8", timeout: 5000 });
-      const tokens: string[] = [];
-      for (const line of out.split("\n")) {
-        if (line.includes(`:${port}`) && (line.includes("LISTENING") || line.includes("ESTABLISHED"))) {
-          const parts = line.trim().split(/\s+/);
-          const last = parts[parts.length - 1];
-          if (/^\d+$/.test(last)) tokens.push(last);
-        }
-      }
-      return tokens;
+      return netstatHolders(execFileSync("netstat", ["-ano"], { encoding: "utf-8", timeout: 5000 }), port);
     } catch {
       return [];
     }
