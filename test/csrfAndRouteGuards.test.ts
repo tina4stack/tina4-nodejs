@@ -88,6 +88,14 @@ async function main() {
       assert("a session cookie alone still needs a form token", res.status === 403, `got ${res.status}`);
     }
 
+    // ── A write authenticated by the API key is not a browser form ──
+    {
+      const res = await client.post("/public-write", { json: {}, headers: { authorization: `Bearer ${API_KEY}` } });
+      assert("the API key skips the form token check", res.status === 200, `got ${res.status} ${res.body}`);
+      const wrong = await client.post("/public-write", { json: {}, headers: { authorization: `Bearer ${"X".repeat(40)}` } });
+      assert("a wrong API key does not skip the form token check", wrong.status === 403, `got ${wrong.status}`);
+    }
+
     // ── A role or permission guard survives a public marker, either order ──
     process.env.TINA4_CSRF = "false"; // only the route gate decides here
     for (const [method, path] of [["post", "/purge-a"], ["post", "/purge-b"], ["post", "/purge-p"], ["get", "/report-a"]] as const) {
