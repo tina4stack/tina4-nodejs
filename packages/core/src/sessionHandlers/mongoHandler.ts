@@ -10,7 +10,10 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  * Tina4 MongoDB Session Handler — MongoDB wire protocol via raw TCP, zero dependencies.
  *
  * Stores session data in MongoDB using the MongoDB wire protocol directly.
- * No `mongodb` or `mongoose` npm package required.
+ * No `mongodb` or `mongoose` npm package required - except for a server that
+ * requires a login: credentials (in the URI or the USERNAME/PASSWORD pair) are
+ * only ever sent through the `mongodb` package, and without it every operation
+ * fails with an error naming the package.
  *
  * Configure via environment variables:
  *   TINA4_SESSION_MONGO_HOST       (default: "127.0.0.1")
@@ -158,7 +161,15 @@ export class MongoSessionHandler implements SessionHandler {
         if (uriMayOverridePort) port = match[2] ? parseInt(match[2], 10) : 27017;
       }
     }
-    return { host, port, database: this.database, collection: this.collection };
+    // The driver gets the configured URI itself (it may carry a login and
+    // options such as authSource) whenever that URI chose the host and port.
+    const uri = this.uri && uriMayOverrideHost && uriMayOverridePort ? this.uri : undefined;
+    const login = Boolean(this.username || this.password)
+      || /^mongodb(?:\+srv)?:\/\/[^/]*@/.test(this.uri);
+    return {
+      host, port, database: this.database, collection: this.collection,
+      uri, username: this.username || undefined, password: this.password || undefined, login,
+    };
   }
 
   read(sessionId: string): SessionData | null {
@@ -210,5 +221,19 @@ export class MongoSessionHandler implements SessionHandler {
 
   destroy(sessionId: string): void {
     mongoCommandSync(this.target(), "delete", { filter: { _id: sessionId } });
+  }
+
+  /**
+   * Remove expired sessions. Only a stamp that is present and in the past makes
+   * a record a candidate: a zero stamp means "never expires" and is never swept.
+   * Nothing else removes them - this store creates no TTL index.
+   *
+   * @returns the number of records removed
+   */
+  gc(_maxLifetime: number = 0): number {
+    const removed = mongoCommandSync(this.target(), "gc", {
+      filter: { expires_at: { $gt: 0, $lt: Date.now() / 1000 } },
+    });
+    return Number(removed) || 0;
   }
 }

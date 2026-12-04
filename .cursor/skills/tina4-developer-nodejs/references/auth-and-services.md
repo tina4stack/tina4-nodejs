@@ -177,6 +177,7 @@ TINA4_SESSION_BACKEND=file    # file, redis, valkey, mongodb, database
 `request.session` is available in handlers:
 
 ```typescript
+request.session.regenerate();                    // at sign-in, before storing the identity
 request.session.set("userId", user.id);
 const userId = request.session.get("userId");   // undefined if unset
 request.session.delete("userId");
