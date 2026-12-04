@@ -507,6 +507,37 @@ for (const spec of LIVE) {
   }
 }
 
+// ── MSSQL adapter URL: options and percent-encoding ──────────
+// `new MssqlAdapter(url)` read everything after the last "/" as the database
+// name, query string included, and never decoded the userinfo: the lab's
+// `.../tina4_test_node?trustServerCertificate=true` logged in to a database
+// named "tina4_test_node?trustServerCertificate=true" and SQL Server answered
+// "Login failed for user 'sa'". Built from the live coordinate: the same
+// server, with an option in the query and the password percent-encoded.
+{
+  const name = "MSSQL adapter URL: the query is options, not the database; userinfo is decoded";
+  const raw = process.env.TINA4_TEST_MSSQL_URL;
+  if (!raw || raw.trim() === "") {
+    skip(name, "[needs:mssql] set TINA4_TEST_MSSQL_URL to point at a live MSSQL (the lab exports it)");
+  } else {
+    const u = new URL(raw.replace(/^(mssql|sqlserver):/, "http:"));
+    const database = decodeURIComponent(u.pathname.slice(1));
+    const password = decodeURIComponent(u.password);
+    const encodedPassword = [...password].map((c) => (/[A-Za-z0-9]/.test(c) ? c : `%${c.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0")}`)).join("");
+    const url = `mssql://${u.username}:${encodedPassword}@${u.hostname}:${u.port || "1433"}/${encodeURIComponent(database)}?trustServerCertificate=true`;
+    const db = new MssqlAdapter(url);
+    try {
+      await db.connect();
+      const row: any = await db.fetchOneAsync("SELECT DB_NAME() AS d");
+      assert(name, row?.d === database, `connected to ${JSON.stringify(row?.d)}, wanted ${JSON.stringify(database)}`);
+    } catch (err) {
+      assert(name, false, (err as Error).message.split("\n")[0]);
+    } finally {
+      try { await db.close?.(); } catch { /* already gone */ }
+    }
+  }
+}
+
 // ── Cleanup ──────────────────────────────────────────────────
 
 try {

@@ -127,6 +127,7 @@ export class MssqlAdapter implements DatabaseAdapter {
           trustServerCertificate: true,
           encrypt: false,
           ...timeoutOption,
+          ...mssqlTlsFromOptions(parsed.options),
         },
       };
     } else {
@@ -169,18 +170,34 @@ export class MssqlAdapter implements DatabaseAdapter {
     );
   }
 
-  private parseUrl(url: string): { host: string; port?: number; user?: string; password?: string; database?: string } {
-    const match = url.match(/(?:mssql|sqlserver):\/\/(?:([^:]+):([^@]+)@)?([^:/]+)(?::(\d+))?\/(.+)/);
+  /**
+   * `mssql://user:pass@host:port/database[?encrypt=..&trustServerCertificate=..]`.
+   *
+   * The query string is the URL's options (ADR-0113), never part of the
+   * database name: `/tina4_test?trustServerCertificate=true` used to log in to
+   * a database literally named "tina4_test?trustServerCertificate=true", which
+   * SQL Server reports as "Login failed for user 'sa'". Userinfo and the
+   * database name are percent-decoded, as every other URL path in Tina4 is.
+   */
+  private parseUrl(url: string): { host: string; port?: number; user?: string; password?: string; database?: string; options: Record<string, string> } {
+    const q = url.indexOf("?");
+    const base = q === -1 ? url : url.slice(0, q);
+    const options: Record<string, string> = {};
+    if (q !== -1) {
+      for (const [k, v] of new URLSearchParams(url.slice(q + 1))) options[k] = v;
+    }
+    const match = base.match(/(?:mssql|sqlserver):\/\/(?:([^:]+):([^@]+)@)?([^:/]+)(?::(\d+))?\/(.+)/);
     if (match) {
       return {
-        user: match[1],
-        password: match[2],
+        user: match[1] === undefined ? undefined : decodeURIComponent(match[1]),
+        password: match[2] === undefined ? undefined : decodeURIComponent(match[2]),
         host: match[3],
         port: match[4] ? parseInt(match[4], 10) : undefined,
-        database: match[5],
+        database: decodeURIComponent(match[5]),
+        options,
       };
     }
-    return { host: "localhost", database: url };
+    return { host: "localhost", database: base, options };
   }
 
   private ensureConnected(): void {
