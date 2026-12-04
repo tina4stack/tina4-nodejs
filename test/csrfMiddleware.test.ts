@@ -36,6 +36,7 @@ import {
   attachCsrfFromEnv,
 } from "../packages/core/src/middleware.ts";
 import { getToken } from "../packages/core/src/auth.ts";
+import { expiredToken } from "./_expiredToken.ts";
 import { Session } from "../packages/core/src/session.ts";
 import { createHmac } from "node:crypto";
 import { mkdtempSync } from "node:fs";
@@ -348,8 +349,8 @@ console.log("\n-- Invalid tokens --");
 
 {
   csrfOn();
-  const expiredToken = getToken({ type: "form" }, -1); // expired 1 minute ago
-  const req = mockRequest({ method: "POST", body: { formToken: expiredToken } });
+  const staleToken = expiredToken({ type: "form" }); // already expired
+  const req = mockRequest({ method: "POST", body: { formToken: staleToken } });
   const { res, raw } = mockResponse();
   CsrfMiddleware.beforeCsrf(req, res);
   assert("Expired token returns 403", raw.statusCode === 403);

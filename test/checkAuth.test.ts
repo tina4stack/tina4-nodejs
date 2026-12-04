@@ -39,6 +39,7 @@ import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getToken, validToken, getPayload } from "../packages/core/src/auth.ts";
+import { expiredToken } from "./_expiredToken.ts";
 import { startServer } from "../packages/core/src/index.ts";
 import { Session, sessionCookieName } from "../packages/core/src/session.ts";
 import { exitOnceDrained } from "../packages/core/src/server.ts";
@@ -192,7 +193,7 @@ try {
     assert("Invalid Bearer header returns a real 401", r.status === 401, `status=${r.status}`);
   }
   {
-    const expired = getToken({ userId: 1 }, -1);
+    const expired = expiredToken({ userId: 1 });
     const r = await request(PORT, "GET", "/api/secure", { Authorization: `Bearer ${expired}` });
     assert("Expired Bearer header returns a real 401", r.status === 401, `status=${r.status}`);
   }
@@ -226,7 +227,7 @@ try {
     assert("Invalid body formToken returns a real 401", r.status === 401, `status=${r.status}`);
   }
   {
-    const expired = getToken({ userId: 1 }, -1);
+    const expired = expiredToken({ userId: 1 });
     const r = await postJson(PORT, "/api/secure", { formToken: expired });
     assert("Expired body formToken returns a real 401", r.status === 401, `status=${r.status}`);
   }
@@ -272,7 +273,7 @@ try {
 
     // An expired JWT genuinely stored in the real store.
     {
-      const expired = getToken({ userId: 1 }, -1);
+      const expired = expiredToken({ userId: 1 });
       const writer = new Session();
       const sid = writer.start();
       writer.set("token", expired);
@@ -368,22 +369,21 @@ try {
     assert("Session wins: correct userId", r3.json?.user?.userId === 30);
     assert("Session wins: no FreshToken", r3.headers["freshtoken"] === undefined);
 
-    // Invalid header falls through to a valid body.
+    // A token that is presented and fails is a failure: a valid body token
+    // behind an invalid header does not rescue the request.
     const r4 = await postJson(PORT, "/api/secure", { formToken: bodyToken }, {
       Authorization: "Bearer invalid.header.jwt",
     });
-    assert("Invalid header falls through to valid body", r4.json?.user?.source === "body",
-      `got ${JSON.stringify(r4.json?.user)}`);
-    assert("Fallthrough body: FreshToken header is set", typeof r4.headers["freshtoken"] === "string");
+    assert("Invalid header + valid body is 401", r4.status === 401, `got ${r4.status}`);
+    assert("Invalid header + valid body: no FreshToken", r4.headers["freshtoken"] === undefined);
 
-    // Invalid header + invalid body falls through to a valid session.
+    // Nor does a valid session behind an invalid header and body.
     const r5 = await postJson(PORT, "/api/secure", { formToken: "invalid.body.jwt" }, {
       Authorization: "Bearer invalid.header.jwt",
       Cookie: cookie,
     });
-    assert("Invalid header+body falls through to valid session", r5.json?.user?.source === "session",
-      `got ${JSON.stringify(r5.json?.user)}`);
-    assert("Fallthrough session: no FreshToken", r5.headers["freshtoken"] === undefined);
+    assert("Invalid header+body + valid session is 401", r5.status === 401, `got ${r5.status}`);
+    assert("Invalid header+body + valid session: no FreshToken", r5.headers["freshtoken"] === undefined);
 
     writer.destroy();
   }

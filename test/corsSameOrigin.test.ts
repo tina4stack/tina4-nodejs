@@ -198,7 +198,9 @@ const VARIANTS: Array<[string, Record<string, string>]> = [
     { Host: "app.test", "X-Forwarded-Proto": "https", Origin: "https://app.test:443" }],
 ];
 for (const [name, headers] of VARIANTS) {
-  const s = await boot({ TINA4_CORS_ORIGINS: "https://partner.example.com" });
+  // The test client stands in for the TLS proxy, so it is listed:
+  // X-Forwarded-Proto counts only from TINA4_TRUSTED_PROXIES.
+  const s = await boot({ TINA4_CORS_ORIGINS: "https://partner.example.com", TINA4_TRUSTED_PROXIES: "127.0.0.1, ::1, ::ffff:127.0.0.1" });
   try {
     const mark = s.output().length;
     const r = await send(s.port, "POST", { ...JSON_POST, ...headers });

@@ -212,15 +212,19 @@ Max upload size: `TINA4_MAX_UPLOAD_SIZE` env var (default 10MB).
 ### Auth
 
 ```typescript
-// expires_in is in MINUTES (default 60). Reads TINA4_SECRET from env if not passed.
-getToken(payload, secret?, expiresIn=60): string
-validToken(token, secret?): Record | null
+// expiresIn is in MINUTES; omitted = TINA4_TOKEN_EXPIRES_IN, then TINA4_TOKEN_LIMIT, then 60
+// (one rule for every helper and for Frond form tokens; a bad setting falls back to 60).
+// Every token carries exp: a lifetime of 0 means that default; a negative one falls back to it (one warning).
+// Reads TINA4_SECRET from env if not passed.
+getToken(payload, secret?, expiresIn?): string
+validToken(token, secret?): Record | null  // JSON-object payloads only; also accepts a form token
+isIdentityPayload(payload): boolean  // gate a login on this, not on validToken() alone
 getPayload(token): Record | null
-refreshToken(token, expiresIn=60): string | null  // reads TINA4_SECRET from env
+refreshToken(token, expiresIn?): string | null  // reads TINA4_SECRET from env
 hashPassword(password, salt?, iterations=260000): string  // PBKDF2-SHA256, $ delimiter
 checkPassword(password, hash): boolean  // timing-safe
 validateApiKey(provided, expected?): boolean  // reads TINA4_API_KEY from env
-authenticateRequest(headers, secret?): Record | null  // Bearer JWT, falls back to API key
+authenticateRequest(headers, secret?): Record | null  // Bearer JWT (scheme in any case), falls back to API key; refuses form tokens
 // Also available as Auth.getToken(), Auth.validToken(), etc.
 ```
 
@@ -267,6 +271,8 @@ rather than falling through to the `file` default, because a silent demotion to 
 would log every user out on deploy and look like an outage.
 
 **Backend-failure policy (all 4 frameworks): log-loud + degrade.** A backend (Redis/Valkey/Mongo/DB) that becomes unreachable mid-request is logged via `Log.error` and degraded rather than crashing the app or losing data silently. The external handlers now **throw** a transport error on an unreachable server (previously they swallowed it to an empty string — silent data loss); the `Session` boundary catches it: a read failure yields an empty session (the request still serves), and `save()` returns `false` (best-effort, dirty flag retained for a later retry). A genuine key/doc miss still returns empty **without** logging — empty is not a failure. Set `TINA4_SESSION_STRICT=true` to re-throw instead. Call `regenerate()` right after a successful login or privilege change to defeat session fixation.
+
+**Session cookie (all 4 frameworks).** Every response for a stored session sends the cookie again, so its lifetime slides with the stored deadline (`TINA4_SESSION_TTL` seconds of inactivity; `0` = never expires, sent with no Max-Age so the browser keeps it until it closes; a value that is not a whole number of 0 or more uses 3600 and logs a warning). `destroy()` sends an expired cookie. When the store fails to answer the read, the cookie's id is kept (ADR-0021: an outage never rotates ids) but the session is marked unconfirmed: nothing is written under that id and no cookie of any kind is sent for that request, so the browser keeps its cookie and resumes once the store answers. `Secure` follows the real connection, or `X-Forwarded-Proto` only from a proxy listed in `TINA4_TRUSTED_PROXIES`; behind a TLS proxy that is not listed, set `TINA4_SESSION_SECURE=true`. Two saves of one session at the same instant in one process both keep their changes; across processes the record is always whole, but the later save can drop the earlier one's change (last writer wins).
 
 ### Database extras
 

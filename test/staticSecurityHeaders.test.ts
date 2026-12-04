@@ -139,6 +139,8 @@ const server = await startServer({ port: PORT, basePath: TEST_DIR });
 // NEGATIVE: moving the headers onto the static path must not leak HSTS onto
 // plain HTTP. It stays HTTPS-only (SECHDR-DEC-02) there as on a route.
 process.env.TINA4_HSTS = "31536000";
+// The test client stands in for the TLS proxy, so it is listed.
+process.env.TINA4_TRUSTED_PROXIES = "127.0.0.1, ::1, ::ffff:127.0.0.1";
 {
   const plain = await get("/index.html");
   const https = await get("/index.html", { "X-Forwarded-Proto": "https" });
@@ -148,6 +150,7 @@ process.env.TINA4_HSTS = "31536000";
     `plain=${String(plain.headers["strict-transport-security"])} https=${String(https.headers["strict-transport-security"])}`);
 }
 delete process.env.TINA4_HSTS;
+delete process.env.TINA4_TRUSTED_PROXIES;
 
 server.close();
 delete process.env.TINA4_RATE_LIMIT;

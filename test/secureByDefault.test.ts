@@ -36,6 +36,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Router } from "../packages/core/src/router.ts";
 import { getToken } from "../packages/core/src/auth.ts";
+import { expiredToken } from "./_expiredToken.ts";
 import { startServer } from "../packages/core/src/index.ts";
 import type { Tina4Request, Tina4Response, RouteHandler } from "../packages/core/src/types.ts";
 import { exitOnceDrained } from "../packages/core/src/server.ts";
@@ -203,7 +204,7 @@ try {
   // ── Edge cases, all on the wire ───────────────────────────────────────────
   console.log("\n-- Edge cases --");
   {
-    const expired = getToken({ userId: 1 }, -1);
+    const expired = expiredToken({ userId: 1 });
     const r = await call("POST", "/api/data", { Authorization: `Bearer ${expired}` });
     assert("Expired Bearer on POST returns a real 401", r.status === 401, `status=${r.status}`);
   }

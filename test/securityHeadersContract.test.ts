@@ -177,6 +177,19 @@ const server = await startServer({
 console.log("\n--- HSTS is HTTPS-only ---");
 process.env.TINA4_HSTS = HSTS;
 
+// NEGATIVE: X-Forwarded-Proto from a peer not in TINA4_TRUSTED_PROXIES is
+// ignored, so the request is plain http and gets no HSTS.
+delete process.env.TINA4_TRUSTED_PROXIES;
+{
+  const headers = await getHeaders({ "X-Forwarded-Proto": "https" });
+  assert("forwarded proto from an unlisted peer does not turn on hsts",
+    headers["strict-transport-security"] === undefined,
+    `got "${String(headers["strict-transport-security"])}"`);
+}
+
+// The test client stands in for the TLS proxy from here on, so it is listed.
+process.env.TINA4_TRUSTED_PROXIES = "127.0.0.1, ::1, ::ffff:127.0.0.1";
+
 // POSITIVE: X-Forwarded-Proto: https => HSTS present with the exact value.
 {
   const headers = await getHeaders({ "X-Forwarded-Proto": "https" });
@@ -202,6 +215,7 @@ process.env.TINA4_HSTS = HSTS;
 }
 
 delete process.env.TINA4_HSTS;
+delete process.env.TINA4_TRUSTED_PROXIES;
 
 server.close();
 

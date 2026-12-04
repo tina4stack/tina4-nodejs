@@ -158,7 +158,11 @@ try {
     if (cookies.length === 1) {
       const read = await get("/read", cookies[0].split(";")[0]);
       assert("a replay of the write's cookie resumes the session", read.body === "user=alice", read.body);
-      assert("a resumed session needs no new cookie", read.setCookies.length === 0, JSON.stringify(read.setCookies));
+      // The replay's response sends the cookie again for the same id, so its
+      // expiry moves forward with the stored deadline.
+      assert("a resumed session is sent its cookie again, for the same id",
+        read.setCookies.length === 1 && read.setCookies[0].split(";")[0] === cookies[0].split(";")[0],
+        JSON.stringify(read.setCookies));
     }
   }
 

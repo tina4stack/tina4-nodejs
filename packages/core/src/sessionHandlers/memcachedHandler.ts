@@ -85,9 +85,10 @@ export class MemcachedSessionHandler implements SessionHandler {
         ? parseInt(process.env.TINA4_SESSION_MEMCACHED_PORT, 10)
         : 11211);
     this.prefix = config?.prefix ?? process.env.TINA4_SESSION_MEMCACHED_PREFIX ?? "tina4:session:";
-    this.ttl =
-      config?.ttl ??
-      (process.env.TINA4_SESSION_TTL ? parseInt(process.env.TINA4_SESSION_TTL, 10) : 3600);
+    // The same rule as sessionTtl() in session.ts (which passes its own ttl on
+    // every write): a whole number of 0 or more, else 3600.
+    const rawTtl = (process.env.TINA4_SESSION_TTL ?? "").trim();
+    this.ttl = config?.ttl ?? (/^\d+$/.test(rawTtl) ? Number(rawTtl) : 3600);
   }
 
   private key(sessionId: string): string {

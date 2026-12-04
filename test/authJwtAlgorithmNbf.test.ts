@@ -26,6 +26,7 @@ import {
   JWT_LEEWAY_SECONDS,
   resolveAlgorithm,
 } from "../packages/core/src/auth.ts";
+import { expiredToken } from "./_expiredToken.ts";
 import type { Tina4Request, Tina4Response } from "../packages/core/src/types.ts";
 import { exitOnceDrained } from "../packages/core/src/server.ts";
 
@@ -327,19 +328,16 @@ console.log("\n-- nbf (not-before) --");
 }
 
 {
-  // NEGATIVE: adding nbf must not have displaced the exp check. expiresIn=0
-  // means "do not stamp an exp", which lets the payload's own exp survive.
-  const alreadyExpired = getToken({ userId: 1, exp: nowSeconds() - 600 }, SECRET, 0);
+  // NEGATIVE: adding nbf must not have displaced the exp check. The token is
+  // minted an hour ago with a one-minute lifetime, so it has already expired.
+  const alreadyExpired = expiredToken({ userId: 1 }, SECRET);
   assert("expiry is still enforced alongside nbf", validToken(alreadyExpired, SECRET) === null);
 }
 
 {
-  // Both claims together: valid nbf + expired exp still fails.
-  const token = getToken(
-    { userId: 1, nbf: nowSeconds() - 600, exp: nowSeconds() - 60 },
-    SECRET,
-    0,
-  );
+  // Both claims together: valid nbf + expired exp still fails. Minted an hour
+  // ago with a one-minute lifetime and an nbf before that.
+  const token = expiredToken({ userId: 1, nbf: nowSeconds() - 4200 }, SECRET);
   assert("a past nbf does not rescue an expired token", validToken(token, SECRET) === null);
 }
 

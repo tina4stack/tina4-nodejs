@@ -16,6 +16,7 @@ import {
   authMiddleware,
   refreshToken, authenticateRequest, validateApiKey,
 } from "../packages/core/src/auth.ts";
+import { expiredToken } from "./_expiredToken.ts";
 import { generateKeyPairSync } from "node:crypto";
 import type { Tina4Request, Tina4Response, Middleware } from "../packages/core/src/types.ts";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -67,14 +68,17 @@ assert("iss claim preserved", payload2?.iss === "tina4");
 
 console.log("\n-- JWT Expiration --");
 
-const expiredToken = getToken({ userId: 1 }, -1); // already expired
-assert("Expired token returns false", validToken(expiredToken) === null);
+const pastToken = expiredToken({ userId: 1 }); // already expired
+assert("Expired token returns false", validToken(pastToken) === null);
 
-// Token with no expiry (expiresIn = 0)
-const noExpToken = getToken({ userId: 1 }, 0);
-assert("Token with expiresIn=0 is valid", validToken(noExpToken) !== null);
-const noExpPayload = getPayload(noExpToken);
-assert("Token with expiresIn=0 has no exp claim", noExpPayload !== null && !("exp" in noExpPayload));
+// A lifetime of 0 means the configured default (60 minutes here), never a
+// token with no exp claim; a negative lifetime falls back to the default too.
+for (const lifetime of [0, -1]) {
+  const t = getToken({ userId: 1 }, lifetime);
+  assert(`Token with expiresIn=${lifetime} is valid`, validToken(t) !== null);
+  const p = getPayload(t);
+  assert(`Token with expiresIn=${lifetime} lives the default 60 minutes`, p !== null && (p.exp as number) - (p.iat as number) === 3600);
+}
 
 // expiresIn is in MINUTES (parity with Python/PHP/Ruby): exp == iat + expiresIn*60.
 {
@@ -119,7 +123,7 @@ const decoded1 = getPayload(token1);
 assert("getPayload returns payload", decoded1 !== null);
 assert("getPayload contains userId", decoded1?.userId === 42);
 
-const decodedExpired = getPayload(expiredToken);
+const decodedExpired = getPayload(pastToken);
 assert("getPayload ignores expiration", decodedExpired !== null);
 assert("getPayload ignores bad signature", getPayload(tamperedToken) !== null);
 assert("getPayload returns null for garbage", getPayload("xxx") === null);
@@ -227,7 +231,7 @@ function mockResponse(): { response: Tina4Response; lastCall: { data: unknown; s
 
 // Expired token
 {
-  const expToken = getToken({ userId: 1 }, -1);
+  const expToken = expiredToken({ userId: 1 });
   const req = mockRequest(`Bearer ${expToken}`);
   const mock = mockResponse();
   let nextCalled = false;
@@ -277,14 +281,14 @@ console.log("\n-- Token Refresh --");
 
 {
   // refreshToken default lifetime is 60 minutes.
-  const original = getToken({ userId: 9 }, 0); // non-expiring source token
+  const original = getToken({ userId: 9 }, 5); // a live source token
   const refreshed = refreshToken(original);
   const p = getPayload(refreshed!)!;
   assert("refreshToken default expiry is 60 minutes (exp == iat + 3600)", (p.exp as number) - (p.iat as number) === 60 * 60);
 }
 
 {
-  const expired = getToken({ userId: 1 }, -1);
+  const expired = expiredToken({ userId: 1 });
   const refreshed = refreshToken(expired);
   assert("refreshToken returns null for expired token", refreshed === null);
 }
@@ -324,7 +328,7 @@ console.log("\n-- authenticateRequest --");
 }
 
 {
-  const expired = getToken({ userId: 1 }, -1);
+  const expired = expiredToken({ userId: 1 });
   const payload = authenticateRequest(
     { authorization: `Bearer ${expired}` },
   );
@@ -391,7 +395,7 @@ console.log("\n-- Auth Class Wrapper --");
   }
 
   // 2: validToken actually validates — an expired token and a non-JWT both fail.
-  assert("Auth.validToken rejects an expired token (null)", Auth.validToken(Auth.getToken({ userId: 1 }, -1)) === null);
+  assert("Auth.validToken rejects an expired token (null)", Auth.validToken(expiredToken({ userId: 1 })) === null);
   assert("Auth.validToken rejects a non-JWT string (null)", Auth.validToken("not.a.jwt") === null);
 
   // 3: getPayload decodes multiple claims from a real token.

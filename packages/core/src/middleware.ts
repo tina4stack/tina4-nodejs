@@ -8,11 +8,11 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import type { Tina4Request, Tina4Response, Middleware } from "./types.js";
 import { HTTP_OK, HTTP_FORBIDDEN } from "./constants.js";
-import { validToken, getPayload, isIdentityPayload } from "./auth.js";
+import { validToken, getPayload, isIdentityPayload, validateApiKey, bearerFromHeader } from "./auth.js";
 import { Log } from "./logger.js";
 import { isTruthy } from "./dotenv.js";
 import { defaultRouter, type Router } from "./router.js";
-import { resolveClientIp } from "./trustedProxy.js";
+import { resolveClientIp, isTrustedProxy } from "./trustedProxy.js";
 import { currentCspNonce, resolveCspHeader } from "./csp.js";
 import { getFrond, getFrameworkFrond, wantsJson, negotiatedErrorBody, renderNegotiatedError } from "./response.js";
 
@@ -669,9 +669,9 @@ function applyCorsHeaders(res: Tina4Response, headers: Record<string, string>): 
  * case-insensitively and http:80 / https:443 equal the port-less form. An
  * unparseable Origin (including the opaque "null") is never same-origin.
  *
- * Proxy headers are honoured without a trusted-proxy check on purpose: the
- * answer only decides whether a CORS WARNING is logged, never what the policy
- * grants, so a forged header gains the sender nothing.
+ * The forwarded headers count only when the peer is a proxy listed in
+ * TINA4_TRUSTED_PROXIES, the same rule request.ts applies to the URL; from any
+ * other sender the socket's scheme and the Host header decide.
  */
 export function isSameOriginRequest(req: {
   headers: Record<string, string | string[] | undefined>;
@@ -680,10 +680,13 @@ export function isSameOriginRequest(req: {
   const first = (value: string | string[] | undefined): string | undefined =>
     (Array.isArray(value) ? value[0] : value)?.split(",")[0]?.trim() || undefined;
   const origin = first(req.headers.origin);
-  const host = first(req.headers["x-forwarded-host"]) ?? first(req.headers.host);
+  const socket = req.socket as { encrypted?: boolean; remoteAddress?: string } | undefined;
+  const trusted = isTrustedProxy(socket?.remoteAddress ?? "");
+  const host = (trusted ? first(req.headers["x-forwarded-host"]) : undefined) ?? first(req.headers.host);
   if (!origin || !host) return false;
-  const encrypted = Boolean((req.socket as { encrypted?: boolean } | undefined)?.encrypted);
-  const scheme = (first(req.headers["x-forwarded-proto"]) ?? (encrypted ? "https" : "http")).toLowerCase();
+  const encrypted = Boolean(socket?.encrypted);
+  const forwardedProto = trusted ? first(req.headers["x-forwarded-proto"]) : undefined;
+  const scheme = (forwardedProto ?? (encrypted ? "https" : "http")).toLowerCase();
   try {
     const own = new URL(`${scheme}://${host}`).origin;
     const claimed = new URL(origin).origin;
@@ -1063,19 +1066,21 @@ export class SecurityHeadersMiddleware {
    * Python (request.is_secure_scheme), PHP (Request::isSecureScheme) and Ruby
    * (Request.secure_scheme?): a TLS-terminating proxy forwards plain HTTP with
    * `x-forwarded-proto`, whose FIRST hop is the client-facing scheme; falling
-   * back to the native TLS socket when no such header is present. Its name is
+   * back to the native TLS socket when no such header is present. The header
+   * counts only from a proxy listed in TINA4_TRUSTED_PROXIES. Its name is
    * not before- or after-prefixed, so hook discovery never calls it as a hook.
    */
   private static isSecureRequest(req: Tina4Request): boolean {
-    const xfProto = (req.headers as Record<string, string | string[] | undefined>)[
-      "x-forwarded-proto"
-    ];
+    const socket = req.socket as { encrypted?: boolean; remoteAddress?: string } | undefined;
+    const xfProto = isTrustedProxy(socket?.remoteAddress ?? "")
+      ? (req.headers as Record<string, string | string[] | undefined>)["x-forwarded-proto"]
+      : undefined;
     const firstHop = (Array.isArray(xfProto) ? xfProto[0] : xfProto)
       ?.split(",")[0]
       ?.trim()
       .toLowerCase();
     if (firstHop) return firstHop === "https";
-    return Boolean((req.socket as { encrypted?: boolean } | undefined)?.encrypted);
+    return Boolean(socket?.encrypted);
   }
 }
 
@@ -1095,11 +1100,18 @@ function csrfRouteSkips(req: Tina4Request): boolean {
 
 function csrfBearerIsValid(req: Tina4Request, secret: string): boolean {
   const authHeader = req.headers.authorization ?? "";
-  if (!authHeader.startsWith("Bearer ")) return false;
-  const bearerToken = authHeader.slice(7).trim();
+  // The scheme is read with the shared helper, so "bearer" and "BEARER" count
+  // like "Bearer" (RFC 9110 s11.1). A value with whitespace around it still
+  // does not excuse the request from the form-token check: only
+  // "<scheme> <token>" with exactly one space and no padding skips it.
+  const bearerToken = bearerFromHeader(authHeader);
+  if (!bearerToken || authHeader !== `${authHeader.slice(0, 6)} ${bearerToken}`) return false;
+  // The TINA4_API_KEY authenticates a client, not a browser: no form token is
+  // asked of it either.
+  if (validateApiKey(bearerToken)) return true;
   // Only an IDENTITY token marks an API client; a form token in the Bearer
   // slot is not one and does not skip the check (ADR-0079 s1).
-  return Boolean(bearerToken && isIdentityPayload(validToken(bearerToken, secret)));
+  return isIdentityPayload(validToken(bearerToken, secret));
 }
 
 function csrfRequestToken(req: Tina4Request): { token: string; fromQuery: boolean } {
@@ -1157,7 +1169,9 @@ function csrfSessionMatches(req: Tina4Request, payload: Record<string, unknown>)
  *     blank (there is NO built-in default), and a blank HMAC key is publicly
  *     reproducible — so no token can be trusted and every write is rejected
  *     (403). This is the SEC-01 / CSRF-DEC-01 no-default-secret guarantee.
- *   - Skips requests with a valid Authorization: Bearer header (API clients).
+ *   - Skips requests whose Authorization: Bearer value is a valid identity token
+ *     or the TINA4_API_KEY (API clients), read exactly as the route gate reads
+ *     it: a value with surrounding whitespace does not skip.
  *   - Checks request body formToken then X-Form-Token header.
  *   - Rejects if token found in query string formToken (log warning, 403).
  *   - Validates token with validToken using the resolved SECRET, and enforces
