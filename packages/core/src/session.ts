@@ -84,31 +84,27 @@ const ttlWarned = new Set<string>();
  * the setting, so the stored deadline and the cookie never disagree:
  *
  *  - unset or blank: 3600;
- *  - a whole number above zero: that many seconds;
- *  - anything else (0, -1, abc, 1e3, 12.5): 3600, with one warning naming the
- *    setting. 0 kept the record for ever while the cookie went out with
- *    Max-Age=0 (deleted at once); parseInt turned the others into Max-Age=-1,
- *    Max-Age=NaN, Max-Age=1 and Max-Age=12.
+ *  - a whole number of zero or more: that many seconds. 0 means the session
+ *    never expires: the record keeps no deadline and the cookie carries no
+ *    Max-Age, so the browser keeps it until it closes;
+ *  - anything else (-1, abc, 1e3, 12.5): 3600, with one warning naming the
+ *    setting. parseInt used to turn these into Max-Age=-1, Max-Age=NaN,
+ *    Max-Age=1 and Max-Age=12.
  */
 export function sessionTtl(): number {
   const raw = process.env.TINA4_SESSION_TTL;
   if (raw === undefined || raw.trim() === "") return DEFAULT_SESSION_TTL;
   const value = raw.trim();
-  if (/^\d+$/.test(value) && Number(value) > 0) return Number(value);
+  if (/^\d+$/.test(value)) return Number(value);
   if (!ttlWarned.has(raw)) {
     ttlWarned.add(raw);
     try {
-      Log.warning(`TINA4_SESSION_TTL=${JSON.stringify(raw)} is not a whole number of seconds above 0; using ${DEFAULT_SESSION_TTL}`);
+      Log.warning(`TINA4_SESSION_TTL=${JSON.stringify(raw)} is not a whole number of seconds (0 or more); using ${DEFAULT_SESSION_TTL}`);
     } catch {
       // Logging must never break a request.
     }
   }
   return DEFAULT_SESSION_TTL;
-}
-
-/** An explicit ttl above 0, else sessionTtl(): 0 or less means the configured default (ADR-0027). */
-function configuredOrDefaultTtl(ttl?: number): number {
-  return ttl !== undefined && ttl > 0 ? ttl : sessionTtl();
 }
 
 // ── Session id validation ─────────────────────────────────────────
@@ -498,6 +494,15 @@ export class Session {
    * regenerate() mints nothing either.
    */
   private ended = false;
+  /**
+   * True when start() kept the cookie's id because the store did not answer
+   * the read (ADR-0021 s6). The store has not confirmed the id, so for the rest
+   * of this request nothing is written under it and no cookie is sent: the
+   * browser keeps the cookie it holds and resumes once the store answers.
+   */
+  private unconfirmed = false;
+  /** True once destroy() ran in this request: the one case an expired cookie goes out. */
+  private destroyed = false;
 
   constructor(backend?: string, config?: SessionConfig) {
     const backendType = resolveBackend(
@@ -507,7 +512,7 @@ export class Session {
         ?? "file",
     );
 
-    this.ttl = configuredOrDefaultTtl(config?.ttl);
+    this.ttl = config?.ttl ?? sessionTtl();
 
     this.strict = isTruthy(process.env.TINA4_SESSION_STRICT);
 
@@ -656,15 +661,27 @@ export class Session {
     if (sessionId !== undefined && !isValidSessionId(sessionId)) {
       sessionId = undefined;
     }
+    this.unconfirmed = false;
     if (sessionId) {
-      // A read that FAILED confirms nothing, so the id is not adopted then
-      // either: a fresh one is minted below. That logs nobody out during an
-      // outage: a fresh session gets no cookie unless it is stored
-      // (isStored()), so the browser keeps its real cookie and resumes once the
-      // store answers. Adopting the id let a save later in the request write
-      // under an id the client chose, and write a near-empty record over the
-      // user's real one.
       const loaded = this.safeRead(sessionId);
+      if (!loaded && this.lastReadFailed) {
+        // The store did not ANSWER. That is not evidence the id is unknown, so
+        // keep it and degrade to an empty session rather than rotating
+        // (ADR-0021 s6). The id is unconfirmed: nothing is written under it for
+        // this request and no cookie goes out. A save would otherwise store an
+        // id the client chose, or write a near-empty record over the user's
+        // real one.
+        this.sessionId = sessionId;
+        const now = Math.floor(Date.now() / 1000);
+        this.data = { _created: now, _accessed: now };
+        this.dirty = false;
+        this.stored = false;
+        this.unconfirmed = true;
+        this.loaded = new Map();
+        this.cleared = false;
+        this.ended = false;
+        return sessionId;
+      }
       if (loaded) {
         // Expiry is the HANDLER's job, and it is decided from the record's own
         // absolute deadline. There used to be a SECOND, relative check here —
@@ -752,6 +769,16 @@ export class Session {
       this.safeDestroy(this.sessionId);
     }
     this.forget();
+    this.destroyed = true;
+  }
+
+  /**
+   * Whether destroy() ran in this request. Only then does the response tell the
+   * browser to drop the cookie; a session that save() found ended by another
+   * request is forgotten with no cookie at all (ADR-0087).
+   */
+  isDestroyed(): boolean {
+    return this.destroyed;
   }
 
   /**
@@ -819,13 +846,16 @@ export class Session {
     const oldId = this.sessionId;
     const oldData = this.data;
 
-    // Remove old session
-    if (oldId) {
+    // Remove old session. An id kept through a failed read names a record this
+    // request never saw: it is left alone rather than destroyed with nothing
+    // carried.
+    if (oldId && !this.unconfirmed) {
       this.safeDestroy(oldId);
     }
 
     // New ID, keep data
     this.sessionId = randomBytes(16).toString("hex");
+    this.unconfirmed = false;
     this.data = oldData ?? { _created: Math.floor(Date.now() / 1000), _accessed: Math.floor(Date.now() / 1000) };
     this.data._accessed = Math.floor(Date.now() / 1000);
     this.dirty = true;
@@ -881,6 +911,15 @@ export class Session {
    * anything in it (deleting a key it never had, clear(), regenerate() on an
    * empty session) leave it fresh: a record with no data is not a session.
    */
+  /**
+   * Whether start() kept the cookie's id through a failed store read. Such a
+   * session is never written and never given a cookie (not even an expiring
+   * one) for the rest of the request.
+   */
+  isUnconfirmed(): boolean {
+    return this.unconfirmed;
+  }
+
   isStored(): boolean {
     return this.sessionId !== null && this.stored;
   }
@@ -905,7 +944,7 @@ export class Session {
    *   TINA4_SESSION_SAMESITE  — SameSite attribute (default: "Lax")
    *   TINA4_SESSION_HTTPONLY  — emit HttpOnly (default: true)
    *   TINA4_SESSION_SECURE    — emit Secure (default: false)
-   *   TINA4_SESSION_TTL       — Max-Age (default: 3600; see sessionTtl())
+   *   TINA4_SESSION_TTL       — Max-Age (default: 3600; 0 sends none)
    */
   cookieHeader(cookieName?: string): string {
     return buildSessionCookie(this.sessionId, this.ttl, cookieName);
@@ -950,12 +989,16 @@ export class Session {
    * rather than that long after its last CHANGE (ADR-0087 — a session's expiry
    * slides on activity). The re-write is the re-read, merged record, so sliding
    * the deadline is concurrent-safe: it never clobbers another request's change,
-   * and never re-creates an ended record. A request with no stored session and no
+   * never re-creates an ended record, and TINA4_SESSION_TTL=0 still re-stamps a
+   * never-expires deadline (ADR-0027). A request with no stored session and no
    * change writes nothing — there is no deadline to move.
    */
   save(): boolean {
     if (!this.sessionId || !this.data) return true;
     if (this.isFresh()) return true;
+    // The id came from the cookie through a failed read (start()): the store
+    // has not confirmed it, so nothing is written under it (dirty is kept).
+    if (this.unconfirmed) return false;
     let record: SessionData = this.data;
     if (this.stored) {
       const current = this.safeRead(this.sessionId);
@@ -1121,20 +1164,22 @@ export function buildSessionCookie(
   if (httpOnly) parts.push("HttpOnly");
   parts.push(`SameSite=${sameSite}`);
   if (secure) parts.push("Secure");
-  // A ttl of 0 or less sends Max-Age=0, which tells the browser to drop the
-  // cookie (the logout cookie asks for exactly that).
-  parts.push(`Max-Age=${Math.max(ttl, 0)}`);
+  // A lifetime of 0 never expires: no Max-Age, so the browser keeps the cookie
+  // until it closes. Max-Age=0 would delete it at once. A negative ttl asks for
+  // the cookie to be dropped (Max-Age=0).
+  if (ttl > 0) parts.push(`Max-Age=${ttl}`);
+  else if (ttl < 0) parts.push("Max-Age=0");
   return parts.join("; ");
 }
 
 /**
  * The Set-Cookie value for this request's session: its cookie when the store
- * holds it, an expired cookie when the request ended the session its cookie
- * named, or null when none is owed (headers have gone out, or the session is
+ * holds it, an expired cookie when the request called destroy() on the session
+ * its cookie named, or null when none is owed (headers have gone out, or the session is
  * not stored: a cookie for it would name nothing).
  */
 export function sessionCookieToSend(
-  sess: { isFresh(): boolean; isStored?(): boolean },
+  sess: { isFresh(): boolean; isStored?(): boolean; isUnconfirmed?(): boolean; isDestroyed?(): boolean },
   existingSid: string | undefined,
   rawReq: { headers: Record<string, string | string[] | undefined>; socket?: unknown },
   rawRes: { headersSent: boolean },
@@ -1163,11 +1208,23 @@ export function sessionCookieToSend(
     const stored = typeof sess.isStored === "function" ? sess.isStored() : !sess.isFresh();
     return stored ? buildSessionCookie(newSid, sessionTtl(), undefined, forwardedProto, socketEncrypted) : null;
   }
-  // The request ended the session its cookie named (destroy(), or a save that
-  // found another request had ended it): an expired cookie, so the browser
-  // stops presenting the dead id.
-  if (existingSid) return buildSessionCookie("", -1, undefined, forwardedProto, socketEncrypted);
-  return null;
+  return logoutCookieOwed(sess, existingSid)
+    ? buildSessionCookie("", -1, undefined, forwardedProto, socketEncrypted)
+    : null;
+}
+
+/**
+ * Whether the response owes the browser an expired cookie: only when the
+ * request called destroy() on the session its cookie named. Not for a session
+ * save() found ended by another request (ADR-0087: forgotten, no cookie), nor
+ * for one kept through a failed store read (ADR-0021 s6: no cookie at all).
+ */
+function logoutCookieOwed(
+  sess: { isUnconfirmed?(): boolean; isDestroyed?(): boolean },
+  existingSid: string | undefined,
+): boolean {
+  if (!existingSid || typeof sess.isDestroyed !== "function" || !sess.isDestroyed()) return false;
+  return !(typeof sess.isUnconfirmed === "function" && sess.isUnconfirmed());
 }
 
 // ── Form-token session (CSRF binding) ─────────────────────────────────

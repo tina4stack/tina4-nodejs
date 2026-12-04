@@ -14,13 +14,16 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  *  - the cookie's Secure flag follows X-Forwarded-Proto only when the header
  *    comes from a proxy listed in TINA4_TRUSTED_PROXIES; TINA4_SESSION_SECURE=true
  *    forces it on for a TLS proxy that is not listed;
- *  - a TINA4_SESSION_TTL that is not a whole number above zero (0 included) is
- *    replaced by the default 3600, for the stored deadline and the cookie alike;
+ *  - TINA4_SESSION_TTL=0 means never expires on both sides: the record keeps no
+ *    deadline and the cookie carries no Max-Age, so the browser keeps it until
+ *    it closes; a value that is not a whole number of zero or more is replaced
+ *    by the default 3600;
  *  - ending a session sends a cookie that tells the browser to drop it;
  *  - every response for a stored session sends the cookie again, so the
  *    browser's copy slides with the stored deadline;
- *  - a session id the client chose is never adopted when the store fails to
- *    answer the read;
+ *  - when the store fails to answer the read, the cookie's id is kept (not
+ *    rotated) but nothing is written under it and no cookie of any kind is sent
+ *    for that request;
  *  - the file store is swept whichever of its two names selected it;
  *  - two processes saving one session at the same instant never leave the
  *    record unreadable, and a request starting meanwhile always finds it.
@@ -34,7 +37,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 import { defaultRouter, get, TestClient, Session, FileSessionHandler } from "../packages/core/src/index.ts";
 import type { Tina4Request, Tina4Response } from "../packages/core/src/index.ts";
-import { mkdtempSync, rmSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, readdirSync, readFileSync, writeFileSync, existsSync, renameSync, mkdirSync, statSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -68,6 +71,8 @@ function reset(env: Record<string, string> = {}) {
 }
 
 const client = new TestClient();
+/** Run by /session-handling/outage-write after its set(): the store answering again. */
+const RECOVER: Array<() => void> = [];
 
 async function send(path: string, headers: Record<string, string> = {}) {
   const r = await client.get(path, { headers });
@@ -123,6 +128,24 @@ async function main() {
     (req as any).session.destroy();
     return res.json({ logged_out: true });
   });
+  get("/session-handling/outage-write", async (req: Tina4Request, res: Tina4Response) => {
+    (req as any).session.set("theme", "dark");
+    for (const recover of RECOVER) recover();
+    return res.json({ id: (req as any).session.getSessionId() });
+  });
+  get("/session-handling/outage-logout", async (req: Tina4Request, res: Tina4Response) => {
+    const kept = (req as any).session.getSessionId();
+    (req as any).session.destroy();
+    return res.json({ id: kept });
+  });
+  get("/session-handling/ended-elsewhere", async (req: Tina4Request, res: Tina4Response) => {
+    // Another request logs this session out while this one is in flight.
+    const other = new Session();
+    other.start((req as any).session.getSessionId());
+    other.destroy();
+    (req as any).session.set("late", 1);
+    return res.json({ ok: true });
+  });
   get("/session-handling/fresh-logout", async (req: Tina4Request, res: Tina4Response) => {
     (req as any).session.set("x", 1);
     (req as any).session.destroy();
@@ -146,17 +169,26 @@ async function main() {
     line !== null && attrs(line).includes("Secure"), String(line));
 
   // ── TINA4_SESSION_TTL values ───────────────────────────────────────────
-  for (const value of ["0", "-1", "abc", "1e3", "12.5", " "]) {
+  reset({ TINA4_SESSION_TTL: "0" });
+  {
+    line = sessionCookie((await send("/session-handling/touch")).cookies);
+    const lifetime = line ? attrs(line).filter((a) => /^(max-age|expires)/i.test(a)) : ["no cookie"];
+    const stored = readdirSync(store).map((f) => JSON.parse(readFileSync(join(store, f), "utf-8"))._expires);
+    const again = line ? (await send("/session-handling/read", { cookie: pair(line) })).body : null;
+    assert("ttl zero keeps the record and sends a cookie the browser keeps",
+      lifetime.length === 0 && JSON.stringify(stored) === "[0]" && JSON.stringify(again) === '{"seen":1}',
+      JSON.stringify({ line, stored, again }));
+  }
+
+  for (const value of ["-1", "abc", "1e3", "12.5", " "]) {
     reset({ TINA4_SESSION_TTL: value });
     assert(`sessionTtl() reads ${JSON.stringify(value)} as 3600`, sessionTtl() === 3600, String(sessionTtl()));
     const first = await send("/session-handling/touch");
     line = sessionCookie(first.cookies);
-    const stored = readdirSync(store).map((f) => JSON.parse(readFileSync(join(store, f), "utf-8"))._expires - Date.now() / 1000);
     const again = line ? (await send("/session-handling/read", { cookie: pair(line) })).body : null;
-    assert(`ttl that is not a whole number above zero uses the default (${JSON.stringify(value)})`,
-      line !== null && attrs(line).includes("Max-Age=3600") && JSON.stringify(again) === '{"seen":1}'
-        && stored.length === 1 && Math.abs(stored[0] - 3600) < 10,
-      JSON.stringify({ line, again, stored }));
+    assert(`ttl that is not a whole number uses the default (${JSON.stringify(value)})`,
+      line !== null && attrs(line).includes("Max-Age=3600") && JSON.stringify(again) === '{"seen":1}',
+      JSON.stringify({ line, again }));
   }
 
   // ── Ending a session ───────────────────────────────────────────────────
@@ -170,6 +202,11 @@ async function main() {
       JSON.stringify(logout.cookies));
     assert("destroy of a session the browser never held sends no cookie",
       sessionCookie((await send("/session-handling/fresh-logout")).cookies) === null);
+    const other = sessionCookie((await send("/session-handling/touch")).cookies)!;
+    const ended = await send("/session-handling/ended-elsewhere", { cookie: pair(other) });
+    assert("a session ended by another request is forgotten with no cookie",
+      ended.cookies.length === 0 && !existsSync(recordPath(pair(other).split("=")[1])),
+      JSON.stringify(ended.cookies));
   }
 
   // ── Sliding expiry ─────────────────────────────────────────────────────
@@ -188,13 +225,16 @@ async function main() {
     ReadFailsStore.failing = true;
     const s = storeSession();
     const got = s.start(chosen);
+    const unconfirmed = s.isUnconfirmed();
     s.set("user", "alice");
-    ReadFailsStore.failing = false;
-    s.save();
+    ReadFailsStore.failing = false;           // the store answers again
+    const saved = s.save();
     const later = storeSession();
     const laterId = later.start(chosen);
-    assert("a client chosen id is not adopted when the store read fails",
-      got !== chosen && laterId !== chosen, JSON.stringify({ got, laterId }));
+    assert("a failed read keeps the cookie id and writes nothing under it",
+      got === chosen && unconfirmed && saved === false && !s.isStored()
+        && !existsSync(recordPath(chosen)) && laterId !== chosen,
+      JSON.stringify({ got, unconfirmed, saved, laterId }));
   }
   reset();
   {
@@ -203,14 +243,82 @@ async function main() {
     real.set("user", "alice");
     ReadFailsStore.failing = true;
     const blip = storeSession();
-    blip.start(sid);
+    const blipId = blip.start(sid);
     blip.set("theme", "dark");
     ReadFailsStore.failing = false;
-    blip.save();
+    const saved = blip.save();
     const after = storeSession();
     const afterId = after.start(sid);
+    // The browser's cookie is unchanged: no Set-Cookie for this session.
     assert("a failed read leaves the user's real session untouched",
-      afterId === sid && JSON.stringify(after.all()) === '{"user":"alice"}', JSON.stringify(after.all()));
+      blipId === sid && saved === false && !blip.isStored() && blip.isUnconfirmed()
+        && afterId === sid && JSON.stringify(after.all()) === '{"user":"alice"}',
+      JSON.stringify({ blipId, saved, all: after.all() }));
+  }
+
+  // Through the real pipeline, with a real failing read: a directory where the
+  // record's file should be. Removing it mid-request is the store answering.
+  const block = (sid: string): (() => void) => {
+    const path = recordPath(sid);
+    const aside = `${path}.aside`;
+    if (existsSync(path)) renameSync(path, aside);
+    mkdirSync(path, { recursive: true });
+    return () => {
+      if (existsSync(path) && statSync(path).isDirectory()) rmSync(path, { recursive: true, force: true });
+      if (existsSync(aside)) renameSync(aside, path);
+    };
+  };
+  const firstSid = async () =>
+    pair(sessionCookie((await send("/session-handling/touch")).cookies)!).split("=")[1];
+
+  for (const write of ["fails", "works"]) {
+    reset();
+    {
+      const sid = await firstSid();
+      const restore = block(sid);
+      if (write === "works") RECOVER.push(restore);
+      let reply;
+      try {
+        reply = await send("/session-handling/outage-write", { cookie: `tina4_session=${sid}` });
+      } finally {
+        RECOVER.length = 0;
+        restore();
+      }
+      const record = JSON.parse(readFileSync(recordPath(sid), "utf-8"))._data;
+      assert(`a failed read request neither saves nor sends a cookie (write ${write})`,
+        JSON.stringify(reply.body) === JSON.stringify({ id: sid }) && reply.cookies.length === 0
+          && record.seen === 1 && record.theme === undefined,
+        JSON.stringify({ body: reply.body, cookies: reply.cookies, record }));
+    }
+    reset();
+    {
+      const chosen = "ClientChosenSessionId0001";
+      const restore = block(chosen);
+      if (write === "works") RECOVER.push(restore);
+      let reply;
+      try {
+        reply = await send("/session-handling/outage-write", { cookie: `tina4_session=${chosen}` });
+      } finally {
+        RECOVER.length = 0;
+        restore();
+      }
+      assert(`a failed read request stores nothing under a client chosen id (write ${write})`,
+        reply.cookies.length === 0 && !existsSync(recordPath(chosen)), JSON.stringify(reply.cookies));
+    }
+  }
+  reset();
+  {
+    const sid = await firstSid();
+    const restore = block(sid);
+    let reply;
+    try {
+      reply = await send("/session-handling/outage-logout", { cookie: `tina4_session=${sid}` });
+    } finally {
+      restore();
+    }
+    assert("a logout during a failed read sends no cookie",
+      JSON.stringify(reply.body) === JSON.stringify({ id: sid }) && reply.cookies.length === 0,
+      JSON.stringify(reply.cookies));
   }
 
   // ── The file store's two names ─────────────────────────────────────────
