@@ -24,6 +24,7 @@ import net from "node:net";
 import { join } from "node:path";
 import { buildDriverlessTree, runDriverless, selftestLine, selftestPassed } from "./_driverlessTree.ts";
 import { tmpdir } from "node:os";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 const REPO = join(import.meta.dirname, "..");
 
@@ -265,7 +266,6 @@ try {
     output = runDriverless(driverlessRoot, `
 ${imports}
 import { writeSync } from "node:fs";
-import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 const cases: Array<[string, () => any]> = [
 ${cases}

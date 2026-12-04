@@ -41,6 +41,7 @@ import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { npmCommand } from "./_portableSpawn.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 const rootDir = join(import.meta.dirname, "..");
 
@@ -212,7 +213,6 @@ process.exit(0);
 // Each section runs only when its server was reachable (ZD_* set by the parent).
 const INSTALLED_PEERS_CONSUMER = `
 import { writeSync } from "node:fs";
-import { exitOnceDrained } from "../packages/core/src/server.ts";
 const report = { unhandled: [] };
 process.on("unhandledRejection", (reason) => {
   report.unhandled.push(String((reason && reason.message) || reason));

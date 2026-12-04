@@ -48,6 +48,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { TSX_CLI } from "./_portableSpawn.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 const here = import.meta.dirname;
 const repoRoot = resolve(here, "..");
 const binPath = resolve(repoRoot, "packages/cli/src/bin.ts");
@@ -386,7 +387,6 @@ console.log("\n--- 5. mutation gate: stash delegation, positive parity MUST fail
  */
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 export async function createMigration(argsOrDesc?: string[] | string): Promise<void> {
   const description = Array.isArray(argsOrDesc)

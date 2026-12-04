@@ -49,6 +49,7 @@ import { rmSync } from "node:fs";
 import { join } from "node:path";
 import net from "node:net";
 import { buildDriverlessTree, runDriverless as runInDriverlessTree, selftestLine, selftestPassed } from "./_driverlessTree.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 const HERE = import.meta.dirname;
 const REPO = join(HERE, "..");
@@ -176,7 +177,6 @@ process.exit(0);
     const mongoId = `zerodep-mongo-${Math.random().toString(16).slice(2, 10)}`;
     const out2 = runDriverless(root, `
 import { MongoSessionHandler } from "./packages/core/src/sessionHandlers/mongoHandler.ts";
-import { exitOnceDrained } from "../packages/core/src/server.ts";
 const writer = new MongoSessionHandler({ host: "${MONGO_HOST}", port: ${MONGO_PORT} } as never);
 writer.write("${mongoId}", { seeded: true } as never, 300);
 const reader = new MongoSessionHandler({ host: "${MONGO_HOST}", port: ${MONGO_PORT} } as never);

@@ -23,6 +23,7 @@ import * as path from "node:path";
 
 import { parseTypeScript } from "../packages/core/src/docsParser.ts";
 import { Docs } from "../packages/core/src/docs.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 // ── Fixture ────────────────────────────────────────────────────────
 
@@ -58,7 +59,6 @@ export class User {
     path.join(fixtureRoot, "src", "routes", "contact.ts"),
     `import { post } from "@tina4/core";
 import type { Tina4Request, Tina4Response } from "@tina4/core";
-import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 post("/contact", async (req: Tina4Request, res: Tina4Response) => {
   return res.json({ ok: true });

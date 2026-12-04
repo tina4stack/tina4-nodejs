@@ -36,6 +36,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { TSX_CLI, npmCommand } from "./_portableSpawn.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 const here = import.meta.dirname;
 const repoRoot = resolve(here, "..");
 const coreDir = join(repoRoot, "packages", "core");
@@ -181,7 +182,6 @@ console.log("\n--- 4. masking gate: a real subpath's own load failure reaches th
       fixturePath,
       `// eslint-disable-next-line import/no-unresolved
 import { neverExisted } from "tina4-nonexistent-package-xyz";
-import { exitOnceDrained } from "../packages/core/src/server.ts";
 export const _fixture = neverExisted;
 `,
       "utf-8",

@@ -37,6 +37,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, dirname, relative } from "node:path";
 import { TSX_CLI, npmCommand } from "./_portableSpawn.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 const __dirname = import.meta.dirname;
 const rootDir = join(__dirname, "..");
@@ -86,7 +87,6 @@ const GALLERY_DRIVER_SRC = `
 import tablesHandler from "./src/routes/api/gallery/db/tables/get.ts";
 import notesPost from "./src/routes/api/gallery/db/notes/post.ts";
 import notesGet from "./src/routes/api/gallery/db/notes/get.ts";
-import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 function capture() {
   const calls: Array<{ payload: unknown; status: number }> = [];
