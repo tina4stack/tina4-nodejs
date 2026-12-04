@@ -24,15 +24,25 @@ function env(name: string): string | undefined {
   return v === "" ? undefined : v;
 }
 
-export interface HostPort { host: string; port: number }
+export interface HostPort {
+  host: string;
+  port: number;
+  /**
+   * The database index from the coordinate URL's path (redis://h:p/4), else 3 -
+   * the index these suites always used. The lab gives each framework its own
+   * index so four suites can share one Redis; _HOST/_PORT carry no index.
+   */
+  db: number;
+}
 
-function hostPort(urlName: string, hostName: string, portName: string, fallback: HostPort): HostPort {
+function hostPort(urlName: string, hostName: string, portName: string, fallback: Omit<HostPort, "db">): HostPort {
   const url = env(urlName);
   if (url) {
     const u = new URL(url);
-    return { host: u.hostname, port: Number(u.port || fallback.port) };
+    const db = /^\/(\d+)$/.exec(u.pathname)?.[1];
+    return { host: u.hostname, port: Number(u.port || fallback.port), db: db === undefined ? 3 : Number(db) };
   }
-  return { host: env(hostName) ?? fallback.host, port: Number(env(portName) ?? fallback.port) };
+  return { host: env(hostName) ?? fallback.host, port: Number(env(portName) ?? fallback.port), db: 3 };
 }
 
 /** Redis (no auth). */

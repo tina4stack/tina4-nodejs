@@ -819,7 +819,7 @@ async function main() {
       const prevBackend = process.env.TINA4_CACHE_BACKEND;
       const prevUrl = process.env.TINA4_CACHE_URL;
       process.env.TINA4_CACHE_BACKEND = "redis";
-      process.env.TINA4_CACHE_URL = `redis://${REDIS.host}:${REDIS.port}/3`;
+      process.env.TINA4_CACHE_URL = `redis://${REDIS.host}:${REDIS.port}/${REDIS.db}`;
       _resetBackend();
       await clearCache();
 

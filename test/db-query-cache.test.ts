@@ -304,7 +304,7 @@ async function main() {
       };
       process.env.TINA4_DB_CACHE = "true";
       process.env.TINA4_DB_CACHE_BACKEND = "redis";
-      process.env.TINA4_DB_CACHE_URL = `redis://${REDIS.host}:${REDIS.port}/3`;
+      process.env.TINA4_DB_CACHE_URL = `redis://${REDIS.host}:${REDIS.port}/${REDIS.db}`;
 
       // A shared sqlite FILE so two independent connections see the same data.
       const dbFile = path.join(os.tmpdir(), `tina4_dbcache_${Date.now()}.db`);

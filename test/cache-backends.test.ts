@@ -150,14 +150,14 @@ async function main() {
   // URL was syntactically swallowed.
   if (await reachable(REDIS_AUTH.host, REDIS_AUTH.port)) {
     // (1) password-only form: redis://:s3cret@host
-    const bPwOnly = await createBackend({ backend: "redis", cacheUrl: `redis://:s3cret@${REDIS_AUTH.host}:${REDIS_AUTH.port}/3` });
+    const bPwOnly = await createBackend({ backend: "redis", cacheUrl: `redis://:s3cret@${REDIS_AUTH.host}:${REDIS_AUTH.port}/${REDIS_AUTH.db}` });
     assert("cred URL redis://:pass@ authenticates (name === redis)", bPwOnly.name() === "redis");
     await bPwOnly.set("cred_pwonly", { v: 1 }, 60);
     assert("cred URL redis://:pass@ round-trips after AUTH",
       JSON.stringify(await bPwOnly.get("cred_pwonly")) === JSON.stringify({ v: 1 }));
 
     // (2) user:pass form: redis://default:s3cret@host (redis default ACL user).
-    const bUserPass = await createBackend({ backend: "redis", cacheUrl: `redis://default:s3cret@${REDIS_AUTH.host}:${REDIS_AUTH.port}/3` });
+    const bUserPass = await createBackend({ backend: "redis", cacheUrl: `redis://default:s3cret@${REDIS_AUTH.host}:${REDIS_AUTH.port}/${REDIS_AUTH.db}` });
     assert("cred URL redis://default:pass@ authenticates (name === redis)", bUserPass.name() === "redis");
     await bUserPass.set("cred_userpass", { v: 2 }, 60);
     assert("cred URL redis://default:pass@ round-trips after AUTH",
@@ -189,7 +189,7 @@ async function main() {
     if (await reachable(REDIS_AUTH.host, REDIS_AUTH.port)) {
       // Right env password → authenticates, connects as redis, round-trips.
       process.env.TINA4_CACHE_PASSWORD = "s3cret";
-      const bGood = await createBackend({ backend: "redis", cacheUrl: `redis://${REDIS_AUTH.host}:${REDIS_AUTH.port}/3` });
+      const bGood = await createBackend({ backend: "redis", cacheUrl: `redis://${REDIS_AUTH.host}:${REDIS_AUTH.port}/${REDIS_AUTH.db}` });
       assert("env TINA4_CACHE_PASSWORD drives AUTH (name === redis)", bGood.name() === "redis");
       await bGood.set("cred_env_good", { v: 7 }, 60);
       assert("env-credential backend round-trips after AUTH",
@@ -198,7 +198,7 @@ async function main() {
       // Wrong env password → failed handshake → file fallback (a real cache).
       const dir = mkdtempSync(join(tmpdir(), "tina4_cred_env_bad_"));
       process.env.TINA4_CACHE_PASSWORD = "wrongpass";
-      const bBad = await createBackend({ backend: "redis", cacheUrl: `redis://${REDIS_AUTH.host}:${REDIS_AUTH.port}/3`, cacheDir: dir });
+      const bBad = await createBackend({ backend: "redis", cacheUrl: `redis://${REDIS_AUTH.host}:${REDIS_AUTH.port}/${REDIS_AUTH.db}`, cacheDir: dir });
       assert("wrong env password fails AUTH and falls back to file", bBad.name() === "file");
       await bBad.set("cred_env_bad", { v: 8 }, 60);
       assert("env-credential bad-auth file fallback round-trips",
@@ -215,13 +215,13 @@ async function main() {
   console.log("\n--- Network backends (skip when unreachable) ---");
 
   if (await reachable(REDIS.host, REDIS.port)) {
-    await roundtrip(await createBackend({ backend: "redis", cacheUrl: `redis://${REDIS.host}:${REDIS.port}/3` }), "redis");
+    await roundtrip(await createBackend({ backend: "redis", cacheUrl: `redis://${REDIS.host}:${REDIS.port}/${REDIS.db}` }), "redis");
   } else {
     skip("redis backend", `redis not running on ${REDIS.host}:${REDIS.port}`);
   }
 
   if (await reachable(VALKEY.host, VALKEY.port)) {
-    await roundtrip(await createBackend({ backend: "valkey", cacheUrl: `valkey://${VALKEY.host}:${VALKEY.port}/3` }), "valkey");
+    await roundtrip(await createBackend({ backend: "valkey", cacheUrl: `valkey://${VALKEY.host}:${VALKEY.port}/${VALKEY.db}` }), "valkey");
   } else {
     skip("valkey backend", `valkey not running on ${VALKEY.host}:${VALKEY.port}`);
   }
@@ -249,13 +249,13 @@ async function main() {
 
   if (await reachable(REDIS_AUTH.host, REDIS_AUTH.port)) {
     // Real authenticated round-trip — must connect (not fall back to file).
-    const b = await createBackend({ backend: "redis", cacheUrl: `redis://:s3cret@${REDIS_AUTH.host}:${REDIS_AUTH.port}/3` });
+    const b = await createBackend({ backend: "redis", cacheUrl: `redis://:s3cret@${REDIS_AUTH.host}:${REDIS_AUTH.port}/${REDIS_AUTH.db}` });
     assert("auth redis connects (name === redis)", b.name() === "redis");
     await roundtrip(b, "redis");
 
     // Wrong password → graceful fallback to file, not a no-op.
     const dir = mkdtempSync(join(tmpdir(), "tina4_cache_node_badauth_"));
-    const bad = await createBackend({ backend: "redis", cacheUrl: `redis://:wrongpass@${REDIS_AUTH.host}:${REDIS_AUTH.port}/3`, cacheDir: dir });
+    const bad = await createBackend({ backend: "redis", cacheUrl: `redis://:wrongpass@${REDIS_AUTH.host}:${REDIS_AUTH.port}/${REDIS_AUTH.db}`, cacheDir: dir });
     assert("wrong password falls back to file", bad.name() === "file");
     await bad.set("k", { v: 1 }, 60);
     assert("bad-auth file fallback round-trips", JSON.stringify(await bad.get("k")) === JSON.stringify({ v: 1 }));
@@ -386,7 +386,7 @@ async function persistentBackendDistributed() {
   process.env.TINA4_DB_CACHE = "true";
   delete process.env.TINA4_AUTO_CACHING;
   process.env.TINA4_DB_CACHE_BACKEND = "redis";
-  process.env.TINA4_DB_CACHE_URL = `redis://${REDIS.host}:${REDIS.port}/3`;
+  process.env.TINA4_DB_CACHE_URL = `redis://${REDIS.host}:${REDIS.port}/${REDIS.db}`;
   try {
     const dbDir = mkdtempSync(join(tmpdir(), "tina4_cache_node_persist_redis_"));
     const dbFile = join(dbDir, "tina4_cache_node_persist_redis.db");
