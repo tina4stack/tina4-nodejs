@@ -27,7 +27,6 @@ import { rtrimSlashes } from "./slashTrim.js";
 import * as path from "node:path";
 import * as os from "node:os";
 import { spawnSync } from "node:child_process";
-import { findExecutable, spawnSyncAllowingBatch } from "./batchSpawn.js";
 import { createRequire } from "node:module";
 import { randomBytes } from "node:crypto";
 import { TINA4_VERSION } from "./version.js";
@@ -1035,6 +1034,19 @@ function normalizeCoderPath(projectRoot: string, relPath: string): string {
 }
 
 /**
+ * A path relative to the project root, always with `/` separators.
+ *
+ * `path.relative()` answers with the platform separator, so on Windows it gave
+ * `src\routes\x.js`. That broke the `src/` test in syntaxCheckTarget() --
+ * file_write never syntax-checked anything on Windows -- and put
+ * backslashed paths into the tool results and agent.log, where every other
+ * framework reports the project path the agent used (`src/routes/x.js`).
+ */
+function projectRelative(projectRoot: string, target: string): string {
+  return path.relative(projectRoot, target).split(path.sep).join("/");
+}
+
+/**
  * Copy `target` into `.tina4/backups/` with a timestamped name.
  * Returns the relative backup path on success, null on failure.
  */
@@ -1074,10 +1086,18 @@ function agentBackup(projectRoot: string, target: string): string | null {
  * - Skips test files (*.test.{ts,js}, *.spec.{ts,js}) — they have their
  *   own loading patterns and would fail single-file type checking.
  * - .js / .mjs / .cjs → `node --check <file>` (fast, exit 0 = OK).
- * - .ts → `npx --no-install tsc --noEmit --allowJs --skipLibCheck <file>`.
- *   If tsc isn't available locally, returns null (don't block the write).
+ * - .ts → the project's own TypeScript, `node <typescript>/bin/tsc --noEmit
+ *   --allowJs --skipLibCheck <file>`. If the project has no TypeScript
+ *   installed, returns null (don't block the write).
  * - Uses spawnSync with 5-second timeout so a hung subprocess never
  *   blocks the MCP server.
+ *
+ * Both checks run node directly (process.execPath), never through npx: on
+ * Windows npx is npx.cmd, which needs cmd.exe, and a spawnSync timeout kills
+ * only that cmd.exe - the npx and tsc processes under it lived on, still
+ * holding the project directory open. npx was also the slow part (9s measured
+ * on a loaded Windows host, past the 5s budget) and could resolve `tsc` to the
+ * unrelated npm package of that name instead of TypeScript.
  */
 function syntaxCheckTarget(relPath: string): { ext: string } | null {
   if (!relPath.startsWith("src/")) return null;
@@ -1087,10 +1107,19 @@ function syntaxCheckTarget(relPath: string): { ext: string } | null {
   return { ext };
 }
 
-function syntaxCheckCommand(absPath: string, ext: string): { cmd: string; args: string[] } {
-  return ext === ".ts"
-    ? { cmd: "npx", args: ["--no-install", "tsc", "--noEmit", "--allowJs", "--skipLibCheck", absPath] }
-    : { cmd: "node", args: ["--check", absPath] };
+function syntaxCheckCommand(
+  projectRoot: string,
+  absPath: string,
+  ext: string,
+): { cmd: string; args: string[] } | null {
+  if (ext !== ".ts") return { cmd: process.execPath, args: ["--check", absPath] };
+  let tscBin: string;
+  try {
+    tscBin = createRequire(path.join(projectRoot, "package.json")).resolve("typescript/bin/tsc");
+  } catch {
+    return null; // no TypeScript in this project: nothing to check with
+  }
+  return { cmd: process.execPath, args: [tscBin, "--noEmit", "--allowJs", "--skipLibCheck", absPath] };
 }
 
 function syntaxCheckOutput(absPath: string, relPath: string, ext: string, proc: any): string | null {
@@ -1100,7 +1129,6 @@ function syntaxCheckOutput(absPath: string, relPath: string, ext: string, proc: 
   const raw = (ext === ".ts"
     ? (proc.stdout || "") + (proc.stderr || "")
     : (proc.stderr || "") + (proc.stdout || "")).trim();
-  if (ext === ".ts" && raw.includes("This is not the tsc command")) return null;
   if (!raw) return `syntax check failed (exit ${proc.status}, no output)`;
   const lines = raw.split(/\r?\n/).map((line: string) => line.trim()).filter(Boolean);
   if (lines.length === 0) return `syntax check failed (exit ${proc.status})`;
@@ -1108,17 +1136,16 @@ function syntaxCheckOutput(absPath: string, relPath: string, ext: string, proc: 
   return stripPath(lines.find((line: string) => /error|SyntaxError|TS\d+/i.test(line)) || lines[0]);
 }
 
-function verifyNodeSyntax(absPath: string, relPath: string): string | null {
+function verifyNodeSyntax(projectRoot: string, absPath: string, relPath: string): string | null {
   const target = syntaxCheckTarget(relPath);
   if (!target) return null;
-  const { cmd, args } = syntaxCheckCommand(absPath, target.ext);
+  const command = syntaxCheckCommand(projectRoot, absPath, target.ext);
+  if (!command) return null;
   try {
-    // npx is npx.cmd on Windows: a plain spawnSync gets ENOENT, which reads as
-    // "tsc not installed" below and skips the check without a word.
-    const proc = spawnSyncAllowingBatch(findExecutable(cmd), args, {
+    const proc = spawnSync(command.cmd, command.args, {
       encoding: "utf-8",
       timeout: 5000,
-      cwd: path.dirname(path.dirname(absPath)),
+      cwd: projectRoot,
     });
     return syntaxCheckOutput(absPath, relPath, target.ext, proc);
   } catch (e) {
@@ -1394,7 +1421,7 @@ export function registerDevTools(server: McpServer): void {
       const newBytes = Buffer.from(content, "utf-8");
       const newSize = newBytes.length;
       const newLines = (content.match(/\n/g) || []).length;
-      const relPath = path.relative(projectRoot, p);
+      const relPath = projectRelative(projectRoot, p);
 
       // 5. Truncation guard — refuse suspicious shrinkage on non-trivial files.
       if (oldSize > 200 && newSize * 100 < oldSize * 30) {
@@ -1424,7 +1451,7 @@ export function registerDevTools(server: McpServer): void {
       }
       // 8. Post-write syntax verification — catch broken JS/TS inline
       //    so the LLM sees the error on its next turn.
-      const importErr = verifyNodeSyntax(p, relPath);
+      const importErr = verifyNodeSyntax(projectRoot, p, relPath);
       if (importErr) {
         result.import_error = importErr;
         agentLog(projectRoot, "write.import_failed", `${relPath}: ${importErr}`);
@@ -1475,7 +1502,7 @@ export function registerDevTools(server: McpServer): void {
       } else {
         fs.writeFileSync(target, content, "utf-8");
       }
-      const relPath = path.relative(projectRoot, target);
+      const relPath = projectRelative(projectRoot, target);
       return { uploaded: relPath, bytes: fs.statSync(target).size };
     },
     "Upload a file to src/public/",
@@ -2056,7 +2083,7 @@ export function registerDevTools(server: McpServer): void {
         }
         // 8. Post-patch syntax verification — same inline check as
         //    file_write so a hallucinated edit surfaces immediately.
-        const importErr = verifyNodeSyntax(resolved, rel);
+        const importErr = verifyNodeSyntax(projectRoot, resolved, rel);
         if (importErr) {
           result.import_error = importErr;
           agentLog(projectRoot, "patch.import_failed", `${rel}: ${importErr}`);
