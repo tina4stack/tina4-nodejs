@@ -247,7 +247,8 @@ const writeRes = await callTool("file_write", {
   path: "src/generated/note.txt", content: "hello from mcp endpoint test\n",
 });
 assert("file_write reports the written path + byte count",
-  writeRes.parsed?.written === join("src", "generated", "note.txt") && writeRes.parsed?.bytes === 29,
+  // The project path with "/" on every OS (parity: Python echoes the agent's path).
+  writeRes.parsed?.written === "src/generated/note.txt" && writeRes.parsed?.bytes === 29,
   JSON.stringify(writeRes.parsed).slice(0, 160));
 assert("file_write actually created the file on disk inside TEST_DIR",
   existsSync(join(TEST_DIR, "src/generated/note.txt")) &&

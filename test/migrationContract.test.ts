@@ -145,11 +145,14 @@ async function withAdapter<T>(url: string, fn: (db: DatabaseAdapter) => Promise<
   try {
     return await fn(adapter);
   } finally {
-    if (prior) setAdapter(prior);
-    try {
-      closeDatabase();
-    } catch {
-      // best-effort close
+    // Close THIS adapter. With a prior one restored, closeDatabase() closed the
+    // PRIOR (now active) adapter and leaked this one - its SQLite file stayed
+    // open, and Windows then refused to remove the project dir (EPERM).
+    if (prior) {
+      setAdapter(prior);
+      try { adapter.close(); } catch { /* best-effort close */ }
+    } else {
+      try { closeDatabase(); } catch { /* best-effort close */ }
     }
   }
 }
@@ -314,6 +317,11 @@ async function run(): Promise<void> {
       (orm as { setAdapter?: (a: unknown) => void }).setAdapter?.(null);
       const { runMigrations } = await import("../packages/cli/src/commands/migrate.js");
       await runMigrations();
+      // Each CLI command opens the global database itself (in its own process
+      // in real use). Two in ONE process: close the first before the second
+      // replaces it, or its SQLite handle stays open and Windows refuses to
+      // remove the directory below (EPERM).
+      (orm as { closeDatabase?: () => void }).closeDatabase?.();
 
       // A SECOND, still-pending migration so status prints BOTH branches --
       // MIG-CLI-STATUS-BROKEN crashed in the equivalent Python/PHP code on
@@ -340,6 +348,13 @@ async function run(): Promise<void> {
     } finally {
       process.chdir(originalCwd);
       delete process.env.TINA4_DATABASE_URL;
+      // The CLI commands opened the global SQLite database in THIS process.
+      // Close it before removing its directory: Windows refuses to delete a
+      // file that is still open (EPERM), which killed the whole file here.
+      try {
+        const orm = await import("../packages/orm/src/index.js");
+        (orm as { closeDatabase?: () => void }).closeDatabase?.();
+      } catch { /* never opened */ }
       rmSync(projectDir, { recursive: true, force: true });
     }
   }
@@ -620,6 +635,8 @@ async function run(): Promise<void> {
     } finally {
       process.chdir(originalCwd);
       delete process.env.TINA4_DATABASE_URL;
+      // runMigrations() left the CLI-path database as the global adapter.
+      try { closeDatabase(); } catch { /* never opened */ }
       rmSync(cliProject, { recursive: true, force: true });
       rmSync(ormProject, { recursive: true, force: true });
     }
