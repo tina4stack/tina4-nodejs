@@ -341,7 +341,10 @@ console.log("\n-- Default policy: log-loud + degrade --");
   delete process.env.TINA4_SESSION_STRICT;
   const session = new Session();
   session.setHandler(deadRedis());
-  session.start("sess-2");            // read failed + logged, degraded to empty
+  // A fresh session: an id kept through a failed read is never written at all
+  // (ADR-0021 s6), so the write path is driven with a session this process
+  // minted.
+  session.start();
   const mark = logSize();
   session.set("user_id", 7);          // set() calls save() internally -> write fails
   const result = session.save();      // explicit re-save -> still false, retried

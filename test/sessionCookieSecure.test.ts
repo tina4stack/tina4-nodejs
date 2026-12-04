@@ -84,6 +84,11 @@ process.env.TINA4_RATE_LIMIT = "100000";
 // Ensure a clean baseline for the env-driven cases.
 delete process.env.TINA4_SESSION_SECURE;
 delete process.env.TINA4_SESSION_SAMESITE;
+// The test client stands in for the TLS-terminating proxy, so it is listed:
+// X-Forwarded-Proto is honoured only from a proxy in TINA4_TRUSTED_PROXIES
+// (an unlisted sender is covered by test/sessionHandling.test.ts).
+const savedTrustedProxies = process.env.TINA4_TRUSTED_PROXIES;
+process.env.TINA4_TRUSTED_PROXIES = "127.0.0.1, ::1, ::ffff:127.0.0.1";
 
 console.log("=== Session cookie Secure (proxy-aware) Tests ===\n");
 
@@ -156,6 +161,8 @@ server.close();
 // Cleanup
 delete process.env.TINA4_SESSION_PATH;
 delete process.env.TINA4_RATE_LIMIT;
+if (savedTrustedProxies === undefined) delete process.env.TINA4_TRUSTED_PROXIES;
+else process.env.TINA4_TRUSTED_PROXIES = savedTrustedProxies;
 try { rmSync(TEST_DIR, { recursive: true, force: true }); } catch { /* ignore */ }
 try { rmSync(sessDir, { recursive: true }); } catch { /* ignore */ }
 

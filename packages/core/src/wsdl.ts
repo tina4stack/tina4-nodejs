@@ -29,6 +29,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import { Log } from "./logger.js";
 import { isDebugMode } from "./errorOverlay.js";
+import { isTrustedProxy } from "./trustedProxy.js";
 
 // ── Types ────────────────────────────────────────────────────
 
@@ -635,7 +636,9 @@ export abstract class WSDLService {
     if (req.headers && typeof req.headers === "object") {
       const headers = req.headers as Record<string, string>;
       const host = headers.host ?? "localhost";
-      const protocol = headers["x-forwarded-proto"] ?? "http";
+      // X-Forwarded-Proto counts only from a proxy listed in TINA4_TRUSTED_PROXIES.
+      const peer = (req.socket as { remoteAddress?: string } | undefined)?.remoteAddress ?? "";
+      const protocol = (isTrustedProxy(peer) ? headers["x-forwarded-proto"] : undefined) ?? "http";
       endpointUrl = `${protocol}://${host}${this.serviceUrl}`;
     }
 
