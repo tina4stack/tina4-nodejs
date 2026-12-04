@@ -162,8 +162,10 @@ export class Sso {
     if (Object.keys(this.metadata).length && !force) return { ...this.metadata };
     const result = await this.requestJson(`${this.issuer}/.well-known/openid-configuration`);
     if (result.issuer !== this.issuer) throw new SsoError("OIDC discovery issuer does not exactly match configuration");
-    const required = ["authorization_endpoint", "token_endpoint"];
-    required.push(this.verify === "introspection" ? "introspection_endpoint" : "jwks_uri");
+    // Both modes verify the ID token against the provider's keys, so both need
+    // jwks_uri; introspection mode also needs the introspection endpoint.
+    const required = ["authorization_endpoint", "token_endpoint", "jwks_uri"];
+    if (this.verify === "introspection") required.push("introspection_endpoint");
     for (const key of required) {
       if (!result[key]) throw new SsoError(`OIDC discovery is missing ${key}`);
       Sso.secureUrl(result[key], key);
@@ -211,19 +213,17 @@ export class Sso {
   }
 
   /**
-   * The ID token's verified claims, in both modes (ADR-0114, ssoJwks.ts): iss,
-   * aud/azp, exp, iat, sub and (at sign-in) the nonce. jwks mode also checks the
-   * signature against the provider's JWKS; introspection mode leaves the signature
-   * to TLS, as the token comes straight from the token endpoint (OIDC Core
-   * 3.1.3.7). The verifier is imported on first use.
+   * The ID token's verified claims, in both modes (ADR-0114, ssoJwks.ts): signature
+   * against the provider's JWKS, then iss, aud/azp, exp, iat, sub and (at sign-in)
+   * the nonce. The verifier is imported on first use.
    */
-  private async verifyIdToken(token: unknown, nonce?: string, signature = true): Promise<Json> {
+  private async verifyIdToken(token: unknown, nonce?: string): Promise<Json> {
     if (!this.jwksVerifier) {
       const { JwksVerifier } = await import("./ssoJwks.js");
       this.jwksVerifier = new JwksVerifier(this.issuer, this.clientId, this.clockSkew,
         async () => this.requestJson((await this.discover()).jwks_uri), this.jwksMaxAge);
     }
-    return this.jwksVerifier.verify(token, nonce, signature);
+    return this.jwksVerifier.verify(token, nonce);
   }
 
   /**
@@ -294,7 +294,7 @@ export class Sso {
       client_id: this.clientId, code_verifier: pending.verifier,
     }, undefined, Boolean(this.clientSecret));
     if (!tokens.access_token || !tokens.id_token) throw new SsoError("OIDC token response is incomplete");
-    let claims = await this.verifyIdToken(tokens.id_token, String(pending.nonce ?? ""), this.verify === "jwks");
+    let claims = await this.verifyIdToken(tokens.id_token, String(pending.nonce ?? ""));
     if (this.verify === "introspection") claims = Sso.introspectedSubject(await this.introspect(tokens.access_token), claims);
     claims = await this.withUserinfo(claims, tokens.access_token, metadata);
     const identity = this.normalize(claims);
@@ -326,7 +326,7 @@ export class Sso {
         identity = await this.refreshedIdentity(stored, tokens, metadata);
       } else {
         let claims = await this.introspect(tokens.access_token);
-        if (tokens.id_token) claims = Sso.introspectedSubject(claims, await this.verifyIdToken(tokens.id_token, undefined, false));
+        if (tokens.id_token) claims = Sso.introspectedSubject(claims, await this.verifyIdToken(tokens.id_token));
         identity = this.normalize(await this.withUserinfo(claims, tokens.access_token, metadata));
       }
       session!.set(Sso.SESSION_KEY, { ...stored, identity, access_token: tokens.access_token,
