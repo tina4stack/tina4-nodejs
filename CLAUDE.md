@@ -212,15 +212,19 @@ Max upload size: `TINA4_MAX_UPLOAD_SIZE` env var (default 10MB).
 ### Auth
 
 ```typescript
-// expires_in is in MINUTES (default 60). Reads TINA4_SECRET from env if not passed.
-getToken(payload, secret?, expiresIn=60): string
-validToken(token, secret?): Record | null
+// expiresIn is in MINUTES; omitted = TINA4_TOKEN_EXPIRES_IN, then TINA4_TOKEN_LIMIT, then 60
+// (one rule for every helper and for Frond form tokens; a bad setting falls back to 60).
+// Every token carries exp: a lifetime of 0 means that default; a negative one falls back to it (one warning).
+// Reads TINA4_SECRET from env if not passed.
+getToken(payload, secret?, expiresIn?): string
+validToken(token, secret?): Record | null  // JSON-object payloads only; also accepts a form token
+isIdentityPayload(payload): boolean  // gate a login on this, not on validToken() alone
 getPayload(token): Record | null
-refreshToken(token, expiresIn=60): string | null  // reads TINA4_SECRET from env
+refreshToken(token, expiresIn?): string | null  // reads TINA4_SECRET from env
 hashPassword(password, salt?, iterations=260000): string  // PBKDF2-SHA256, $ delimiter
 checkPassword(password, hash): boolean  // timing-safe
 validateApiKey(provided, expected?): boolean  // reads TINA4_API_KEY from env
-authenticateRequest(headers, secret?): Record | null  // Bearer JWT, falls back to API key
+authenticateRequest(headers, secret?): Record | null  // Bearer JWT (scheme in any case), falls back to API key; refuses form tokens
 // Also available as Auth.getToken(), Auth.validToken(), etc.
 ```
 
