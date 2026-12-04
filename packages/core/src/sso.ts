@@ -15,15 +15,16 @@ export class SsoError extends Error {}
 type Json = Record<string, any>;
 
 /**
- * A non-negative integer number of seconds: option, else env, else default.
- * TINA4_SSO_CLOCK_SKEW (default 60) is the leeway on ID-token exp/nbf;
- * TINA4_SSO_JWKS_MAX_AGE (default 3600) is how long fetched signing keys are trusted.
+ * A whole number of seconds from 0 to the ceiling: option, else env, else default.
+ * TINA4_SSO_CLOCK_SKEW (default 60, at most 300) is the leeway on ID-token exp/nbf;
+ * TINA4_SSO_JWKS_MAX_AGE (default 3600, at most 86400) is how long fetched signing
+ * keys are trusted. Text must be plain ASCII digits.
  */
-function seconds(value: unknown, name: string, fallback: number): number {
+function seconds(value: unknown, name: string, fallback: number, ceiling: number): number {
   const raw = value ?? process.env[name] ?? fallback;
-  const parsed = typeof raw === "string" && /^\s*\d+\s*$/.test(raw) ? Number(raw) : raw;
-  if (typeof parsed !== "number" || !Number.isInteger(parsed) || parsed < 0) {
-    throw new SsoError(`${name} must be a non-negative integer`);
+  const parsed = typeof raw === "string" ? (/^\s*[0-9]+\s*$/.test(raw) ? Number(raw) : NaN) : raw;
+  if (typeof parsed !== "number" || !Number.isInteger(parsed) || parsed < 0 || parsed > ceiling) {
+    throw new SsoError(`${name} must be a whole number of seconds from 0 to ${ceiling}`);
   }
   return parsed;
 }
@@ -63,6 +64,13 @@ export interface SsoOptions {
 export class Sso {
   static readonly PENDING_KEY = "_tina4_sso_pending";
   static readonly SESSION_KEY = "_tina4_sso";
+  /**
+   * Ceilings for the two time settings: a larger leeway would switch the ID
+   * token's expiry check off, and keys trusted longer than a day would keep a
+   * key the provider removed working long after it was withdrawn.
+   */
+  static readonly MAX_CLOCK_SKEW = 300;
+  static readonly MAX_JWKS_MAX_AGE = 86400;
   readonly issuer: string;
   readonly clientId: string;
   readonly clientSecret?: string;
@@ -89,8 +97,8 @@ export class Sso {
     this.postLogoutRedirectUri = options.postLogoutRedirectUri ?? process.env.TINA4_SSO_POST_LOGOUT_REDIRECT_URI;
     this.claimMap = options.claimMap ?? this.jsonEnv("TINA4_SSO_CLAIM_MAP", {});
     this.timeout = options.timeout ?? 10_000;
-    this.clockSkew = seconds(options.clockSkew, "TINA4_SSO_CLOCK_SKEW", 60);
-    this.jwksMaxAge = seconds(options.jwksMaxAge, "TINA4_SSO_JWKS_MAX_AGE", 3600);
+    this.clockSkew = seconds(options.clockSkew, "TINA4_SSO_CLOCK_SKEW", 60, Sso.MAX_CLOCK_SKEW);
+    this.jwksMaxAge = seconds(options.jwksMaxAge, "TINA4_SSO_JWKS_MAX_AGE", 3600, Sso.MAX_JWKS_MAX_AGE);
     this.validateConfig();
   }
 
