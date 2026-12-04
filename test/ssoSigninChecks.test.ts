@@ -139,6 +139,11 @@ function storedRecords(marker: string): number {
 }
 
 const json = (response: TestResponse): any => response.json() ?? {};
+/** The sign-out response tells the browser to drop the session cookie. */
+function expiredSessionCookie(response: TestResponse): boolean {
+  const lines = response.getHeaderList("set-cookie").filter((line) => line.startsWith("tina4_session="));
+  return lines.length > 0 && lines.every((line) => line.toLowerCase().replace(/ /g, "").includes("max-age=0") || line.includes("1970"));
+}
 const returnAddress = (response: TestResponse): string | null =>
   new URL(response.headers.location ?? "http://invalid/").searchParams.get("post_logout_redirect_uri");
 
@@ -226,6 +231,7 @@ try {
       `signin=${response.status} live=${live} expired=${expired} logout=${logout.status}`);
     check("sign-out clears the provider's tokens from the session store", before === 1 && storedRecords("RT-SECRET-EXPIRY") === 0,
       `before=${before} after=${storedRecords("RT-SECRET-EXPIRY")}`);
+    check("sign-out sends the expired session cookie", expiredSessionCookie(logout), logout.getHeaderList("set-cookie").join(" | "));
   }
   {
     const response = await client.post("/auth/logout", { json: {} });
