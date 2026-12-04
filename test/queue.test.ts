@@ -946,7 +946,8 @@ await (async () => {
 // Gated on a reachable Mongo + the `mongodb` driver. The skip reason contains
 // "mongo" + "not reachable"/"not installed" so the #252 service gate treats an
 // unavailable Mongo as a hard FAILURE under TINA4_REQUIRE_SERVICES.
-const MONGO_URI = process.env.TINA4_MONGO_URI ?? "mongodb://localhost:27017";
+// The canonical coordinate (ADR-0038), not the runtime TINA4_MONGO_URI CI also sets.
+const MONGO_URI = process.env.TINA4_TEST_MONGO_URI ?? process.env.TINA4_MONGO_URI ?? "mongodb://localhost:27017";
 const MONGO_DB = "tina4_test_queue_vt_node";    // throwaway, framework-namespaced
 const MONGO_COLLECTION = "tina4_test_queue_vt_jobs";
 

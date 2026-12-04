@@ -50,6 +50,7 @@ import { join } from "node:path";
 import net from "node:net";
 import { buildDriverlessTree, runDriverless as runInDriverlessTree, selftestLine, selftestPassed } from "./_driverlessTree.ts";
 import { exitOnceDrained } from "../packages/core/src/server.ts";
+import { MONGO } from "./_services.ts";
 
 const HERE = import.meta.dirname;
 const REPO = join(HERE, "..");
@@ -106,8 +107,8 @@ function runDriverless(root: string, source: string): string {
   return runInDriverlessTree(root, source, DRIVERLESS);
 }
 
-const MONGO_HOST = process.env.TINA4_SESSION_MONGO_HOST ?? "127.0.0.1";
-const MONGO_PORT = Number(process.env.TINA4_SESSION_MONGO_PORT ?? 27017);
+const MONGO_HOST = MONGO.host;
+const MONGO_PORT = MONGO.port;
 
 async function main(): Promise<void> {
   let root = "";

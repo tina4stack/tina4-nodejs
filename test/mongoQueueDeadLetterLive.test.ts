@@ -72,7 +72,7 @@ function parseHostPort(uri: string): { host: string; port: number } {
 
 console.log("=== MongoDB Queue Dead-Letter / retryFailed (LIVE) ===\n");
 
-const MONGO_URI = process.env.TINA4_MONGO_URI ?? "mongodb://localhost:27017";
+const MONGO_URI = process.env.TINA4_TEST_MONGO_URI ?? process.env.TINA4_MONGO_URI ?? "mongodb://localhost:27017";
 const DB_NAME = "tina4_test_queue_node";        // throwaway, framework-namespaced
 const COLLECTION = "tina4_test_queue_jobs";
 const TOPIC = "tina4_test_dead_letter";

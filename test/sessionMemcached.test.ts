@@ -24,9 +24,10 @@ import { execFileSync } from "node:child_process";
 import { MemcachedSessionHandler } from "../packages/core/src/sessionHandlers/memcachedHandler.js";
 import { Session } from "../packages/core/src/session.js";
 import { exitOnceDrained } from "../packages/core/src/server.ts";
+import { MEMCACHED } from "./_services.ts";
 
-const HOST = process.env.TINA4_TEST_MEMCACHED_HOST ?? "127.0.0.1";
-const PORT = parseInt(process.env.TINA4_TEST_MEMCACHED_PORT ?? "11211", 10);
+const HOST = MEMCACHED.host;
+const PORT = MEMCACHED.port;
 
 let pass = 0;
 let fail = 0;

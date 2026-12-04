@@ -212,7 +212,13 @@ if (!(await reachable(rmqHost, rmqPort))) {
       const defaults = rabbitDefaults.getConfig();
       const defHost = defaults.host ?? "localhost";
       const defPort = defaults.port ?? 5672;
-      if (!(await reachable(defHost, defPort))) {
+      const coordinateIsDefault = rmqPort === defPort && ["localhost", "127.0.0.1"].includes(rmqHost);
+      if (!coordinateIsDefault) {
+        // The lab runs RabbitMQ on its own port, and on a shared box the default
+        // port may be another project's broker: the default-config case only
+        // proves something where the coordinate IS the default (CI).
+        console.log(`  SKIP: RabbitMQ default-config round-trip — [needs:rabbitmq-default-port] the default config dials ${defHost}:${defPort}, and this host's broker is ${rmqHost}:${rmqPort} (CI runs it on the default port).`);
+      } else if (!(await reachable(defHost, defPort))) {
         // Worded so the require-services gate CATCHES it: CI provisions RabbitMQ
         // on exactly this endpoint, so a skip here is a missing service, not a
         // configuration choice, and must turn the run red.
@@ -350,7 +356,10 @@ if (!(await reachable(kHost, kPort))) {
         const defBroker = defaults.brokers ?? "localhost:9092";
         const [dHost, dPortStr] = defBroker.split(":");
         const dPort = parseInt(dPortStr ?? "9092", 10);
-        if (!(await reachable(dHost, dPort))) {
+        const coordinateIsDefault = kPort === dPort && ["localhost", "127.0.0.1"].includes(kHost);
+        if (!coordinateIsDefault) {
+          console.log(`  SKIP: Kafka default-config round-trip — [needs:kafka-default-port] the default config dials ${defBroker}, and this host's broker is ${kHost}:${kPort} (CI runs it on the default port).`);
+        } else if (!(await reachable(dHost, dPort))) {
           // Worded so the require-services gate CATCHES it: CI provisions Kafka
           // on exactly this endpoint, so a skip here is a missing service, not
           // a configuration choice, and must turn the run red.

@@ -234,7 +234,7 @@ async function main() {
 
   const LIVE_DB = "tina4_test_queue_node";        // throwaway, namespaced
   const LIVE_COLL = "tina4_test_mongoqueue_jobs";
-  const MONGO_URI = process.env.TINA4_MONGO_URI ?? "mongodb://localhost:27017";
+  const MONGO_URI = process.env.TINA4_TEST_MONGO_URI ?? process.env.TINA4_MONGO_URI ?? "mongodb://localhost:27017";
   const m = MONGO_URI.match(/mongodb:\/\/(?:[^@/]*@)?([^:/]+)(?::(\d+))?/);
   const liveHost = m?.[1] ?? "localhost";
   const livePort = m?.[2] ? parseInt(m[2], 10) : 27017;

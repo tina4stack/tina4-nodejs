@@ -42,6 +42,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Database, DatabaseResult } from "../packages/orm/src/index.ts";
 import { exitOnceDrained } from "../packages/core/src/server.ts";
+import { odbcDriverMissing, odbcDriverSkipReason } from "./_odbcDriver.ts";
 
 let pass = 0;
 let fail = 0;
@@ -157,6 +158,13 @@ async function runDialect(d: Dialect): Promise<void> {
   if (!d.url) {
     skip(`${d.label}: execute returns rows`, `${d.label === "odbc" ? "" : `[needs:${d.label}] `}${d.urlEnv} not set, ${d.label} not reachable`);
     return;
+  }
+  if (d.label === "odbc") {
+    const missing = await odbcDriverMissing(d.url.replace(/^odbc:\/\/\//, ""));
+    if (missing !== null) {
+      skip(`${d.label}: execute returns rows`, odbcDriverSkipReason(missing));
+      return;
+    }
   }
   const L = d.label;
   const db = await Database.create(d.url);

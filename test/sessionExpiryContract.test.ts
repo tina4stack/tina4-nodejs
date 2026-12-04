@@ -49,6 +49,7 @@ import { DatabaseSessionHandler } from "../packages/core/src/sessionHandlers/dat
 import { MongoSessionHandler } from "../packages/core/src/sessionHandlers/mongoHandler.ts";
 import { removeTempDir } from "./_tempDir.ts";
 import { exitOnceDrained } from "../packages/core/src/server.ts";
+import { MONGO } from "./_services.ts";
 
 let pass = 0;
 let fail = 0;
@@ -78,8 +79,8 @@ const sleep = (ms: number): void => {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 };
 
-const MONGO_HOST = process.env.TINA4_TEST_MONGO_HOST ?? "127.0.0.1";
-const MONGO_PORT = Number(process.env.TINA4_TEST_MONGO_PORT ?? 27017);
+const MONGO_HOST = MONGO.host;
+const MONGO_PORT = MONGO.port;
 
 async function reachable(host: string, port: number): Promise<boolean> {
   return new Promise((resolve) => {
@@ -229,7 +230,7 @@ console.log("\n── The database backend never silently demotes to a local SQL
   let message = "";
   let postgresWorked = false;
   let postgresError = "";
-  process.env.TINA4_DATABASE_URL = "postgres://tina4:tina4@127.0.0.1:55432/tina4_node";
+  process.env.TINA4_DATABASE_URL = process.env.TINA4_TEST_PG_URL ?? "postgres://tina4:tina4@127.0.0.1:55432/tina4_node";
   try {
     const pgHandler = new DatabaseSessionHandler();
     pgHandler.write("demote-probe", { seeded: true }, 60);
@@ -351,9 +352,12 @@ if (!(await reachable(MONGO_HOST, MONGO_PORT))) {
   // reproduced 2 failures in 6 back-to-back runs, `before=null after=null`. A
   // 2-second ttl puts the immediate read comfortably inside the window, so the
   // gate measures expiry rather than second-boundary truncation.
-  handler.write("ttl1", { seeded: true } as never, 2);
+  // ttl=8, not 2: every Mongo session call is a synchronous child process, and
+  // on a loaded Windows host one call measured 1-2.4s, so a 2s session had
+  // already expired by the time the "immediate" read ran (before=null).
+  handler.write("ttl1", { seeded: true } as never, 8);
   const beforeSleep = handler.read("ttl1");
-  sleep(4000);
+  sleep(10_000);
   const afterSleep = handler.read("ttl1");
   assert(
     "session_mongo_write_ttl_argument_is_honoured",

@@ -31,6 +31,7 @@ import {
   MongoSessionHandler, ValkeySessionHandler,
 } from "../packages/core/src/index.ts";
 import { exitOnceDrained } from "../packages/core/src/server.ts";
+import { MONGO, REDIS, VALKEY } from "./_services.ts";
 
 let pass = 0;
 let fail = 0;
@@ -43,6 +44,22 @@ function assert(name: string, condition: boolean, detail = "") {
     console.log(`  \x1b[31mFAIL\x1b[0m ${name} ${detail}`);
     fail++;
   }
+}
+
+/**
+ * A "default config" case dials the handler's built-in default endpoint, so it
+ * proves something only where the service really sits there - CI. The lab puts
+ * every service on its own port, and on a shared box the default port can
+ * belong to ANOTHER project's server: dialling it there would write sessions
+ * into someone else's store. So the case runs when the canonical coordinate IS
+ * the default endpoint, and is otherwise reported machine-readably.
+ */
+function onDefaultEndpoint(svc: { host: string; port: number }, port: number): boolean {
+  return svc.port === port && ["127.0.0.1", "localhost"].includes(svc.host);
+}
+
+function skipNeeds(name: string, tag: string, why: string): void {
+  console.log(`  \x1b[33mSKIP\x1b[0m ${name} - [needs:${tag}] ${why}`);
 }
 
 function deepEqual(a: unknown, b: unknown): boolean {
@@ -66,11 +83,11 @@ const sessionData = { _created: 1, _accessed: 2, userId: 7, k: "v", nested: { a:
 console.log("=== Session Handlers Tests ===\n");
 
 // --- MongoDB Handler ---
-console.log("--- MongoDB Session Handler (live 127.0.0.1:27017) ---");
+console.log(`--- MongoDB Session Handler (live ${MONGO.host}:${MONGO.port}) ---`);
 
 const mongo = new MongoSessionHandler({
-  host: "127.0.0.1",
-  port: 27017,
+  host: MONGO.host,
+  port: MONGO.port,
   database: "test_sessions",
   collection: "sessions",
 });
@@ -117,18 +134,23 @@ assert(
 );
 
 // 6. default config → defaults point at the live Mongo; prove it round-trips.
-const mongoDefaults = new MongoSessionHandler();
-const mdWrite = probe(() => mongoDefaults.write("d1", { ...sessionData }, 0));
-const mdRead = probe(() => mongoDefaults.read("d1"));
-probe(() => mongoDefaults.destroy("d1"));
-assert(
-  "MongoSessionHandler default config round-trips against live Mongo",
-  !mdWrite.threw && !mdRead.threw && deepEqual(mdRead.value, sessionData),
-  `write-err=${mdWrite.error} read=${JSON.stringify(mdRead.value)} read-err=${mdRead.error}`,
-);
+if (!onDefaultEndpoint(MONGO, 27017)) {
+  skipNeeds("MongoSessionHandler default config round-trips against live Mongo", "mongo-default-port",
+    `the default config dials 127.0.0.1:27017, and this host's Mongo is ${MONGO.host}:${MONGO.port} (CI runs it on the default port)`);
+} else {
+  const mongoDefaults = new MongoSessionHandler();
+  const mdWrite = probe(() => mongoDefaults.write("d1", { ...sessionData }, 0));
+  const mdRead = probe(() => mongoDefaults.read("d1"));
+  probe(() => mongoDefaults.destroy("d1"));
+  assert(
+    "MongoSessionHandler default config round-trips against live Mongo",
+    !mdWrite.threw && !mdRead.threw && deepEqual(mdRead.value, sessionData),
+    `write-err=${mdWrite.error} read=${JSON.stringify(mdRead.value)} read-err=${mdRead.error}`,
+  );
+}
 
 // 7. URI config → the URI host/port is honoured; prove it round-trips.
-const mongoUri = new MongoSessionHandler({ uri: "mongodb://127.0.0.1:27017/test_sessions" });
+const mongoUri = new MongoSessionHandler({ uri: `mongodb://${MONGO.host}:${MONGO.port}/test_sessions` });
 const muWrite = probe(() => mongoUri.write("u1", { ...sessionData }, 0));
 const muRead = probe(() => mongoUri.read("u1"));
 probe(() => mongoUri.destroy("u1"));
@@ -150,11 +172,11 @@ try {
 assert("MongoSessionHandler.read THROWS when server unreachable (transport failure surfaced)", mongoThrew);
 
 // --- Valkey Handler ---
-console.log("\n--- Valkey Session Handler (live RESP 127.0.0.1:6379) ---");
+console.log(`\n--- Valkey Session Handler (live RESP ${VALKEY.host}:${VALKEY.port}) ---`);
 
 const valkey = new ValkeySessionHandler({
-  host: "127.0.0.1",
-  port: 6379,
+  host: VALKEY.host,
+  port: VALKEY.port,
   prefix: "test:session:",
   db: 0,
 });
@@ -211,15 +233,22 @@ assert(
 );
 
 // 14. default config → defaults point at the live Valkey; prove it round-trips.
-const valkeyDefaults = new ValkeySessionHandler();
-const vdWrite = probe(() => valkeyDefaults.write("d1", { ...sessionData }, 0));
-const vdRead = probe(() => valkeyDefaults.read("d1"));
-probe(() => valkeyDefaults.destroy("d1"));
-assert(
-  "ValkeySessionHandler default config round-trips against live Valkey",
-  !vdWrite.threw && !vdRead.threw && deepEqual(vdRead.value, sessionData),
-  `write-err=${vdWrite.error} read=${JSON.stringify(vdRead.value)}`,
-);
+// ValkeySessionHandler's default is 127.0.0.1:6379 - the RESP server CI keeps
+// there is its Redis - so the case needs the Redis coordinate on that port.
+if (!onDefaultEndpoint(REDIS, 6379)) {
+  skipNeeds("ValkeySessionHandler default config round-trips against live Valkey", "redis-default-port",
+    `the default config dials 127.0.0.1:6379, and this host's RESP server is ${REDIS.host}:${REDIS.port} (CI runs it on the default port)`);
+} else {
+  const valkeyDefaults = new ValkeySessionHandler();
+  const vdWrite = probe(() => valkeyDefaults.write("d1", { ...sessionData }, 0));
+  const vdRead = probe(() => valkeyDefaults.read("d1"));
+  probe(() => valkeyDefaults.destroy("d1"));
+  assert(
+    "ValkeySessionHandler default config round-trips against live Valkey",
+    !vdWrite.threw && !vdRead.threw && deepEqual(vdRead.value, sessionData),
+    `write-err=${vdWrite.error} read=${JSON.stringify(vdRead.value)}`,
+  );
+}
 
 // 15. password config → the password is really transmitted (AUTH on the wire).
 // The infra Valkey/Redis is NOT password-protected, so a handler that sends
@@ -227,8 +256,8 @@ assert(
 // set"); the handler surfaces that as a thrown transport failure. A handler that
 // ignored the password would instead succeed — so the throw proves transmission.
 const valkeyWithAuth = new ValkeySessionHandler({
-  host: "127.0.0.1",
-  port: 6379,
+  host: VALKEY.host,
+  port: VALKEY.port,
   password: "secret",
   prefix: "app:sess:",
   db: 2,

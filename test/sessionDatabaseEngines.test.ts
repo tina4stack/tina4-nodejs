@@ -94,15 +94,19 @@ function reachable(host: string, port: number): Promise<boolean> {
 const PG_URL = `postgres://${process.env.TINA4_TEST_PG_USERNAME ?? "tina4"}:`
   + `${process.env.TINA4_TEST_PG_PASSWORD ?? "tina4"}@`
   + `${process.env.TINA4_TEST_PG_HOST ?? "127.0.0.1"}:`
-  + `${process.env.TINA4_TEST_PG_PORT ?? "55432"}/tina4_node`;
+  + `${process.env.TINA4_TEST_PG_PORT ?? "55432"}/${process.env.TINA4_TEST_PG_DB ?? "tina4_node"}`;
 // The database name must be the CONFIGURED one (TINA4_TEST_MYSQL_DB, same
 // default "tina4_test" every sibling suite uses), not a bare "tina4" — CI's
 // MySQL user is scoped to "tina4_test" only (GRANT ALL ON tina4_test.* TO
 // tina4@%), so a hardcoded "tina4" fails "Access denied ... to database
 // 'tina4'" there. It only ever worked on the lab because the lab's MySQL
 // creds default to root (a superuser, any database), masking the mismatch.
+// Host and port from the canonical coordinates too: a literal 127.0.0.1:3306
+// only ever reached CI's MySQL, never the lab's (which sits on its own port).
+const MYSQL_HOST = process.env.TINA4_TEST_MYSQL_HOST ?? "127.0.0.1";
+const MYSQL_PORT = Number(process.env.TINA4_TEST_MYSQL_PORT ?? 3306);
 const MYSQL_URL = `mysql://${process.env.TINA4_TEST_MYSQL_USERNAME ?? "root"}:`
-  + `${process.env.TINA4_TEST_MYSQL_PASSWORD ?? "tina4"}@127.0.0.1:3306/`
+  + `${process.env.TINA4_TEST_MYSQL_PASSWORD ?? "tina4"}@${MYSQL_HOST}:${MYSQL_PORT}/`
   + `${process.env.TINA4_TEST_MYSQL_DB ?? "tina4_test"}`;
 // Firebird carries its whole target in ONE URL (the lab exports it), not a
 // host/port pair like PG/MySQL, so the reachability probe parses host + port
@@ -186,8 +190,8 @@ async function concurrentFirstUse(workDir: string): Promise<void> {
   const scenarios: RaceScenario[] = [
     { name: "sqlite", url: `sqlite://${join(workDir, "race.db")}`, workers: 6 },
     { name: "postgres", url: PG_URL, workers: 6 },
-    { name: "mysql", url: `mysql://127.0.0.1:3306/${mysqlDb}`, username: mysqlUser, password: mysqlPass, workers: 6 },
-    { name: "mysql+named-lock", url: `mysql://127.0.0.1:3306/${mysqlDb}`, username: mysqlUser,
+    { name: "mysql", url: `mysql://${MYSQL_HOST}:${MYSQL_PORT}/${mysqlDb}`, username: mysqlUser, password: mysqlPass, workers: 6 },
+    { name: "mysql+named-lock", url: `mysql://${MYSQL_HOST}:${MYSQL_PORT}/${mysqlDb}`, username: mysqlUser,
       password: mysqlPass, workers: 12, holdNamedLock: true },
     { name: "mssql", url: `mssql://${MSSQL_HOST}:${MSSQL_PORT}/${process.env.TINA4_TEST_MSSQL_DB ?? "tina4_test"}`,
       username: process.env.TINA4_TEST_MSSQL_USERNAME ?? "sa",
@@ -260,7 +264,7 @@ async function main(): Promise<void> {
       ["sqlite", `sqlite://${join(workDir, "engines.db")}`, async () => true],
       ["postgres", PG_URL, () => reachable(process.env.TINA4_TEST_PG_HOST ?? "127.0.0.1",
         Number(process.env.TINA4_TEST_PG_PORT ?? 55432))],
-      ["mysql", MYSQL_URL, () => reachable("127.0.0.1", 3306)],
+      ["mysql", MYSQL_URL, () => reachable(MYSQL_HOST, MYSQL_PORT)],
     ];
     // Firebird only when the lab exports its URL. Its whole target lives in the
     // one URL, so the reachability probe parses host+port straight out of it.
