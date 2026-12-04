@@ -31,7 +31,12 @@ import { TSX_CLI, moduleUrl, killProcessTree } from "./_portableSpawn.ts";
 const REPO = resolve(import.meta.dirname, "..");
 // Written out, not imported, so the test does not trust the code it checks.
 const CI_VARIABLES = ["CI", "CONTINUOUS_INTEGRATION", "GITHUB_ACTIONS", "GITLAB_CI", "BUILDKITE", "JENKINS_URL", "TF_BUILD", "TEAMCITY_VERSION"];
-const OPEN_WAIT_MS = 5000; // the server opens 2s after it listens
+// The server opens 2s after it listens; the rest is the opener process (on
+// Windows a freshly copied rundll32.exe, i.e. node) starting and writing the
+// marker. On a loaded Windows host the positive cases failed with the old 5s
+// window and passed on a rerun - the open was late, not missing. 15s still
+// bounds a server that never opens.
+const OPEN_WAIT_MS = 15_000;
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 const started: Array<{ child: ChildProcess; root: string }> = [];
