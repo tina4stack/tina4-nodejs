@@ -12,9 +12,9 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  * proxy listed in TINA4_TRUSTED_PROXIES. The same cases exist in the other
  * three frameworks.
  *
- * HSTS and the WSDL go through TestClient (the real pipeline; its peer is
- * 127.0.0.1). The same-origin check is the exported function, called with the
- * request shape it reads.
+ * Everything goes through TestClient (the real pipeline; its peer is
+ * 127.0.0.1): HSTS on a route response, the same-origin check and the WSDL
+ * endpoint address read by real routes. No stand-ins.
  *
  * Run with: npx tsx test/forwardedProtoTrust.test.ts
  */
@@ -58,47 +58,42 @@ try {
   assert("forwarded proto from a listed proxy turns on hsts",
     listed === `max-age=${HSTS}; includeSubDomains`, String(listed));
 
-  const request = (peer: string, extra: Record<string, string> = {}) => ({
-    headers: { host: "app.example", "x-forwarded-proto": "https", origin: "https://app.example", ...extra },
-    socket: { remoteAddress: peer },
-  });
-
-  delete process.env.TINA4_TRUSTED_PROXIES;
-  assert("forwarded proto from an unlisted peer does not make an https origin same origin",
-    isSameOriginRequest(request("203.0.113.9")) === false);
-  assert("forwarded host from an unlisted peer does not decide the same origin host",
-    isSameOriginRequest(request("203.0.113.9", {
-      host: "other.example", "x-forwarded-host": "app.example", origin: "https://app.example",
-    })) === false);
-
-  process.env.TINA4_TRUSTED_PROXIES = "127.0.0.1";
-  assert("forwarded proto from a listed proxy decides the same origin scheme",
-    isSameOriginRequest(request("127.0.0.1")) === true);
-
-  // WSDL: the endpoint address in the generated WSDL.
+  // The same-origin check and the WSDL endpoint address, read by real routes
+  // through the real pipeline (TestClient's peer is 127.0.0.1).
+  get("/forwarded-same-origin", async (req: Tina4Request, res: Tina4Response) =>
+    res.json({ same: isSameOriginRequest(req as never) }));
   class Probe extends WSDLService {
     serviceName = "Probe";
     serviceUrl = "/probe";
   }
-  const wsdlUrl = (peer: string): string => {
-    let body = "";
-    let handler: ((req: unknown, res: unknown) => void) | undefined;
-    new Probe().register({ get: (_path: string, h: (req: unknown, res: unknown) => void) => { handler = h; } } as never);
-    handler!(
-      { headers: { host: "app.example", "x-forwarded-proto": "https" }, socket: { remoteAddress: peer } },
-      { send: (b: string) => { body = String(b); }, header: () => undefined, setHeader: () => undefined },
-    );
-    // The endpoint address the WSDL publishes (soap:address location).
+  new Probe().register({ get } as never);
+
+  const sameOrigin = async (headers: Record<string, string>): Promise<unknown> =>
+    (await client.get("/forwarded-same-origin", { headers })).json();
+  const wsdlAddress = async (): Promise<string> => {
+    const body = (await client.get("/probe", { headers: { "x-forwarded-proto": "https" } })).body;
     return /<soap:address location="([^"]*)"/.exec(body)?.[1] ?? `no address in: ${body.slice(0, 200)}`;
   };
+  const HTTPS_ORIGIN = { "x-forwarded-proto": "https", origin: "https://localhost:7148" };
+
   delete process.env.TINA4_TRUSTED_PROXIES;
-  const plain = wsdlUrl("203.0.113.9");
+  let same = await sameOrigin(HTTPS_ORIGIN);
+  assert("forwarded proto from an unlisted peer does not make an https origin same origin",
+    JSON.stringify(same) === '{"same":false}', JSON.stringify(same));
+  same = await sameOrigin({ "x-forwarded-host": "app.example", origin: "http://app.example" });
+  assert("forwarded host from an unlisted peer does not decide the same origin host",
+    JSON.stringify(same) === '{"same":false}', JSON.stringify(same));
+  const plain = await wsdlAddress();
   assert("forwarded proto from an unlisted peer does not set the wsdl endpoint scheme",
-    plain === "http://app.example/probe", plain);
-  process.env.TINA4_TRUSTED_PROXIES = "127.0.0.1";
-  const proxied = wsdlUrl("127.0.0.1");
+    plain === "http://localhost:7148/probe", plain);
+
+  process.env.TINA4_TRUSTED_PROXIES = LOCAL;
+  same = await sameOrigin(HTTPS_ORIGIN);
+  assert("forwarded proto from a listed proxy decides the same origin scheme",
+    JSON.stringify(same) === '{"same":true}', JSON.stringify(same));
+  const proxied = await wsdlAddress();
   assert("forwarded proto from a listed proxy sets the wsdl endpoint scheme",
-    proxied === "https://app.example/probe", proxied);
+    proxied === "https://localhost:7148/probe", proxied);
 } finally {
   if (saved.hsts === undefined) delete process.env.TINA4_HSTS; else process.env.TINA4_HSTS = saved.hsts;
   if (saved.trusted === undefined) delete process.env.TINA4_TRUSTED_PROXIES; else process.env.TINA4_TRUSTED_PROXIES = saved.trusted;

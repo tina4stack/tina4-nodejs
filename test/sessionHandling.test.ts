@@ -29,13 +29,12 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  *    record unreadable, and a request starting meanwhile always finds it.
  *
  * No mocks: TestClient runs the real pipeline (its peer is 127.0.0.1), the
- * stores are real files, and the races run in real child processes. The one
- * handler written here is a FileSessionHandler whose read can be made to fail,
- * set through the documented Session.setHandler() extension point.
+ * stores are real files, and the races run in real child processes. A failing
+ * read is a real one: a directory where the record's file should be.
  *
  * Run with: npx tsx test/sessionHandling.test.ts
  */
-import { defaultRouter, get, TestClient, Session, FileSessionHandler } from "../packages/core/src/index.ts";
+import { defaultRouter, get, TestClient, Session } from "../packages/core/src/index.ts";
 import type { Tina4Request, Tina4Response } from "../packages/core/src/index.ts";
 import { mkdtempSync, rmSync, readdirSync, readFileSync, writeFileSync, existsSync, renameSync, mkdirSync, statSync } from "node:fs";
 import { spawn } from "node:child_process";
@@ -86,20 +85,6 @@ const attrs = (line: string) => line.split(";").slice(1).map((a) => a.trim());
 const pair = (line: string) => line.split(";")[0];
 
 const recordPath = (sid: string) => join(store, `${createHash("sha256").update(sid).digest("hex")}.json`);
-
-class ReadFailsStore extends FileSessionHandler {
-  static failing = false;
-  read(sessionId: string) {
-    if (ReadFailsStore.failing) throw new Error("store did not answer");
-    return super.read(sessionId);
-  }
-}
-
-function storeSession(): Session {
-  const s = new Session("file");
-  s.setHandler(new ReadFailsStore(store));
-  return s;
-}
 
 /** Run a child script and resolve with its stdout. */
 function child(script: string, args: string[]): Promise<string> {
@@ -219,45 +204,8 @@ async function main() {
   }
 
   // ── A store whose read fails ───────────────────────────────────────────
-  reset();
-  {
-    const chosen = "ClientChosenSessionId0001";
-    ReadFailsStore.failing = true;
-    const s = storeSession();
-    const got = s.start(chosen);
-    const unconfirmed = s.isUnconfirmed();
-    s.set("user", "alice");
-    ReadFailsStore.failing = false;           // the store answers again
-    const saved = s.save();
-    const later = storeSession();
-    const laterId = later.start(chosen);
-    assert("a failed read keeps the cookie id and writes nothing under it",
-      got === chosen && unconfirmed && saved === false && !s.isStored()
-        && !existsSync(recordPath(chosen)) && laterId !== chosen,
-      JSON.stringify({ got, unconfirmed, saved, laterId }));
-  }
-  reset();
-  {
-    const real = storeSession();
-    const sid = real.start();
-    real.set("user", "alice");
-    ReadFailsStore.failing = true;
-    const blip = storeSession();
-    const blipId = blip.start(sid);
-    blip.set("theme", "dark");
-    ReadFailsStore.failing = false;
-    const saved = blip.save();
-    const after = storeSession();
-    const afterId = after.start(sid);
-    // The browser's cookie is unchanged: no Set-Cookie for this session.
-    assert("a failed read leaves the user's real session untouched",
-      blipId === sid && saved === false && !blip.isStored() && blip.isUnconfirmed()
-        && afterId === sid && JSON.stringify(after.all()) === '{"user":"alice"}',
-      JSON.stringify({ blipId, saved, all: after.all() }));
-  }
-
-  // Through the real pipeline, with a real failing read: a directory where the
-  // record's file should be. Removing it mid-request is the store answering.
+  // A real failing read: a directory where the record's file should be.
+  // Taking it away again is the store answering.
   const block = (sid: string): (() => void) => {
     const path = recordPath(sid);
     const aside = `${path}.aside`;
@@ -268,6 +216,44 @@ async function main() {
       if (existsSync(aside)) renameSync(aside, path);
     };
   };
+  reset();
+  {
+    const chosen = "ClientChosenSessionId0001";
+    const recover = block(chosen);
+    const s = new Session("file");
+    const got = s.start(chosen);
+    const unconfirmed = s.isUnconfirmed();
+    s.set("user", "alice");
+    recover();                                // the store answers again
+    const saved = s.save();
+    const laterId = new Session("file").start(chosen);
+    assert("a failed read keeps the cookie id and writes nothing under it",
+      got === chosen && unconfirmed && saved === false && !s.isStored()
+        && !existsSync(recordPath(chosen)) && laterId !== chosen,
+      JSON.stringify({ got, unconfirmed, saved, laterId }));
+  }
+  reset();
+  {
+    const real = new Session("file");
+    const sid = real.start();
+    real.set("user", "alice");
+    const recover = block(sid);
+    const blip = new Session("file");
+    const blipId = blip.start(sid);
+    blip.set("theme", "dark");
+    recover();
+    const saved = blip.save();
+    const after = new Session("file");
+    const afterId = after.start(sid);
+    // The browser's cookie is unchanged: no Set-Cookie for this session.
+    assert("a failed read leaves the user's real session untouched",
+      blipId === sid && saved === false && !blip.isStored() && blip.isUnconfirmed()
+        && afterId === sid && JSON.stringify(after.all()) === '{"user":"alice"}',
+      JSON.stringify({ blipId, saved, all: after.all() }));
+  }
+
+  // Through the real pipeline, with a real failing read: a directory where the
+  // record's file should be. Removing it mid-request is the store answering.
   const firstSid = async () =>
     pair(sessionCookie((await send("/session-handling/touch")).cookies)!).split("=")[1];
 
