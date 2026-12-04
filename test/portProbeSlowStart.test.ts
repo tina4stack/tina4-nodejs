@@ -186,12 +186,16 @@ async function main(): Promise<void> {
       assert("a probe of a held port reports held", fast === "held", fast);
       const slow = probeSlow(port, 15_000);
       assert("a slow probe that finishes still reports a held port as held", slow === "held", slow);
-      // Every probe is inconclusive here, so the real bind decides, and it fails
-      // loudly on the held port: never a silent start, never a false banner.
+      // Every probe is inconclusive here. On POSIX the real bind decides, and it
+      // fails loudly on the held port (EADDRINUSE). On Windows the boot check
+      // also reads the LISTENING table (claimPort/portHeldFor), which sees the
+      // holder without any probe, so the takeover refusal fires first. Either
+      // way: never a silent start, never a false banner.
       const s = serve(port, slowProbeOptions());
       await waitFor(s, () => s.exited());
-      assert("serve on a held port whose probes time out fails loudly on the real bind",
-        s.exited() && s.output().includes("EADDRINUSE") && !bannerFor(port).test(s.output()),
+      const loud = process.platform === "win32" ? /is in use/ : /EADDRINUSE/;
+      assert("serve on a held port whose probes time out fails loudly",
+        s.exited() && loud.test(s.output()) && !bannerFor(port).test(s.output()),
         s.output());
     }
   } finally {
