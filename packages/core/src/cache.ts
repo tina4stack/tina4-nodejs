@@ -1728,25 +1728,33 @@ function cacheControlTokens(raw: unknown): Set<string> {
  * must-revalidate says.
  */
 function freshnessLifetime(cacheControl: unknown, expires: unknown): number | null {
-  const text = Array.isArray(cacheControl) ? cacheControl.join(",") : String(cacheControl ?? "");
-  const directives = new Map<string, string>();
-  for (const token of text.split(",")) {
-    const eq = token.indexOf("=");
-    const name = (eq < 0 ? token : token.slice(0, eq)).trim().toLowerCase();
-    const value = eq < 0 ? "" : token.slice(eq + 1).trim().replace(/"/g, "");
-    if (name !== "" && !directives.has(name)) directives.set(name, value);
-  }
+  const directives = cacheControlValues(cacheControl);
   for (const name of ["s-maxage", "max-age"]) {
     const value = directives.get(name);
     if (value !== undefined) return /^[0-9]+$/.test(value) ? Number.parseInt(value, 10) : 0;
   }
   if (expires === undefined || expires === null) return null;
-  const raw = String(Array.isArray(expires) ? expires[0] : expires).trim();
-  // An HTTP-date (RFC 9110 s5.6.7, IMF-fixdate); anything else is invalid.
+  return secondsUntil(String(Array.isArray(expires) ? expires[0] : expires));
+}
+
+/** The Cache-Control directives as name -> value; the first of a repeat wins. */
+function cacheControlValues(cacheControl: unknown): Map<string, string> {
+  const text = Array.isArray(cacheControl) ? cacheControl.join(",") : String(cacheControl ?? "");
+  const directives = new Map<string, string>();
+  for (const token of text.split(",")) {
+    const [rawName, ...rest] = token.split("=");
+    const name = rawName.trim().toLowerCase();
+    if (name !== "" && !directives.has(name)) directives.set(name, rest.join("=").trim().replace(/"/g, ""));
+  }
+  return directives;
+}
+
+/** Seconds from now to an HTTP-date (IMF-fixdate, RFC 9110 s5.6.7), never below 0; 0 when it is not one. */
+function secondsUntil(httpDate: string): number {
+  const raw = httpDate.trim();
   if (!/^[A-Z][a-z]{2}, \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT$/.test(raw)) return 0;
   const stamp = Date.parse(raw);
-  if (Number.isNaN(stamp)) return 0;
-  return Math.max(0, Math.floor((stamp - Date.now()) / 1000));
+  return Number.isNaN(stamp) ? 0 : Math.max(0, Math.floor((stamp - Date.now()) / 1000));
 }
 
 /** Does the response Cache-Control carry a directive that lets a SHARED cache store it? */
