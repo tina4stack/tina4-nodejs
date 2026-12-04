@@ -139,9 +139,10 @@ async function serverRemainingTtl(mcKey: string): Promise<number | null> {
  * Past the 30-day cliff the protocol takes an ABSOLUTE unix time, which the
  * backend can only compute from the host clock; memcached then counts down
  * against ITS clock (STAT time), which on Docker Desktop was measured 118-124s
- * behind the host. The remaining lifetime is judged against the server's
- * clock, so a clamp (30 days instead of 60) still shows.
+ * behind the host. The lifetime case runs only when the clocks agree within
+ * MAX_CLOCK_DRIFT_S; otherwise it is [needs:memcached-clock-in-sync].
  */
+const MAX_CLOCK_DRIFT_S = 2;
 async function serverClockSkew(): Promise<number> {
   const reply = await rawCommand("stats\r\n");
   const match = /STAT time (\d+)/.exec(reply);
@@ -192,12 +193,20 @@ async function aTtlBeyondTheCliffKeepsItsFullLifetime(backend: any): Promise<voi
   const key = uniqueKey("lifetime");
   await backend.set(key, { v: "full" }, BEYOND_CLIFF_TTL);
   const mcKey = lastWrittenKey(backend);
+  const drift = await serverClockSkew();
+  if (Math.abs(drift) > MAX_CLOCK_DRIFT_S) {
+    console.log(
+      "  \x1b[33mSKIP\x1b[0m a ttl beyond the cliff keeps its full lifetime - "
+      + `[needs:memcached-clock-in-sync] memcached's clock is ${drift}s behind this host's `
+      + `(more than ${MAX_CLOCK_DRIFT_S}s); an absolute exptime cannot be judged against it`,
+    );
+    return;
+  }
   const remaining = mcKey ? await serverRemainingTtl(mcKey) : null;
-  const skew = await serverClockSkew();
   assert(
     "a ttl beyond the cliff keeps its full lifetime",
-    remaining !== null && Math.abs(remaining - skew - BEYOND_CLIFF_TTL) <= 60,
-    `the server reports ${remaining}s remaining (its clock is ${skew}s behind this host's), expected about ${BEYOND_CLIFF_TTL}s ` +
+    remaining !== null && Math.abs(remaining - BEYOND_CLIFF_TTL) <= 60,
+    `the server reports ${remaining}s remaining, expected about ${BEYOND_CLIFF_TTL}s ` +
     `(${MAX_RELATIVE_EXPTIME}s would mean the ttl was CLAMPED, discarding more than half the configured lifetime)`,
   );
 }
