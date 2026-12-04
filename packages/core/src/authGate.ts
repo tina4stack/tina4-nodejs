@@ -64,7 +64,10 @@ export function enforceRouteAuth(
   res: Tina4Response,
   match: AuthGateRoute,
 ): AuthReject | null {
-  if (!(match.secure === true && match.noAuth !== true)) {
+  // A role or permission guard always needs a token, in whichever order
+  // .noAuth() and .role()/.can() were chained.
+  const guarded = (match.requiredRoles?.length ?? 0) > 0 || (match.requiredPerms?.length ?? 0) > 0;
+  if (!guarded && !(match.secure === true && match.noAuth !== true)) {
     return null;
   }
 
