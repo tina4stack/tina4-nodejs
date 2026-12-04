@@ -88,6 +88,20 @@ async function main() {
       assert("a session cookie alone still needs a form token", res.status === 403, `got ${res.status}`);
     }
 
+    // The scheme name is case-insensitive (RFC 9110 s11.1): the CSRF check
+    // reads it with the same helper as the route gate.
+    for (const scheme of ["bearer", "BEARER", "BeArEr"]) {
+      const token = getToken({ sub: "api-client" });
+      const res = await client.post("/transfer", { json: {}, headers: { authorization: `${scheme} ${token}` } });
+      assert(`the scheme written ${scheme} skips the form token check`, res.status === 200, `got ${res.status} ${res.body}`);
+      const key = await client.post("/public-write", { json: {}, headers: { authorization: `${scheme} ${API_KEY}` } });
+      assert(`the API key after ${scheme} skips the form token check`, key.status === 200, `got ${key.status} ${key.body}`);
+    }
+    {
+      const res = await client.post("/public-write", { json: {}, headers: { ...(await victimCookie()), authorization: `bearer ${other} ` } });
+      assert("a padded value after a lower-case scheme does not skip the form token check", res.status === 403, `got ${res.status}`);
+    }
+
     // ── A write authenticated by the API key is not a browser form ──
     {
       const res = await client.post("/public-write", { json: {}, headers: { authorization: `Bearer ${API_KEY}` } });

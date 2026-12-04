@@ -77,6 +77,7 @@ export {
   hashPassword, checkPassword,
   authMiddleware,
   refreshToken, authenticateRequest, validateApiKey,
+  tokenLifetimeMinutes, bearerFromHeader, isIdentityPayload,
   ensureDevSecret,
   resolveAlgorithm, algorithmAvailable, availableAlgorithms,
   Auth,

@@ -8,7 +8,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import type { Tina4Request, Tina4Response, Middleware } from "./types.js";
 import { HTTP_OK, HTTP_FORBIDDEN } from "./constants.js";
-import { validToken, getPayload, isIdentityPayload, validateApiKey } from "./auth.js";
+import { validToken, getPayload, isIdentityPayload, validateApiKey, bearerFromHeader } from "./auth.js";
 import { Log } from "./logger.js";
 import { currentRateLimitPolicy, isRateLimitProbe, slidingWindowHit, sweepExpired, sweepIntervalMs } from "./rateLimiter.js";
 import { isTruthy } from "./dotenv.js";
@@ -1076,13 +1076,12 @@ function csrfRouteSkips(req: Tina4Request): boolean {
 
 function csrfBearerIsValid(req: Tina4Request, secret: string): boolean {
   const authHeader = req.headers.authorization ?? "";
-  if (!authHeader.startsWith("Bearer ")) return false;
-  // Read the value exactly as the route gate reads it: no trimming. A value
-  // with whitespace around it is one the gate refuses, so it must not excuse
-  // the request from the form-token check either: the request could then be
-  // carried out on the session cookie.
-  const bearerToken = authHeader.slice(7);
-  if (!bearerToken || bearerToken !== bearerToken.trim()) return false;
+  // The scheme is read with the shared helper, so "bearer" and "BEARER" count
+  // like "Bearer" (RFC 9110 s11.1). A value with whitespace around it still
+  // does not excuse the request from the form-token check: only
+  // "<scheme> <token>" with exactly one space and no padding skips it.
+  const bearerToken = bearerFromHeader(authHeader);
+  if (!bearerToken || authHeader !== `${authHeader.slice(0, 6)} ${bearerToken}`) return false;
   // The TINA4_API_KEY authenticates a client, not a browser: no form token is
   // asked of it either.
   if (validateApiKey(bearerToken)) return true;

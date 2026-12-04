@@ -2091,6 +2091,23 @@ export function setCspNonceProvider(fn: () => string): void {
   _cspNonceProvider = fn;
 }
 
+/**
+ * Form-token lifetime in MINUTES, by the same rule core auth's
+ * tokenLifetimeMinutes() uses (Frond does not import core): TINA4_TOKEN_EXPIRES_IN,
+ * else TINA4_TOKEN_LIMIT, else 60. A value that is not a positive whole number
+ * falls back to 60 (core auth reports it), so a typo can never mint form tokens
+ * that are already expired.
+ */
+function _formTokenLifetimeMinutes(): number {
+  for (const name of ["TINA4_TOKEN_EXPIRES_IN", "TINA4_TOKEN_LIMIT"]) {
+    const raw = process.env[name];
+    if (raw === undefined || raw.trim() === "") continue;
+    const value = raw.trim();
+    return /^\d+$/.test(value) && Number(value) > 0 ? Number(value) : 60;
+  }
+  return 60;
+}
+
 function _buildFormTokenJwt(descriptor: string = ""): string {
   // Fail-closed, IDENTICAL to the validator (auth.ts validToken:
   // `secret ?? process.env.TINA4_SECRET ?? ""`). With TINA4_SECRET unset the
@@ -2109,7 +2126,7 @@ function _buildFormTokenJwt(descriptor: string = ""): string {
       "Generate one with `openssl rand -hex 32` and set TINA4_SECRET in your environment or .env.",
     );
   }
-  const ttlMinutes = parseInt(process.env.TINA4_TOKEN_LIMIT || "60", 10);
+  const ttlMinutes = _formTokenLifetimeMinutes();
 
   const header = { alg: "HS256", typ: "JWT" };
   const now = Math.floor(Date.now() / 1000);
