@@ -70,6 +70,23 @@ if (Buffer.byteLength(process.env.TINA4_SECRET ?? "", "utf8") < 32) {
 const tmpSandbox = join(tmpdir(), `tina4-node-tests-${process.pid}`);
 mkdirSync(tmpSandbox, { recursive: true });
 process.env.TMPDIR = tmpSandbox;
+// os.tmpdir() reads TMPDIR on POSIX but TEMP/TMP on Windows, so TMPDIR alone
+// left every Windows run writing into the real %TEMP%.
+process.env.TEMP = tmpSandbox;
+process.env.TMP = tmpSandbox;
+
+// ── Home sandbox ────────────────────────────────────────────────────────────
+//
+// No test may write into the developer's real home. The AI installer writes the
+// Tina4 skills into ~/.claude/skills as well as the project, and a full run
+// rewrote 38 files in a developer's own skills directory. os.homedir() reads
+// HOME (POSIX) / USERPROFILE (Windows) at call time, so one sandbox home here
+// covers every child. Files that write to the home also isolate it themselves
+// (test/_isolatedHome.ts), so a file run on its own is safe too.
+const homeSandbox = join(tmpSandbox, "home");
+mkdirSync(homeSandbox, { recursive: true });
+process.env.HOME = homeSandbox;
+process.env.USERPROFILE = homeSandbox;
 
 // Guarded on the OWNING pid. A child that re-imports this module, or any forked
 // helper, must never remove the sandbox its parent and siblings are still
