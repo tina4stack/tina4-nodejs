@@ -15,6 +15,7 @@ import { createHmac, createHash } from "node:crypto";
 import { connect } from "node:net";
 import { S3Client, uriEncode } from "../packages/orm/src/realtime/s3Client.ts";
 import { S3Storage, selectStorage, storageKey } from "../packages/orm/src/realtime/storage.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let pass = 0;
 let fail = 0;
@@ -129,4 +130,4 @@ if (await reachable(S3_HOST, S3_PORT)) {
 }
 
 console.log(`\n  Results: \x1b[32m${pass} passed\x1b[0m, \x1b[31m${fail} failed\x1b[0m`);
-process.exit(fail > 0 ? 1 : 0);
+exitOnceDrained(fail > 0 ? 1 : 0);

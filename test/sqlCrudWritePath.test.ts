@@ -43,6 +43,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
 import { Database, createAdapterFromUrl } from "../packages/orm/src/index.js";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let pass = 0;
 let fail = 0;
@@ -240,7 +241,7 @@ async function main(): Promise<void> {
   }
 
   console.log(`\nsqlCrudWritePath: ${pass} passed, ${fail} failed`);
-  if (fail > 0) process.exit(1);
+  if (fail > 0) exitOnceDrained(1);
 }
 
 await main();

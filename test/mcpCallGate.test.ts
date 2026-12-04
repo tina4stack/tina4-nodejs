@@ -56,6 +56,7 @@ import { mkdirSync, writeFileSync, rmSync, mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { freePort } from "./freePort.ts";
 import { tmpdir } from "node:os";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 const TEST_DIR = mkdtempSync(join(tmpdir(), "tina4-mcp-call-gate-test-"));
 let pass = 0;
@@ -404,4 +405,4 @@ console.log(`\n${"=".repeat(56)}`);
 console.log(`  Results: \x1b[32m${pass} passed\x1b[0m, \x1b[31m${fail} failed\x1b[0m`);
 console.log(`${"=".repeat(56)}\n`);
 
-process.exit(fail > 0 ? 1 : 0);
+exitOnceDrained(fail > 0 ? 1 : 0);

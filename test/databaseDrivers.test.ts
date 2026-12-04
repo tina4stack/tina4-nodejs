@@ -265,6 +265,7 @@ try {
     output = runDriverless(driverlessRoot, `
 ${imports}
 import { writeSync } from "node:fs";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 const cases: Array<[string, () => any]> = [
 ${cases}
@@ -519,4 +520,4 @@ console.log(`\n${"=".repeat(50)}`);
 console.log(`  Results: \x1b[32m${pass} passed\x1b[0m, \x1b[31m${fail} failed\x1b[0m, \x1b[33m${skipped} skipped\x1b[0m`);
 console.log(`${"=".repeat(50)}\n`);
 
-process.exit(fail > 0 ? 1 : 0);
+exitOnceDrained(fail > 0 ? 1 : 0);

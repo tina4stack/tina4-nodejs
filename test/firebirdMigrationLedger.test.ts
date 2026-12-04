@@ -56,6 +56,7 @@ import {
   ensureMigrationTable,
   recordMigration,
 } from "../packages/orm/src/index.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 const FIREBIRD_URL = process.env.TINA4_TEST_FIREBIRD_URL;
 
@@ -200,4 +201,4 @@ console.log(
 // Exit explicitly. node-firebird leaves a handle open after close(), so without
 // this the process sits at 100% pass with nothing left to do and is eventually
 // killed by the runner's timeout — a green that reports as a failure.
-process.exit(failed > 0 ? 1 : 0);
+exitOnceDrained(failed > 0 ? 1 : 0);

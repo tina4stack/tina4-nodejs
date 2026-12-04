@@ -11,6 +11,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  * Run with: npx tsx test/htmlElement.test.ts
  */
 import { HtmlElement, htmlElement, addHtmlHelpers, Raw, SafeString } from "../packages/core/src/index.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let pass = 0;
 let fail = 0;
@@ -254,4 +255,4 @@ console.log("\n--- XSS escaping + Raw opt-in ---");
 
 // --- Summary ---
 console.log(`\n=== ${pass} passed, ${fail} failed ===`);
-process.exit(fail > 0 ? 1 : 0);
+exitOnceDrained(fail > 0 ? 1 : 0);

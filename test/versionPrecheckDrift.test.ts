@@ -30,6 +30,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
 import { TSX_CLI } from "./_portableSpawn.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 let pass = 0;
 let fail = 0;
 function assert(label: string, ok: boolean, detail = ""): void {
@@ -190,4 +191,4 @@ console.log("=== version-consistency pre-tag guard (real subprocess, no mocks) =
 }
 
 console.log(`\nResults: ${pass} passed, ${fail} failed`);
-process.exit(fail > 0 ? 1 : 0);
+exitOnceDrained(fail > 0 ? 1 : 0);

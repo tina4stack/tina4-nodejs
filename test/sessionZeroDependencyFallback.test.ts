@@ -176,6 +176,7 @@ process.exit(0);
     const mongoId = `zerodep-mongo-${Math.random().toString(16).slice(2, 10)}`;
     const out2 = runDriverless(root, `
 import { MongoSessionHandler } from "./packages/core/src/sessionHandlers/mongoHandler.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 const writer = new MongoSessionHandler({ host: "${MONGO_HOST}", port: ${MONGO_PORT} } as never);
 writer.write("${mongoId}", { seeded: true } as never, 300);
 const reader = new MongoSessionHandler({ host: "${MONGO_HOST}", port: ${MONGO_PORT} } as never);
@@ -246,4 +247,4 @@ console.log(
 );
 console.log(`${"=".repeat(50)}\n`);
 
-process.exit(fail > 0 ? 1 : 0);
+exitOnceDrained(fail > 0 ? 1 : 0);

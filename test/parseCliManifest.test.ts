@@ -19,6 +19,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  * when no JSON can be found or the payload is malformed.
  */
 import { parseCliManifest } from "./_parseCliManifest.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let pass = 0;
 let fail = 0;
@@ -78,4 +79,4 @@ assert("malformed JSON throws", threw);
 assert("malformed JSON error names the context", msg.includes("bad-json"), msg.slice(0, 200));
 
 console.log(`\nResults: ${pass} passed, ${fail} failed`);
-if (fail > 0) process.exit(1);
+if (fail > 0) exitOnceDrained(1);

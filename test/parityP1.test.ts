@@ -21,6 +21,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Api } from "@tina4/core";
 import { Database, initDatabase } from "@tina4/orm";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let passed = 0;
 let failed = 0;
@@ -164,11 +165,11 @@ async function run(): Promise<void> {
 
   // eslint-disable-next-line no-console
   console.log(`\nParity P1 tests: ${passed} passed, ${failed} failed\n`);
-  if (failed > 0) process.exit(1);
+  if (failed > 0) exitOnceDrained(1);
 }
 
 run().catch((err) => {
   // eslint-disable-next-line no-console
   console.error(err);
-  process.exit(1);
+  exitOnceDrained(1);
 });

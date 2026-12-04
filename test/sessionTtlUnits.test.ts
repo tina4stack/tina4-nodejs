@@ -52,6 +52,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 import { connect } from "node:net";
 import { randomBytes } from "node:crypto";
 import { MemcachedSessionHandler } from "../packages/core/src/sessionHandlers/memcachedHandler.js";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 const HOST = process.env.TINA4_TEST_MEMCACHED_HOST ?? "127.0.0.1";
 const PORT = parseInt(process.env.TINA4_TEST_MEMCACHED_PORT ?? "11211", 10);
@@ -288,4 +289,4 @@ console.log(
 );
 console.log(`${"=".repeat(50)}\n`);
 
-process.exit(fail > 0 ? 1 : 0);
+exitOnceDrained(fail > 0 ? 1 : 0);

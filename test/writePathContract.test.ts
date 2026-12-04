@@ -43,6 +43,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { initDatabase } from "../packages/orm/src/database.js";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let passed = 0;
 let failed = 0;
@@ -322,7 +323,7 @@ async function main(): Promise<void> {
   }
 
   console.log(`\n${passed} passed, ${failed} failed`);
-  if (failed > 0) process.exit(1);
+  if (failed > 0) exitOnceDrained(1);
 }
 
 // Self-executing: a test file that only DEFINES tests reports a passing

@@ -33,6 +33,7 @@ import * as net from "node:net";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let pass = 0;
 let fail = 0;
@@ -370,10 +371,10 @@ async function main() {
   }
 
   console.log(`\n  Results: \x1b[32m${pass} passed\x1b[0m, \x1b[31m${fail} failed\x1b[0m`);
-  process.exit(fail > 0 ? 1 : 0);
+  exitOnceDrained(fail > 0 ? 1 : 0);
 }
 
 main().catch((e) => {
   console.error("Test harness error:", e);
-  process.exit(1);
+  exitOnceDrained(1);
 });

@@ -20,6 +20,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { freePort } from "./freePort.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let passed = 0;
 let failed = 0;
@@ -208,4 +209,4 @@ console.log("\n--- /__frond/live over a real server (debug off) ---");
 // ── Summary ───────────────────────────────────────────────────
 Frond.clearRegistry();
 console.log(`\n=== Results: ${passed} passed, ${failed} failed ===`);
-process.exit(failed > 0 ? 1 : 0);
+exitOnceDrained(failed > 0 ? 1 : 0);

@@ -9,6 +9,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 import { BaseModel } from "../packages/orm/src/baseModel.js";
 import { generateCrudRoutes, crudEligibleModels } from "../packages/orm/src/autoCrud.js";
 import type { DiscoveredModel } from "../packages/orm/src/model.js";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 const results: string[] = [];
 let passed = 0;
@@ -127,5 +128,5 @@ function registerAutoCrud(models: Array<typeof BaseModel>) {
 console.log(`  ${failed === 0 ? "PASS" : "FAIL"}  autoCrudFlag.test (${passed} passed, ${failed} failed)`);
 if (failed > 0) {
   results.forEach((r) => console.log(r));
-  process.exit(1);
+  exitOnceDrained(1);
 }

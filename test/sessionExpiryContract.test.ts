@@ -48,6 +48,7 @@ import { FileSessionHandler } from "../packages/core/src/session.ts";
 import { DatabaseSessionHandler } from "../packages/core/src/sessionHandlers/databaseHandler.ts";
 import { MongoSessionHandler } from "../packages/core/src/sessionHandlers/mongoHandler.ts";
 import { removeTempDir } from "./_tempDir.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let pass = 0;
 let fail = 0;
@@ -391,4 +392,4 @@ console.log(
 );
 console.log(`${"=".repeat(50)}\n`);
 
-process.exit(fail > 0 ? 1 : 0);
+exitOnceDrained(fail > 0 ? 1 : 0);

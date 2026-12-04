@@ -17,6 +17,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { S3Client, S3ConfigError, S3Error } from "../packages/orm/src/realtime/s3Client.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let pass = 0;
 let fail = 0;
@@ -129,7 +130,7 @@ async function main(): Promise<void> {
   }
 
   console.log(`\n${"=".repeat(50)}\n  Results: \x1b[32m${pass} passed\x1b[0m, \x1b[31m${fail} failed\x1b[0m\n${"=".repeat(50)}`);
-  process.exit(fail > 0 ? 1 : 0);
+  exitOnceDrained(fail > 0 ? 1 : 0);
 }
 
 await main();

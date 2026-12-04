@@ -34,6 +34,7 @@ import * as net from "node:net";
 import { mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let pass = 0;
 let fail = 0;
@@ -426,5 +427,5 @@ async function persistentBackendDistributed() {
 
 main().catch((e) => {
   console.error("Test harness error:", e);
-  process.exit(1);
+  exitOnceDrained(1);
 });

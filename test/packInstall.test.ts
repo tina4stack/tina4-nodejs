@@ -86,6 +86,7 @@ const GALLERY_DRIVER_SRC = `
 import tablesHandler from "./src/routes/api/gallery/db/tables/get.ts";
 import notesPost from "./src/routes/api/gallery/db/notes/post.ts";
 import notesGet from "./src/routes/api/gallery/db/notes/get.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 function capture() {
   const calls: Array<{ payload: unknown; status: number }> = [];
@@ -337,4 +338,4 @@ try {
 console.log(
   `\n  Pack-Install Test Results: \x1b[32m${passed} passed\x1b[0m, \x1b[31m${failed} failed\x1b[0m`,
 );
-process.exit(failed > 0 ? 1 : 0);
+exitOnceDrained(failed > 0 ? 1 : 0);

@@ -36,6 +36,7 @@ import { existsSync, mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { freePort } from "./freePort.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 const __dirname = import.meta.dirname;
 const FRAMEWORK_PUBLIC = resolve(__dirname, "..", "packages", "core", "public");
@@ -170,4 +171,4 @@ for (const [key, value] of Object.entries(SAVED)) {
 console.log(
   `\n  Results: \x1b[32m${pass} passed\x1b[0m, \x1b[31m${fail} failed\x1b[0m`,
 );
-process.exit(fail > 0 ? 1 : 0);
+exitOnceDrained(fail > 0 ? 1 : 0);

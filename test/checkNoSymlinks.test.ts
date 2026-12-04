@@ -22,6 +22,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 const script = join(import.meta.dirname, "..", "scripts", "check-no-symlinks.sh");
 const repoRoot = join(import.meta.dirname, "..");
@@ -98,4 +99,4 @@ try {
 }
 
 console.log(`\nResults: ${passed} passed, ${failed} failed`);
-process.exit(failed > 0 ? 1 : 0);
+exitOnceDrained(failed > 0 ? 1 : 0);

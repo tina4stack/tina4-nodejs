@@ -33,6 +33,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  * TINA4_TEST_ODBC_USERNAME/_PASSWORD drive the credentials case.
  */
 import { Database, initDatabase } from "../packages/orm/src/index.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 const ODBC_DSN = process.env.TINA4_TEST_ODBC_DSN;
 const ODBC_AUTH_DSN = process.env.TINA4_TEST_ODBC_AUTH_DSN;
@@ -219,4 +220,4 @@ if (!ODBC_DSN) {
 }
 
 console.log(`\n  Results: ${passed} passed, ${failed} failed, ${skipped} skipped\n`);
-process.exit(failed > 0 ? 1 : 0);
+exitOnceDrained(failed > 0 ? 1 : 0);

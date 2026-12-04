@@ -58,6 +58,7 @@ export class User {
     path.join(fixtureRoot, "src", "routes", "contact.ts"),
     `import { post } from "@tina4/core";
 import type { Tina4Request, Tina4Response } from "@tina4/core";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 post("/contact", async (req: Tina4Request, res: Tina4Response) => {
   return res.json({ ok: true });
@@ -403,4 +404,4 @@ console.log(`\n${"=".repeat(60)}`);
 console.log(`  Results: \x1b[32m${pass} passed\x1b[0m, \x1b[31m${fail} failed\x1b[0m`);
 if (failures.length > 0) console.log(`  Failed: ${failures.join(", ")}`);
 console.log(`${"=".repeat(60)}\n`);
-process.exit(fail > 0 ? 1 : 0);
+exitOnceDrained(fail > 0 ? 1 : 0);

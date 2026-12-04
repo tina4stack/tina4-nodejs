@@ -54,6 +54,7 @@ import { join, resolve } from "node:path";
 import { freePort } from "./freePort.ts";
 
 import { TSX_CLI, moduleUrl, killProcessTree } from "./_portableSpawn.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 const __dirname = import.meta.dirname;
 const REPO = resolve(__dirname, "..");
 
@@ -287,4 +288,4 @@ for (const path of ["/swagger", "/swagger/"]) {
 for (const d of dirs) rmSync(d, { recursive: true, force: true });
 
 console.log(`\n  Results: \x1b[32m${pass} passed\x1b[0m, \x1b[31m${fail} failed\x1b[0m`);
-process.exit(fail > 0 ? 1 : 0);
+exitOnceDrained(fail > 0 ? 1 : 0);

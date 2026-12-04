@@ -43,6 +43,7 @@ import {
   getAdapter,
   migrate,
 } from "../packages/orm/src/index.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 const fixtureParent = mkdtempSync(join(tmpdir(), "tina4_legacyname_"));
 const root = join(fixtureParent, "case");
@@ -176,4 +177,4 @@ await test("fresh_canonical_table_never_grows_a_name_column", async () => {
 
 rmSync(fixtureParent, { recursive: true, force: true });
 console.log(`\n  ${passed} passed, ${failed} failed`);
-if (failed > 0) process.exit(1);
+if (failed > 0) exitOnceDrained(1);

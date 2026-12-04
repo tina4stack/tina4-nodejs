@@ -43,6 +43,7 @@ import http from "node:http";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 // Point the REAL logger at a real file before anything imports it; the logger
 // resolves its destination per call, so this is honest about production.
@@ -294,4 +295,4 @@ console.log(`  Results: \x1b[32m${pass} passed\x1b[0m, \x1b[31m${fail} failed\x1
 console.log(`${"=".repeat(50)}\n`);
 
 rmSync(LOG_DIR, { recursive: true, force: true });
-process.exit(fail > 0 ? 1 : 0);
+exitOnceDrained(fail > 0 ? 1 : 0);

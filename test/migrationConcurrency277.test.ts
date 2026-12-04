@@ -37,6 +37,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 
 import { TSX_CLI } from "./_portableSpawn.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 const WORKERS = 8;
 const HERE = fileURLToPath(new URL(".", import.meta.url));
 const ORM_INDEX = pathToFileURL(join(HERE, "..", "packages", "orm", "src", "index.ts")).href;
@@ -169,7 +170,7 @@ async function main(): Promise<void> {
   console.log(`\n${"=".repeat(50)}`);
   console.log(`  Results: \x1b[32m${pass} passed\x1b[0m, \x1b[31m${fail} failed\x1b[0m`);
   console.log(`${"=".repeat(50)}\n`);
-  process.exit(fail > 0 ? 1 : 0);
+  exitOnceDrained(fail > 0 ? 1 : 0);
 }
 
 main();

@@ -42,6 +42,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 import { connect } from "node:net";
 import { randomUUID } from "node:crypto";
 import { Queue } from "../packages/core/src/index.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let pass = 0;
 let fail = 0;
@@ -233,10 +234,10 @@ async function run(): Promise<void> {
   }
 
   console.log(`\n=== Total: ${pass} passed, ${fail} failed ===`);
-  process.exit(fail === 0 ? 0 : 1);
+  exitOnceDrained(fail === 0 ? 0 : 1);
 }
 
 run().catch((err) => {
   console.error("UNCAUGHT", err);
-  process.exit(1);
+  exitOnceDrained(1);
 });

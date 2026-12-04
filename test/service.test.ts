@@ -20,6 +20,7 @@ import type { ServiceContext } from "../packages/core/src/index.ts";
 import { mkdirSync, writeFileSync, rmSync, mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let pass = 0;
 let fail = 0;
@@ -426,4 +427,4 @@ console.log(`  ${pass} passed, ${fail} failed, ${pass + fail} total\n`);
 // Cleanup
 cleanup();
 
-process.exit(fail > 0 ? 1 : 0);
+exitOnceDrained(fail > 0 ? 1 : 0);

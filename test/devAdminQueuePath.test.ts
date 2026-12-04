@@ -43,6 +43,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import http from "node:http";
 import { freePort } from "./freePort.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let passed = 0;
 let failed = 0;
@@ -280,7 +281,7 @@ async function main(): Promise<void> {
   }
 
   console.log(`\nResults: ${passed} passed, ${failed} failed`);
-  if (failed > 0) process.exit(1);
+  if (failed > 0) exitOnceDrained(1);
 }
 
 main().catch((e) => {
@@ -288,5 +289,5 @@ main().catch((e) => {
   try { process.chdir(originalCwd); } catch { /* ignore */ }
   try { rmSync(scaffold, { recursive: true, force: true }); } catch { /* ignore */ }
   console.log(`\nResults: ${passed} passed, ${failed + 1} failed`);
-  process.exit(1);
+  exitOnceDrained(1);
 });

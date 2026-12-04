@@ -23,6 +23,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 import assert from "node:assert";
 import { background, stopAllBackgroundTasks, backgroundTaskCount } from "../packages/core/src/background.js";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let passed = 0;
 let failed = 0;
@@ -102,4 +103,4 @@ await test("stopAllBackgroundTasks() also stops an in-flight task", async () => 
 
 stopAllBackgroundTasks();
 console.log(`\n  ${passed} passed, ${failed} failed`);
-if (failed > 0) process.exit(1);
+if (failed > 0) exitOnceDrained(1);

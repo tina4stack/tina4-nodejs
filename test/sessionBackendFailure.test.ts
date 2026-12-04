@@ -77,6 +77,7 @@ import { DatabaseSync } from "node:sqlite";
 import { appendFileSync, chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 // The real logger must be configured BEFORE it is imported anywhere, because
 // every Log call re-reads the environment (logger.ts readEnv) -- but the file
@@ -685,4 +686,4 @@ console.log(`${"=".repeat(50)}\n`);
 // Removing it any earlier deletes the evidence the tests are reading.
 dropTempDir(LOG_DIR);
 
-process.exit(failed > 0 ? 1 : 0);
+exitOnceDrained(failed > 0 ? 1 : 0);

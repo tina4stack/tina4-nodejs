@@ -21,6 +21,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Frond, FrondSyntaxError } from "../packages/frond/src/index.js";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let passed = 0;
 let failed = 0;
@@ -81,4 +82,4 @@ try {
 
 // eslint-disable-next-line no-console
 console.log(`frondMalformedEndblockHang: ${passed} passed, ${failed} failed`);
-if (failed > 0) process.exit(1);
+if (failed > 0) exitOnceDrained(1);

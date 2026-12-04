@@ -21,6 +21,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  * Run with: npx tsx test/frondReDoS.test.ts
  */
 import { Frond } from "../packages/frond/src/index.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let passed = 0;
 let failed = 0;
@@ -96,4 +97,4 @@ assert("{% extends %} still matched (2 tags -> guard throws)", doubleExtendsThre
 console.log("\n==================================================");
 console.log(`  Results: ${passed === 0 && failed === 0 ? "none" : ""}\x1b[32m${passed} passed\x1b[0m, \x1b[31m${failed} failed\x1b[0m`);
 console.log("==================================================");
-if (failed > 0) process.exit(1);
+if (failed > 0) exitOnceDrained(1);

@@ -30,6 +30,7 @@ import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { freePort } from "./freePort.ts";
 import { discoverRoutes, DiscoveryError } from "../packages/core/src/routeDiscovery.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let pass = 0;
 let fail = 0;
@@ -258,4 +259,4 @@ try {
 }
 
 console.log(`\n  ${pass} passed, ${fail} failed\n`);
-process.exit(fail > 0 ? 1 : 0);
+exitOnceDrained(fail > 0 ? 1 : 0);

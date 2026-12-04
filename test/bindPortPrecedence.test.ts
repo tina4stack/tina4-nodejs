@@ -24,6 +24,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  *   tina4-ruby/spec/bind_port_precedence_spec.rb
  */
 import { resolvePortAndHost } from "../packages/core/src/server.js";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let passed = 0;
 let failed = 0;
@@ -69,4 +70,4 @@ assert("tina4 host wins over bare host", resolvePortAndHost().host === "127.0.0.
 
 clean();
 console.log(`\n  Results: ${passed} passed, ${failed} failed`);
-process.exit(failed > 0 ? 1 : 0);
+exitOnceDrained(failed > 0 ? 1 : 0);

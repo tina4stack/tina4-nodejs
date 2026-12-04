@@ -22,6 +22,7 @@ import { initDatabase, closeDatabase, BaseModel } from "../packages/orm/src/inde
 import type { FieldDefinition } from "../packages/orm/src/index.ts";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 const DIR = mkdtempSync(join(tmpdir(), "tina4-cd61-test-"));
 let pass = 0;
@@ -66,4 +67,4 @@ await closeDatabase();
 rmSync(DIR, { recursive: true, force: true });
 
 console.log(`\ncreateTable callable-default tests: ${pass} passed, ${fail} failed\n`);
-if (fail > 0) process.exit(1);
+if (fail > 0) exitOnceDrained(1);

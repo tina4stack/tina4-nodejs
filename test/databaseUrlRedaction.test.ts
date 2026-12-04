@@ -44,6 +44,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 import { inspect } from "node:util";
 import { DatabaseUrl, redactCredentials } from "../packages/orm/src/databaseUrl.ts";
 import { initDatabase } from "../packages/orm/src/database.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 /**
  * Contains a SPACE on purpose - see the header.
@@ -362,4 +363,4 @@ console.log("\n--- the fidelity boundary is enforced ---");
 console.log(`\n${"=".repeat(50)}`);
 console.log(`  Results: \x1b[32m${pass} passed\x1b[0m, \x1b[31m${fail} failed\x1b[0m`);
 console.log(`${"=".repeat(50)}\n`);
-process.exit(fail > 0 ? 1 : 0);
+exitOnceDrained(fail > 0 ? 1 : 0);

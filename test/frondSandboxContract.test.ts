@@ -44,6 +44,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import assert from "node:assert/strict";
 import { Frond } from "../packages/frond/src/index.js";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let passed = 0;
 let failed = 0;
@@ -238,4 +239,4 @@ it("negative: an empty allow-list does not permit everything", () => {
 
 // eslint-disable-next-line no-console
 console.log(`\nFrond sandbox contract: ${passed} passed, ${failed} failed\n`);
-if (failed > 0) process.exit(1);
+if (failed > 0) exitOnceDrained(1);

@@ -22,6 +22,7 @@ import { Frond } from "../packages/frond/src/index.ts";
 import { ServiceRunner } from "../packages/core/src/service.ts";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 const PARITY_TEST_DIR = mkdtempSync(join(tmpdir(), "tina4-parity-310-99-"));
 const TEST_DB = join(PARITY_TEST_DIR, "test.db");
@@ -195,4 +196,4 @@ console.log(`\n${"=".repeat(50)}`);
 console.log(`  Results: \x1b[32m${passed} passed\x1b[0m, \x1b[31m${failed} failed\x1b[0m`);
 console.log(`${"=".repeat(50)}\n`);
 
-process.exit(failed > 0 ? 1 : 0);
+exitOnceDrained(failed > 0 ? 1 : 0);

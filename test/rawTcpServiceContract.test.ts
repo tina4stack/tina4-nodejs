@@ -21,6 +21,7 @@ import { request } from "node:http";
 import { pathToFileURL } from "node:url";
 import { TcpService, tcpService, tcp, clearTcpRegistry } from "../packages/core/src/tcp.ts";
 import { moduleUrl, killProcessTree } from "./_portableSpawn.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 const __dirname = import.meta.dirname;
 const REPO = resolve(__dirname, "..");
@@ -551,7 +552,7 @@ async function main(): Promise<void> {
     reapAll();
   }
   console.log(`\n  ${pass} passed, ${fail} failed`);
-  process.exit(fail > 0 ? 1 : 0);
+  exitOnceDrained(fail > 0 ? 1 : 0);
 }
 
 void main();

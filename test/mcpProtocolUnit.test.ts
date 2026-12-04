@@ -18,6 +18,7 @@ import {
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as os from "node:os";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let pass = 0;
 let fail = 0;
@@ -790,4 +791,4 @@ console.log("\nDatabase Tables Tool (#164)");
 // ── Summary ──────────────────────────────────────────────────
 
 console.log(`\nMCP Tests: ${pass} passed, ${fail} failed`);
-if (fail > 0) process.exit(1);
+if (fail > 0) exitOnceDrained(1);

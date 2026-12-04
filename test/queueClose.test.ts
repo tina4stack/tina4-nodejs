@@ -58,6 +58,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { randomUUID } from "node:crypto";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 // Resolved from THIS file, never hardcoded - an absolute developer-machine path
 // passes locally and dies with ERR_MODULE_NOT_FOUND on every other host.
@@ -255,10 +256,10 @@ async function run() {
   console.log(`\n${"=".repeat(60)}`);
   console.log(`  Results: \x1b[32m${pass} passed\x1b[0m, \x1b[31m${fail} failed\x1b[0m`);
   console.log(`${"=".repeat(60)}\n`);
-  process.exit(fail > 0 ? 1 : 0);
+  exitOnceDrained(fail > 0 ? 1 : 0);
 }
 
 run().catch((e) => {
   console.error("UNEXPECTED ERROR:", e);
-  process.exit(1);
+  exitOnceDrained(1);
 });

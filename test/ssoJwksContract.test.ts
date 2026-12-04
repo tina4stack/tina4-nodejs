@@ -23,6 +23,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Session, Sso, SsoError } from "../packages/core/src/index.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 const contract = JSON.parse(readFileSync(join(import.meta.dirname, "fixtures", "sso_jwks_contract.json"), "utf8"));
 const config = contract.configuration;
@@ -310,4 +311,4 @@ for (const testCase of cases("refresh-verifies-a-returned-id-token")) {
 
 rmSync(sessionRoot, { recursive: true, force: true });
 console.log(`Results: ${passed} passed, ${failed} failed`);
-if (failed) process.exit(1);
+if (failed) exitOnceDrained(1);

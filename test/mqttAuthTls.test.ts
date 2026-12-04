@@ -33,6 +33,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Mqtt, MqttError } from "../packages/core/src/mqtt.ts";
 import { Log } from "../packages/core/src/logger.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 const AUTH_URL = process.env.TINA4_TEST_MQTT_AUTH_URL || "mqtt://127.0.0.1:1884";
 const TLS_URL = process.env.TINA4_TEST_MQTT_TLS_URL || "mqtts://127.0.0.1:8883";
@@ -324,11 +325,11 @@ async function main(): Promise<void> {
   }
 
   console.log(`\n  Results: \x1b[32m${pass} passed\x1b[0m, \x1b[31m${fail} failed\x1b[0m${skipped ? `, ${skipped} skipped` : ""}`);
-  process.exit(fail > 0 ? 1 : 0);
+  exitOnceDrained(fail > 0 ? 1 : 0);
 }
 
 main().catch((e) => {
   console.error(e);
   console.log(`\n  Results: \x1b[32m${pass} passed\x1b[0m, \x1b[31m${fail + 1} failed\x1b[0m`);
-  process.exit(1);
+  exitOnceDrained(1);
 });

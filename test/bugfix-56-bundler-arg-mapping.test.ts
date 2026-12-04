@@ -24,6 +24,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  * built here.
  */
 import { resolveHandlerArgs } from "../packages/core/src/server.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let pass = 0;
 let fail = 0;
@@ -89,4 +90,4 @@ assert("res_alias_resolves_response_and_first_falls_back_to_req",
   `got [${(resNamedArgs[0] as any)?.__marker}, ${(resNamedArgs[1] as any)?.__marker}]`);
 
 console.log(`Results: ${pass} passed, ${fail} failed`);
-if (fail > 0) process.exit(1);
+if (fail > 0) exitOnceDrained(1);

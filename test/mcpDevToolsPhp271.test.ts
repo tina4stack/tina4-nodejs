@@ -22,6 +22,7 @@ import { McpServer, registerDevTools } from "../packages/core/src/mcp.js";
 import { Router } from "../packages/core/src/router.js";
 import { discoverRoutes, rediscoverRoutes, _resetRouteDiscovery } from "../packages/core/src/routeDiscovery.js";
 import { initDatabase, closeDatabase } from "../packages/orm/src/index.js";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let pass = 0;
 let fail = 0;
@@ -118,6 +119,6 @@ async function main(): Promise<void> {
   process.chdir(os.tmpdir());
   fs.rmSync(proj, { recursive: true, force: true });
   console.log(`\n${pass} passed, ${fail} failed, 0 skipped`);
-  process.exit(fail > 0 ? 1 : 0);
+  exitOnceDrained(fail > 0 ? 1 : 0);
 }
-main().catch((e) => { console.error(e); process.exit(1); });
+main().catch((e) => { console.error(e); exitOnceDrained(1); });

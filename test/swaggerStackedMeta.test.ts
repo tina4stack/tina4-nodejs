@@ -25,6 +25,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 import { generate } from "../packages/swagger/src/generator.ts";
 import type { RouteDefinition } from "../packages/core/src/index.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let pass = 0;
 let fail = 0;
@@ -97,4 +98,4 @@ console.log("=== Swagger stacked metadata survival (#59) ===\n");
 }
 
 console.log(`\nResults: ${pass} passed, ${fail} failed\n`);
-if (fail > 0) process.exit(1);
+if (fail > 0) exitOnceDrained(1);

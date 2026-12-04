@@ -28,6 +28,7 @@ import { Database } from "../packages/orm/src/database.ts";
 import { mkdirSync, rmSync, mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let pass = 0;
 let fail = 0;
@@ -206,4 +207,4 @@ async function makePool(name: string, pool: number): Promise<Database> {
 rmSync(tmpDir, { recursive: true, force: true });
 
 console.log(`\nResults: ${pass} passed, ${fail} failed\n`);
-process.exit(fail > 0 ? 1 : 0);
+exitOnceDrained(fail > 0 ? 1 : 0);

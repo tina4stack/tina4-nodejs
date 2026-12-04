@@ -36,6 +36,7 @@ import type { DatabaseAdapter } from "../packages/orm/src/index.js";
 import { redactCredentials, stripCredentials } from "../packages/core/src/urlRedaction.js";
 import { McpServer, registerDevTools } from "../packages/core/src/mcp.js";
 import { freePort } from "./freePort.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let pass = 0;
 let fail = 0;
@@ -380,5 +381,5 @@ run().catch((e) => {
   // Never the error text: a live connection error can quote its URL.
   void e;
   console.error("databaseUrlOptionsContract crashed: service operation failed");
-  process.exit(1);
+  exitOnceDrained(1);
 });

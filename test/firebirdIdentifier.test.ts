@@ -20,6 +20,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  * were never affected, Node was.
  */
 import { fbQuote } from "../packages/orm/src/adapters/firebird.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let passed = 0;
 let failed = 0;
@@ -44,4 +45,4 @@ assert('an empty name stays empty', fbQuote("") === "", `got ${fbQuote("")}`);
 assert('an embedded quote is doubled', fbQuote('we"ird') === '"WE""IRD"', `got ${fbQuote('we"ird')}`);
 
 console.log(`\n  Results: ${passed} passed, ${failed} failed`);
-if (failed > 0) process.exit(1);
+if (failed > 0) exitOnceDrained(1);

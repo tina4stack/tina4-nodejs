@@ -212,6 +212,7 @@ process.exit(0);
 // Each section runs only when its server was reachable (ZD_* set by the parent).
 const INSTALLED_PEERS_CONSUMER = `
 import { writeSync } from "node:fs";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 const report = { unhandled: [] };
 process.on("unhandledRejection", (reason) => {
   report.unhandled.push(String((reason && reason.message) || reason));
@@ -507,4 +508,4 @@ try {
 }
 
 console.log(`\n  Zero-dependency Install Results: \x1b[32m${passed} passed\x1b[0m, \x1b[31m${failed} failed\x1b[0m`);
-process.exit(failed > 0 ? 1 : 0);
+exitOnceDrained(failed > 0 ? 1 : 0);

@@ -21,6 +21,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 import net from "node:net";
 import { randomBytes } from "node:crypto";
 import { Mqtt } from "../packages/core/src/mqtt.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 const BROKER = "mqtt://127.0.0.1:1883";
 
@@ -131,11 +132,11 @@ async function main(): Promise<void> {
   }
 
   console.log(`\n  Results: \x1b[32m${pass} passed\x1b[0m, \x1b[31m${fail} failed\x1b[0m`);
-  process.exit(fail > 0 ? 1 : 0);
+  exitOnceDrained(fail > 0 ? 1 : 0);
 }
 
 main().catch((e) => {
   console.error(e);
   console.log(`\n  Results: \x1b[32m${pass} passed\x1b[0m, \x1b[31m${fail + 1} failed\x1b[0m`);
-  process.exit(1);
+  exitOnceDrained(1);
 });

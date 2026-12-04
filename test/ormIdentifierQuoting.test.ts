@@ -35,6 +35,7 @@ import { quoteIdentifier } from "../packages/orm/src/database.ts";
 import { quoteIdentifierWith, quoteIdentifierAnsi } from "../packages/orm/src/adapters/sqlDialect.ts";
 import { safeErrorText } from "./_safeError.ts";
 import { labEngineUrl, hostAndPort } from "./_engineUrls.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let passed = 0;
 let failed = 0;
@@ -294,10 +295,10 @@ async function main(): Promise<void> {
   console.log(`\n==================================================`);
   console.log(`  Results: ${passed} passed, ${failed} failed, ${skipped} skipped`);
   console.log(`==================================================`);
-  process.exit(failed > 0 ? 1 : 0);
+  exitOnceDrained(failed > 0 ? 1 : 0);
 }
 
 main().catch((err) => {
   console.error(safeErrorText(err));
-  process.exit(1);
+  exitOnceDrained(1);
 });

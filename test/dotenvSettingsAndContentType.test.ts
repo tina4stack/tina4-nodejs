@@ -33,6 +33,7 @@ import { join, resolve } from "node:path";
 import { DEFAULT_MAX_UPLOAD_SIZE, maxUploadSize } from "../packages/core/src/request.ts";
 
 import { TSX_CLI, moduleUrl, killProcessTree } from "./_portableSpawn.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 const REPO = resolve(import.meta.dirname, "..");
 const UPLOAD_LIMIT = 1000;
 const DOTENV_HEALTH_PATH = "/healthz-from-dotenv";
@@ -209,4 +210,4 @@ try {
 }
 
 console.log(`\n  Results: \x1b[32m${pass} passed\x1b[0m, \x1b[31m${fail} failed\x1b[0m`);
-process.exit(fail > 0 ? 1 : 0);
+exitOnceDrained(fail > 0 ? 1 : 0);

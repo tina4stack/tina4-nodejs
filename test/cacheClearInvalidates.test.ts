@@ -46,6 +46,7 @@ import * as net from "node:net";
 import * as crypto from "node:crypto";
 import { createBackend } from "../packages/core/src/index.ts";
 import { requireServices } from "./_serviceGate.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 const REDIS_URL = process.env.TINA4_TEST_REDIS_URL ?? "redis://127.0.0.1:6379";
 const VALKEY_URL = process.env.TINA4_TEST_VALKEY_URL ?? "valkey://127.0.0.1:6380";
@@ -453,11 +454,11 @@ async function main(): Promise<void> {
   // Flush before exiting: process.exit() truncates a pipe mid-write, and the
   // runner reads this file's summary line out of that pipe.
   await new Promise<void>((resolve) => process.stdout.write("", () => resolve()));
-  process.exit(fail > 0 ? 1 : 0);
+  exitOnceDrained(fail > 0 ? 1 : 0);
 }
 
 main().catch(async (err) => {
   console.error("Test harness error:", err);
   await new Promise<void>((resolve) => process.stdout.write("", () => resolve()));
-  process.exit(1);
+  exitOnceDrained(1);
 });

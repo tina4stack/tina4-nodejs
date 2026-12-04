@@ -46,6 +46,7 @@ import {
 // public @tina4/core barrel) as a test seam -- the Node analog of Python's
 // importable _kill_port / Ruby's WebServer#free_port.
 import { killPort } from "../packages/core/src/server.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 process.env.TINA4_NO_BROWSER = "true";
 
@@ -328,11 +329,11 @@ async function main(): Promise<void> {
   }
 
   console.log(`\n  Results: \x1b[32m${pass} passed\x1b[0m, \x1b[31m${fail} failed\x1b[0m`);
-  process.exit(fail > 0 ? 1 : 0);
+  exitOnceDrained(fail > 0 ? 1 : 0);
 }
 
 main().catch((err) => {
   reap();
   console.error(err);
-  process.exit(1);
+  exitOnceDrained(1);
 });

@@ -386,6 +386,7 @@ console.log("\n--- 5. mutation gate: stash delegation, positive parity MUST fail
  */
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 export async function createMigration(argsOrDesc?: string[] | string): Promise<void> {
   const description = Array.isArray(argsOrDesc)
@@ -465,7 +466,7 @@ console.log(`\n${"=".repeat(50)}`);
 console.log(`  Results: \x1b[32m${pass} passed\x1b[0m, \x1b[31m${fail} failed\x1b[0m`);
 console.log(`${"=".repeat(50)}\n`);
 
-process.exit(fail > 0 ? 1 : 0);
+exitOnceDrained(fail > 0 ? 1 : 0);
 
 // ── Local type helpers ───────────────────────────────────────────────────
 interface EditHintShape { file: string; line: number; label: string; }

@@ -41,6 +41,7 @@ import { join } from "node:path";
 import { getToken, validToken, getPayload } from "../packages/core/src/auth.ts";
 import { startServer } from "../packages/core/src/index.ts";
 import { Session, sessionCookieName } from "../packages/core/src/session.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let passed = 0;
 let failed = 0;
@@ -394,4 +395,4 @@ console.log(`\n${"=".repeat(50)}`);
 console.log(`  Results: \x1b[32m${passed} passed\x1b[0m, \x1b[31m${failed} failed\x1b[0m`);
 console.log(`${"=".repeat(50)}\n`);
 
-process.exit(failed > 0 ? 1 : 0);
+exitOnceDrained(failed > 0 ? 1 : 0);

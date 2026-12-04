@@ -57,6 +57,7 @@ import type { SqlTarget } from "../packages/core/src/sessionHandlers/sqlClient.j
 
 import { TSX_CLI } from "./_portableSpawn.ts";
 import { removeTempDir } from "./_tempDir.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 let pass = 0;
 let fail = 0;
 let skipped = 0;
@@ -388,4 +389,4 @@ console.log(
 );
 console.log(`${"=".repeat(50)}\n`);
 
-process.exit(fail > 0 ? 1 : 0);
+exitOnceDrained(fail > 0 ? 1 : 0);

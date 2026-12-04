@@ -26,6 +26,7 @@ import { tmpdir, networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { freePort } from "./freePort.ts";
 import { SYMLINKS_PERMITTED, symlinkSkip } from "./_symlinkSupport.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 const BASE_DIR = mkdtempSync(join(tmpdir(), "tina4-dev-surface-"));
 const LAN_IP = Object.values(networkInterfaces()).flat().find((i) => i && !i.internal && i.family === "IPv4")?.address;
@@ -413,4 +414,4 @@ try { rmSync(BASE_DIR, { recursive: true }); } catch {}
 console.log(`\n${"=".repeat(60)}`);
 console.log(`  Results: \x1b[32m${pass} passed\x1b[0m, \x1b[31m${fail} failed\x1b[0m`);
 console.log(`${"=".repeat(60)}\n`);
-process.exit(fail > 0 ? 1 : 0);
+exitOnceDrained(fail > 0 ? 1 : 0);
