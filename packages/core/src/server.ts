@@ -19,7 +19,7 @@ import cluster from "node:cluster";
 import os from "node:os";
 import type { Socket } from "node:net";
 import type { Tina4Config, Tina4Request, Tina4Response } from "./types.js";
-import { Router, defaultRouter, runRouteMiddlewares, matchablePath } from "./router.js";
+import { Router, defaultRouter, runRouteMiddlewares, runRouteRateLimit, matchablePath } from "./router.js";
 import { enforceRouteAuth } from "./authGate.js";
 import { discoverRoutes, discoveryFailure, DiscoveryError, strictDiscover } from "./routeDiscovery.js";
 import {
@@ -1292,6 +1292,14 @@ async function runMatchedRoute(ctx: MatchedRouteContext): Promise<void> {
 
   if (await runGlobalMiddlewarePass(postMatchMiddleware, req, res)) return;
 
+  // The route's own rate limiter counts BEFORE the gate, so a wrong token is
+  // counted too. runRouteMiddlewares skips it below.
+  if (match.middlewares && match.middlewares.length > 0
+      && !(await runRouteRateLimit(match.middlewares as never, req, res))) {
+    if (!res.raw.writableEnded) res.raw.end();
+    return;
+  }
+
   // Auth enforcement lives in enforceRouteAuth (authGate.ts) so the in-process
   // TestClient enforces the EXACT same gate - parity with Python #PY2, where a
   // tokenless write must 401 in tests too, or a green test hides a live 401.
@@ -1314,7 +1322,7 @@ async function runMatchedRoute(ctx: MatchedRouteContext): Promise<void> {
 
   let handlerSkipped = false;
   if (match.middlewares && match.middlewares.length > 0) {
-    const proceed = await runRouteMiddlewares(match.middlewares as never, req, res);
+    const proceed = await runRouteMiddlewares(match.middlewares as never, req, res, "afterAuth");
     handlerSkipped = !proceed || res.raw.writableEnded;
   }
 
@@ -2390,7 +2398,8 @@ export async function startServer(config?: Tina4Config): Promise<{
   // Auto-wire i18n → template global t() when locale files exist
   wireLocaleGlobal(frondEngine, base);
 
-  // Built-in middleware
+  // Built-in middleware. The rate limiter is on by default (100 requests per
+  // 60 s per client address); TINA4_RATE_LIMIT=off makes it a pass-through.
   middleware.use(cors());
   middleware.use(requestLogger());
   middleware.use(rateLimiter());

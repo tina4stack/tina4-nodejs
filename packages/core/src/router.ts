@@ -10,6 +10,7 @@ import type { RouteHandler, RouteDefinition, RouteMeta, Middleware, MiddlewareSp
 import { trimSlashes, rtrimSlashes } from "./slashTrim.js";
 import { isTruthy } from "./dotenv.js";
 import { MiddlewareRunner, isMiddlewareClass } from "./middleware.js";
+import { RATE_LIMIT_MIDDLEWARE } from "./rateLimiter.js";
 
 /**
  * Whether `TINA4_TRAILING_SLASH_REDIRECT` is enabled.
@@ -989,15 +990,18 @@ export async function runRouteMiddlewares(
   middlewares: MiddlewareSpec[],
   req: Tina4Request,
   res: Tina4Response,
+  phase?: "afterAuth",
 ): Promise<boolean> {
   for (const spec of middlewares) {
+    // Already ran ahead of the auth gate (runRouteRateLimit).
+    if (phase && isRateLimitFunction(spec)) continue;
     if (isMiddlewareClass(spec)) {
       // tina4: a class hook that returns a DIFFERENT [req, res] pair cannot be
       // rebound here — this returns a bool and is public API (four of this
       // repo's own test files import it). Node's req/res are per-request
       // singletons, so every built-in returns the same pair back; widen the
       // return type if that ever stops being true.
-      const [, , proceed] = await MiddlewareRunner.runBefore([spec], req, res);
+      const [, , proceed] = await MiddlewareRunner.runBefore([spec], req, res, phase);
       if (!proceed || res.raw.writableEnded) return false;
       continue;
     }
@@ -1009,6 +1013,34 @@ export async function runRouteMiddlewares(
     });
     if (res.raw.writableEnded) return false;
     if (!nextCalled) return false;
+  }
+  return true;
+}
+
+function isRateLimitFunction(spec: unknown): boolean {
+  return typeof spec === "function" && (spec as unknown as Record<symbol, unknown>)[RATE_LIMIT_MIDDLEWARE] === true;
+}
+
+/**
+ * Run a route's own rate limiter ahead of the auth gate: the beforeRateLimit
+ * hook of its class middleware (PRE_AUTH_HOOKS) and any rateLimiter() function
+ * middleware. A limiter on a protected route then counts requests with a wrong
+ * token too. Returns false when it answered (a 429).
+ */
+export async function runRouteRateLimit(
+  middlewares: MiddlewareSpec[],
+  req: Tina4Request,
+  res: Tina4Response,
+): Promise<boolean> {
+  for (const spec of middlewares) {
+    if (isMiddlewareClass(spec)) {
+      const [, , proceed] = await MiddlewareRunner.runBefore([spec], req, res, "preAuth");
+      if (!proceed || res.raw.writableEnded) return false;
+    } else if (isRateLimitFunction(spec)) {
+      let nextCalled = false;
+      await (spec as Middleware)(req, res, () => { nextCalled = true; });
+      if (res.raw.writableEnded || !nextCalled) return false;
+    }
   }
   return true;
 }
