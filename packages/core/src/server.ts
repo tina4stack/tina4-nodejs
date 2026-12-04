@@ -19,7 +19,7 @@ import cluster from "node:cluster";
 import os from "node:os";
 import type { Socket } from "node:net";
 import type { Tina4Config, Tina4Request, Tina4Response } from "./types.js";
-import { Router, defaultRouter, runRouteMiddlewares, runRouteRateLimit, matchablePath } from "./router.js";
+import { Router, defaultRouter, runRouteMiddlewares, matchablePath } from "./router.js";
 import { enforceRouteAuth } from "./authGate.js";
 import { discoverRoutes, discoveryFailure, DiscoveryError, strictDiscover } from "./routeDiscovery.js";
 import {
@@ -47,7 +47,7 @@ import { loadEnv, isTruthy } from "./dotenv.js";
 import { isDebugMode } from "./errorOverlay.js";
 import { generateNonce, runWithCspNonce, currentCspNonce } from "./csp.js";
 import { createHealthRoutes } from "./health.js";
-import { rateLimiter } from "./rateLimiter.js";
+import { rateLimiter, loadRateLimitPolicy } from "./rateLimiter.js";
 import { Log } from "./logger.js";
 import { DevAdmin, RequestInspector, WsTracker, devRequestDenial, devHostAllowed, devPeerAllowed, devToolbarAllowed } from "./devAdmin.js";
 import { CLOSE_GOING_AWAY, devReloadWs, serveWebSocketRoute, wsRouteManager } from "./websocket.js";
@@ -1292,10 +1292,6 @@ async function runMatchedRoute(ctx: MatchedRouteContext): Promise<void> {
 
   if (await runGlobalMiddlewarePass(postMatchMiddleware, req, res)) return;
 
-  // The route's own rate limiter counts BEFORE the gate, so a wrong token is
-  // counted too. runRouteMiddlewares skips it below.
-  if (!(await runRouteRateLimit(match.middlewares as never, req, res))) return;
-
   // Auth enforcement lives in enforceRouteAuth (authGate.ts) so the in-process
   // TestClient enforces the EXACT same gate - parity with Python #PY2, where a
   // tokenless write must 401 in tests too, or a green test hides a live 401.
@@ -1318,7 +1314,7 @@ async function runMatchedRoute(ctx: MatchedRouteContext): Promise<void> {
 
   let handlerSkipped = false;
   if (match.middlewares && match.middlewares.length > 0) {
-    const proceed = await runRouteMiddlewares(match.middlewares as never, req, res, "afterAuth");
+    const proceed = await runRouteMiddlewares(match.middlewares as never, req, res);
     handlerSkipped = !proceed || res.raw.writableEnded;
   }
 
@@ -2292,6 +2288,11 @@ export async function startServer(config?: Tina4Config): Promise<{
   // actionable message naming TINA4_SECRET.
   requireBootSecret();
 
+  // The rate-limit policy is read once, here, before any worker is forked. A
+  // TINA4_RATE_LIMIT or TINA4_RATE_WINDOW that cannot work stops the start with
+  // a RateLimitConfigError naming the setting.
+  loadRateLimitPolicy();
+
   // Refuse to boot with pre-3.12 un-prefixed env vars set.
   _checkLegacyEnvVars();
 
@@ -2395,7 +2396,9 @@ export async function startServer(config?: Tina4Config): Promise<{
   wireLocaleGlobal(frondEngine, base);
 
   // Built-in middleware. The rate limiter is on by default (100 requests per
-  // 60 s per client address); TINA4_RATE_LIMIT=off makes it a pass-through.
+  // 60 s per client address); TINA4_RATE_LIMIT=false/0/no/off makes it a
+  // pass-through. It runs before route matching and never counts health and
+  // readiness probes.
   middleware.use(cors());
   middleware.use(requestLogger());
   middleware.use(rateLimiter());

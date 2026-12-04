@@ -10,7 +10,7 @@ import type { Tina4Request, Tina4Response, Middleware } from "./types.js";
 import { HTTP_OK, HTTP_FORBIDDEN } from "./constants.js";
 import { validToken, getPayload, isIdentityPayload } from "./auth.js";
 import { Log } from "./logger.js";
-import { rateLimitSettings, slidingWindowHit, sweepExpired, sweepIntervalMs } from "./rateLimiter.js";
+import { currentRateLimitPolicy, isRateLimitProbe, slidingWindowHit, sweepExpired, sweepIntervalMs } from "./rateLimiter.js";
 import { isTruthy } from "./dotenv.js";
 import { defaultRouter, type Router } from "./router.js";
 import { resolveClientIp } from "./trustedProxy.js";
@@ -388,12 +388,9 @@ export class MiddlewareRunner {
     classes: any[],
     req: Tina4Request,
     res: Tina4Response,
-    phase?: "preAuth" | "afterAuth",
   ): Promise<[Tina4Request, Tina4Response, boolean]> {
     for (const cls of classes) {
       for (const method of MiddlewareRunner.methodNames(cls, "before")) {
-        // A route's PRE_AUTH_HOOKS run in their own pass ahead of the auth gate.
-        if (phase && PRE_AUTH_HOOKS.includes(method) !== (phase === "preAuth")) continue;
         try {
           const [nextReq, nextRes, stop] =
             await interpretHookResult(await cls[method](req, res), req, res);
@@ -797,27 +794,21 @@ export class CorsMiddleware {
 }
 
 /**
- * Route-middleware hooks that run AHEAD of the auth gate, so a limiter attached
- * to one route also counts the requests the gate refuses. Without this a
- * per-route limiter on a protected route never saw a wrong token.
- */
-export const PRE_AUTH_HOOKS = ["beforeRateLimit"];
-
-/**
  * Class-based rate limiter middleware using the before/after convention.
  * Uses the same sliding-window algorithm as the `rateLimiter()` function.
  *
- * Reads configuration from env vars:
- *   TINA4_RATE_LIMIT  — max requests per window (default 100; off, false or 0
- *                       switches it off)
+ * Reads configuration from env vars (read once at startup):
+ *   TINA4_RATE_LIMIT  — max requests per window (default 100; false, 0, no or
+ *                       off switches it off)
  *   TINA4_RATE_WINDOW — window duration in seconds (default 60)
- * Invalid values are logged once and the default is used.
+ * A value that cannot work stops startup (RateLimitConfigError). Health and
+ * readiness probes are never counted.
  *
  * Usage:
  *   Router.use(RateLimiterMiddleware);
- *   post("/login", handler, [RateLimiterMiddleware]);  // runs ahead of the auth gate
+ *   post("/login", handler, [RateLimiterMiddleware]);
  *
- * The table is bounded (MAX_TRACKED addresses) and swept once a window.
+ * The table is swept once a window.
  */
 export class RateLimiterMiddleware {
   private static store = new Map<string, number[]>();
@@ -838,8 +829,8 @@ export class RateLimiterMiddleware {
   }
 
   static beforeRateLimit(req: Tina4Request, res: Tina4Response): [Tina4Request, Tina4Response] {
-    const settings = rateLimitSettings();
-    if (!settings.enabled) return [req, res];
+    const settings = currentRateLimitPolicy();
+    if (!settings.enabled || isRateLimitProbe(req.path)) return [req, res];
     const limit = settings.limit;
     const windowMs = settings.windowSeconds * 1000;
 
@@ -878,7 +869,7 @@ export class RateLimiterMiddleware {
    * Returns [allowed, info] matching Python/Ruby API.
    */
   static check(ip: string): [boolean, { limit: number; remaining: number; reset: number; window: number }] {
-    const { limit, windowSeconds } = rateLimitSettings();
+    const { limit, windowSeconds } = currentRateLimitPolicy();
     const windowMs = windowSeconds * 1000;
     const now = Date.now();
     const cutoff = now - windowMs;

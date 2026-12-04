@@ -183,15 +183,18 @@ allow, e.g. `TINA4_CORS_ORIGINS=http://localhost:5173,https://app.example.com` (
 then never paired with credentials). Same-origin requests need nothing.
 
 Rate limiting is on by default: 100 requests per 60 seconds per client address. `TINA4_RATE_LIMIT`
-and `TINA4_RATE_WINDOW` (seconds) change the numbers; `TINA4_RATE_LIMIT=off` (or `false`, or `0`)
-switches it off, including `RateLimiterMiddleware`, and says so once in the log. Any other value that
-is not a positive whole number is logged once and the default is used, so a typing mistake never
-locks everyone out.
+and `TINA4_RATE_WINDOW` (seconds) change the numbers; the policy is read once, at startup.
 
+- `TINA4_RATE_LIMIT=false` (or `0`, `no`, `off`) switches it off, including `RateLimiterMiddleware`,
+  and says so once in the log.
+- Any other value that is not a positive whole number stops `startServer()` with a
+  `RateLimitConfigError` naming the setting.
+- Every request counts before route matching, so a 404 counts too. Health and readiness probes
+  (`TINA4_HEALTH_PATH` or `/__health`, `/health`, `/__ready`, `/ready`) are never counted.
 - The client address honours `X-Forwarded-For` only from proxies listed in `TINA4_TRUSTED_PROXIES`.
   Behind a proxy or load balancer, list it there, or every client shares one limit.
-- Counts are kept per process. In cluster mode (production) each worker counts on its own, so the
-  effective limit is the limit times the number of workers.
 - `RateLimiterMiddleware` (or `rateLimiter({ limit, windowSeconds })`) attached to a route gives that
-  route its own count; it runs ahead of the auth gate, so requests with a wrong token are counted too.
-- At most 10,000 client addresses are tracked; addresses whose window has passed are dropped.
+  route its own count.
+- Addresses whose window has passed are swept once a window.
+- Known limitation until Feature 35 (ADR-0049): counts are kept per process, so each cluster worker
+  counts on its own.

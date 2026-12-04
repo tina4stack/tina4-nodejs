@@ -7,19 +7,19 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 */
 
 /**
- * The rate limiter's default, its off switch, its settings, its place before
- * the auth gate, and its size. The rules, the same in tina4-python, tina4-php
- * and tina4-ruby:
+ * The rate limiter's off switch, its settings, what it counts, and its size.
+ * The rules, the same in tina4-python, tina4-php and tina4-ruby (where the
+ * limiter is off until TINA4_RATE_LIMIT is set):
  *
- *  - The limiter is on by default: 100 requests per 60 seconds per client
- *    address. TINA4_RATE_LIMIT and TINA4_RATE_WINDOW only change the numbers.
- *  - TINA4_RATE_LIMIT=off (or false, or 0) switches it off, logged once as
- *    "rate limiting disabled".
- *  - Any other limit or window that is not a positive whole number is logged
- *    once and replaced by the default. It never refuses every request and never
- *    switches limiting off.
- *  - A limiter attached to one route counts the requests the auth gate refuses.
- *  - The table of client addresses is bounded and drops addresses whose window passed.
+ *  - On by default here: 100 requests per 60 seconds per client address.
+ *  - TINA4_RATE_LIMIT=false, 0, no or off switches it off (ADR-0101's list),
+ *    logged once at startup.
+ *  - A limit or window that is not a positive whole number stops startup with
+ *    a message naming the setting. The policy is read once, at startup.
+ *  - Health and readiness probes are never counted; every other request is,
+ *    before route matching (a 404 counts).
+ *  - Addresses whose window has passed are swept once a window, and a flood of
+ *    other addresses never resets a client's count.
  *
  * Real requests through the real dispatcher (TestClient, startServer + HTTP). No doubles.
  * Run with: npx tsx test/rateLimiterSettings.test.ts
@@ -32,6 +32,7 @@ import {
   startServer, Router, TestClient, RateLimiterMiddleware, rateLimiter, MiddlewareRunner,
 } from "../packages/core/src/index.ts";
 import { getToken } from "../packages/core/src/auth.ts";
+import * as limiterModule from "../packages/core/src/rateLimitPolicy.ts";
 import { RateLimiter } from "../packages/core/src/rateLimiter.ts";
 import { freePort } from "./freePort.ts";
 
@@ -57,6 +58,8 @@ process.env.TINA4_DEBUG = "true"; // keeps startServer in one process (no cluste
 delete process.env.TINA4_RATE_LIMIT;
 delete process.env.TINA4_RATE_WINDOW;
 
+const lm = limiterModule as Record<string, any>;
+
 function setEnv(name: string, value: string | undefined): void {
   if (value === undefined) delete process.env[name];
   else process.env[name] = value;
@@ -68,15 +71,27 @@ async function logCount(needle: string): Promise<number> {
   return readFileSync(LOG_FILE, "utf8").split(needle).length - 1;
 }
 
-function resetWarnings(): void {
-  // Tolerates the ledger's absence so this file runs against code without one.
-  (RateLimiter as any).resetWarnings?.();
+/** The error a call throws, or null. */
+function thrown(fn: () => unknown): Error | null {
+  try {
+    fn();
+    return null;
+  } catch (error) {
+    return error as Error;
+  }
 }
 
-async function statuses(client: TestClient, count: number, path: string, headers?: Record<string, string>) {
+function resetPolicy(): void {
+  // Tolerates its absence so this file runs against code without one.
+  lm.resetRateLimitPolicy?.();
+}
+
+async function statuses(client: TestClient, count: number, path: string, headers?: Record<string, string>, method = "post") {
   const seen: Record<number, number> = {};
   for (let i = 0; i < count; i++) {
-    const r = await client.post(path, { json: { password: String(i) }, headers });
+    const r = method === "post"
+      ? await client.post(path, { json: { password: String(i) }, headers })
+      : await client.get(path, { headers });
     seen[r.status] = (seen[r.status] ?? 0) + 1;
   }
   return JSON.stringify(seen);
@@ -85,111 +100,139 @@ async function statuses(client: TestClient, count: number, path: string, headers
 function freshRouter(): Router {
   const router = new Router();
   router.post("/rl170/login", async (_req, res) => res.json({ error: "wrong password" }, 401)).noAuth();
+  router.get("/rl170/page", async (_req, res) => res.json({ ok: true }));
   return router;
+}
+
+function withGlobalLimiter(): TestClient {
+  MiddlewareRunner.reset();
+  MiddlewareRunner.use(RateLimiterMiddleware);
+  (RateLimiterMiddleware as any).store.clear();
+  return new TestClient(freshRouter());
 }
 
 console.log("=== Rate limiter settings ===\n");
 
-// ── values that cannot work fall back to the default, logged once ──────────
-console.log("--- bad values ---");
-for (const value of ["-1", "abc", "2.5"]) {
+// ── the off switch ─────────────────────────────────────────────────────────
+console.log("--- off switch ---");
+for (const value of ["false", "0", "no", "off", "OFF", " No "]) {
   setEnv("TINA4_RATE_LIMIT", value);
-  resetWarnings();
-  const before = await logCount("TINA4_RATE_LIMIT");
+  resetPolicy();
+  const before = await logCount("rate limiting disabled");
+  lm.loadRateLimitPolicy?.();
+  lm.loadRateLimitPolicy?.();
+  const router = freshRouter();
+  router.post("/rl170/fn-off", async (_req, res) => res.json({ error: "wrong password" }, 401), [rateLimiter()]).noAuth();
   MiddlewareRunner.reset();
   MiddlewareRunner.use(RateLimiterMiddleware);
   (RateLimiterMiddleware as any).store.clear();
-  const client = new TestClient(freshRouter());
-  const first = await client.post("/rl170/login", { json: {} });
-  assert(`limit ${JSON.stringify(value)}: first request is not refused`, first.status === 401, `got ${first.status}`);
-  assert(`limit ${JSON.stringify(value)}: the default 100 applies`, first.headers["x-ratelimit-limit"] === "100",
-    `got ${first.headers["x-ratelimit-limit"]}`);
-  const seen = await statuses(client, 100, "/rl170/login");
-  assert(`limit ${JSON.stringify(value)}: the 101st is refused`, seen === '{"401":99,"429":1}', seen);
-  const logged = (await logCount("TINA4_RATE_LIMIT")) - before;
-  assert(`limit ${JSON.stringify(value)}: logged exactly once`, logged === 1, `logged ${logged}`);
+  const client = new TestClient(router);
+  const seen = await statuses(client, 150, "/rl170/login");
+  assert(`TINA4_RATE_LIMIT=${JSON.stringify(value)}: RateLimiterMiddleware does not limit`, !seen.includes("429"), seen);
+  const fnSeen = await statuses(client, 150, "/rl170/fn-off");
+  assert(`TINA4_RATE_LIMIT=${JSON.stringify(value)}: rateLimiter() does not limit`, !fnSeen.includes("429"), fnSeen);
+  const logged = (await logCount("rate limiting disabled")) - before;
+  assert(`TINA4_RATE_LIMIT=${JSON.stringify(value)}: startup says so once`, logged === 1, `logged ${logged}`);
+}
+MiddlewareRunner.reset();
+resetPolicy();
+
+// ── values that cannot work stop startup ───────────────────────────────────
+console.log("\n--- bad values ---");
+for (const value of ["-1", "abc", "2.5", "5x"]) {
+  setEnv("TINA4_RATE_LIMIT", value);
+  resetPolicy();
+  const startup = thrown(() => lm.loadRateLimitPolicy ? lm.loadRateLimitPolicy() : lm.rateLimitSettings());
+  assert(`limit ${JSON.stringify(value)}: startup stops naming TINA4_RATE_LIMIT`,
+    startup !== null && startup.message.includes("TINA4_RATE_LIMIT"), String(startup));
+  const cls = thrown(() => new RateLimiter());
+  assert(`limit ${JSON.stringify(value)}: RateLimiter refuses it`, cls !== null && cls.message.includes("TINA4_RATE_LIMIT"), String(cls));
+  const fn = thrown(() => rateLimiter());
+  assert(`limit ${JSON.stringify(value)}: rateLimiter() refuses it`, fn !== null && fn.message.includes("TINA4_RATE_LIMIT"), String(fn));
 }
 for (const value of ["0", "-1", "abc"]) {
   setEnv("TINA4_RATE_LIMIT", "3");
   setEnv("TINA4_RATE_WINDOW", value);
-  resetWarnings();
-  const before = await logCount("TINA4_RATE_WINDOW");
-  MiddlewareRunner.reset();
-  MiddlewareRunner.use(RateLimiterMiddleware);
-  (RateLimiterMiddleware as any).store.clear();
-  const seen = await statuses(new TestClient(freshRouter()), 5, "/rl170/login");
-  assert(`window ${JSON.stringify(value)}: limiting stays on`, seen === '{"401":3,"429":2}', seen);
-  const logged = (await logCount("TINA4_RATE_WINDOW")) - before;
-  assert(`window ${JSON.stringify(value)}: logged exactly once`, logged === 1, `logged ${logged}`);
+  resetPolicy();
+  const startup = thrown(() => lm.loadRateLimitPolicy ? lm.loadRateLimitPolicy() : lm.rateLimitSettings());
+  assert(`window ${JSON.stringify(value)}: startup stops naming TINA4_RATE_WINDOW`,
+    startup !== null && startup.message.includes("TINA4_RATE_WINDOW"), String(startup));
 }
-// The off switch, for the class middleware and the function middleware.
-for (const value of ["off", "false", "0", "OFF"]) {
-  setEnv("TINA4_RATE_LIMIT", value);
-  resetWarnings();
-  const before = await logCount("rate limiting disabled");
-  MiddlewareRunner.reset();
-  MiddlewareRunner.use(RateLimiterMiddleware);
-  (RateLimiterMiddleware as any).store.clear();
-  const router = freshRouter();
-  router.post("/rl170/fn-off", async (_req, res) => res.json({ error: "wrong password" }, 401), [rateLimiter()]).noAuth();
-  const client = new TestClient(router);
-  const seen = await statuses(client, 150, "/rl170/login");
-  assert(`TINA4_RATE_LIMIT=${value}: RateLimiterMiddleware does not limit`, !seen.includes("429"), seen);
-  const fnSeen = await statuses(client, 150, "/rl170/fn-off");
-  assert(`TINA4_RATE_LIMIT=${value}: rateLimiter() does not limit`, !fnSeen.includes("429"), fnSeen);
-  const logged = (await logCount("rate limiting disabled")) - before;
-  assert(`TINA4_RATE_LIMIT=${value}: says so once`, logged === 1, `logged ${logged}`);
-}
-{
-  setEnv("TINA4_RATE_LIMIT", "");
-  MiddlewareRunner.reset();
-  MiddlewareRunner.use(RateLimiterMiddleware);
-  (RateLimiterMiddleware as any).store.clear();
-  const seen = await statuses(new TestClient(freshRouter()), 105, "/rl170/login");
-  assert("an empty limit is the default", seen === '{"401":100,"429":5}', seen);
-}
-{
-  MiddlewareRunner.reset();
-  setEnv("TINA4_RATE_LIMIT", "-1");
-  setEnv("TINA4_RATE_WINDOW", "-5");
-  const limiter = new RateLimiter();
-  assert("RateLimiter class applies the same rule", limiter.limit === 100 && limiter.window === 60,
-    `got ${limiter.limit}/${limiter.window}`);
-  const router = new Router();
-  router.post("/rl170/fn", async (_req, res) => res.json({ error: "wrong password" }, 401), [rateLimiter()]).noAuth();
-  const first = await new TestClient(router).post("/rl170/fn", { json: {} });
-  assert("rateLimiter() applies the same rule", first.status === 401 && first.headers["x-ratelimit-limit"] === "100",
-    `got ${first.status} / ${first.headers["x-ratelimit-limit"]}`);
-}
-MiddlewareRunner.reset();
 setEnv("TINA4_RATE_WINDOW", undefined);
+{
+  setEnv("TINA4_RATE_LIMIT", "banana");
+  resetPolicy();
+  let refused: Error | null = null;
+  try {
+    const s = await startServer({
+      port: await freePort(),
+      routesDir: join(TEST_DIR, "none/src/routes"),
+      modelsDir: join(TEST_DIR, "none/src/models"),
+      staticDir: join(TEST_DIR, "none/public"),
+    });
+    s.close();
+  } catch (error) {
+    refused = error as Error;
+  }
+  assert("startServer refuses TINA4_RATE_LIMIT=banana, naming it",
+    refused !== null && refused.message.includes("TINA4_RATE_LIMIT"), String(refused));
+}
 
-// ── a route limiter counts the requests the auth gate refuses ──────────────
-console.log("\n--- route limiter before the auth gate ---");
+// ── the policy is read once ────────────────────────────────────────────────
+console.log("\n--- read once ---");
 {
   setEnv("TINA4_RATE_LIMIT", "5");
-  const token = getToken({ sub: "user-1" });
-  const cases: Array<[string, () => unknown]> = [
-    ["RateLimiterMiddleware", () => RateLimiterMiddleware],
-    ["rateLimiter()", () => rateLimiter({ limit: 5, windowSeconds: 60 })],
-  ];
-  for (const [label, make] of cases) {
-    for (const [who, header, expected] of [
-      ["a wrong token", "Bearer wrong-token", '{"401":5,"429":3}'],
-      ["a valid token", `Bearer ${token}`, '{"200":5,"429":3}'],
-    ] as const) {
-      (RateLimiterMiddleware as any).store.clear();
-      const router = new Router();
-      router.post("/rl170/orders", async (_req, res) => res.json({ ok: true }), [make() as never]);
-      const seen = await statuses(new TestClient(router), 8, "/rl170/orders", { Authorization: header });
-      assert(`${label} on a protected route counts ${who}`, seen === expected, seen);
-    }
-  }
-  setEnv("TINA4_RATE_LIMIT", undefined);
+  resetPolicy();
+  lm.loadRateLimitPolicy?.();
+  const client = withGlobalLimiter();
+  setEnv("TINA4_RATE_LIMIT", "1000"); // not re-read per request
+  const seen = await statuses(client, 8, "/rl170/login");
+  assert("the policy is read once at startup", seen === '{"401":5,"429":3}', seen);
+  MiddlewareRunner.reset();
+  resetPolicy();
 }
 
-// ── the table of addresses is bounded ─────────────────────────────────────
-console.log("\n--- bounded table ---");
+// ── what is counted ────────────────────────────────────────────────────────
+console.log("\n--- probes ---");
+{
+  setEnv("TINA4_RATE_LIMIT", "2");
+  resetPolicy();
+  const client = withGlobalLimiter();
+  let bypassed = true;
+  for (const path of ["/__health", "/health", "/__health/", "/__ready", "/ready"]) {
+    for (let i = 0; i < 4; i++) {
+      const r = await client.get(path);
+      if (r.status === 429 || r.headers["x-ratelimit-limit"] !== undefined) bypassed = false;
+    }
+  }
+  assert("health and readiness probes are never counted", bypassed);
+  const page = await statuses(client, 3, "/rl170/page", undefined, "get");
+  assert("the probes left the budget untouched", page === '{"200":2,"429":1}', page);
+  MiddlewareRunner.reset();
+}
+
+// ── a route limiter on a protected route (valid token) ─────────────────────
+console.log("\n--- route limiter ---");
+{
+  setEnv("TINA4_RATE_LIMIT", "5");
+  resetPolicy();
+  const token = getToken({ sub: "user-1" });
+  for (const [label, make] of [
+    ["RateLimiterMiddleware", () => RateLimiterMiddleware],
+    ["rateLimiter()", () => rateLimiter({ limit: 5, windowSeconds: 60 })],
+  ] as Array<[string, () => unknown]>) {
+    (RateLimiterMiddleware as any).store.clear();
+    const router = new Router();
+    router.post("/rl170/orders", async (_req, res) => res.json({ ok: true }), [make() as never]);
+    const seen = await statuses(new TestClient(router), 8, "/rl170/orders", { Authorization: `Bearer ${token}` });
+    assert(`${label} on a protected route counts a valid token`, seen === '{"200":5,"429":3}', seen);
+  }
+  setEnv("TINA4_RATE_LIMIT", undefined);
+  resetPolicy();
+}
+
+// ── the table of addresses ─────────────────────────────────────────────────
+console.log("\n--- table ---");
 {
   const limiter = new RateLimiter({ limit: 5, windowSeconds: 1 });
   for (let i = 0; i < 500; i++) limiter.check(`2001:db8::${i.toString(16)}`);
@@ -198,15 +241,14 @@ console.log("\n--- bounded table ---");
   const size = (limiter as any).store.size;
   assert("addresses whose window has passed are dropped", size === 1, `holding ${size}`);
 
-  const cap = (RateLimiter as any).MAX_TRACKED ?? 10_000;
-  const big = new RateLimiter({ limit: 5, windowSeconds: 60 });
-  for (let i = 0; i < cap + 50; i++) big.check(`2001:db8::${(i >> 16).toString(16)}:${(i & 0xffff).toString(16)}`);
-  const held = (big as any).store.size;
-  assert("the table of addresses has an upper bound", held <= cap, `holding ${held}`);
+  const busy = new RateLimiter({ limit: 3, windowSeconds: 60 });
+  for (let i = 0; i < 3; i++) busy.check("203.0.113.9");
+  for (let i = 0; i < 12_000; i++) busy.check(`2001:db8::${(i >> 16).toString(16)}:${(i & 0xffff).toString(16)}`);
+  assert("a flood of other addresses never resets a count", busy.check("203.0.113.9").allowed === false);
 }
 
 // ── the default: a real server boot with TINA4_RATE_LIMIT unset ────────────
-console.log("\n--- the switch ---");
+console.log("\n--- the default ---");
 {
   mkdirSync(join(TEST_DIR, "src/routes/api/ping"), { recursive: true });
   writeFileSync(join(TEST_DIR, "package.json"), '{"type":"module"}');
@@ -214,6 +256,7 @@ console.log("\n--- the switch ---");
 export default async function(req: any, res: any) { res.json({ pong: true }); }
 `);
   setEnv("TINA4_RATE_LIMIT", undefined);
+  resetPolicy();
   const PORT = await freePort();
   const server = await startServer({
     port: PORT,
@@ -221,19 +264,24 @@ export default async function(req: any, res: any) { res.json({ pong: true }); }
     modelsDir: join(TEST_DIR, "src/models"),
     staticDir: join(TEST_DIR, "public"),
   });
+  const get = (path: string) => new Promise<number>((resolve, reject) => {
+    const req = http.request({ hostname: "127.0.0.1", port: PORT, path, method: "GET" }, (res) => {
+      res.resume();
+      res.on("end", () => resolve(res.statusCode!));
+    });
+    req.on("error", reject);
+    req.end();
+  });
   const seen: Record<number, number> = {};
   for (let i = 0; i < 110; i++) {
-    const status = await new Promise<number>((resolve, reject) => {
-      const req = http.request({ hostname: "127.0.0.1", port: PORT, path: "/api/ping", method: "GET" }, (res) => {
-        res.resume();
-        res.on("end", () => resolve(res.statusCode!));
-      });
-      req.on("error", reject);
-      req.end();
-    });
+    const status = await get("/api/ping");
     seen[status] = (seen[status] ?? 0) + 1;
   }
   assert("with no setting the default limit applies after boot", JSON.stringify(seen) === '{"200":100,"429":10}', JSON.stringify(seen));
+  const health = [await get("/__health"), await get("/health")];
+  assert("an exhausted client's health probes still answer 200", health.every((s) => s === 200), JSON.stringify(health));
+  const missing = await get("/rl170/nowhere");
+  assert("a request with no route is counted", missing === 429, String(missing));
   server.close();
 }
 

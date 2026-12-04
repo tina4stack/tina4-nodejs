@@ -72,10 +72,7 @@ export const REQUEST_STAGES = [
 
 /**
  * A matched route, in order - and the order is BEHAVIOUR (ADR-0012):
- * POST-MATCH globals -> the route's own rate limiter -> auth gate -> the
- * route's OWN middleware -> handler. The route's rate limiter (PRE_AUTH_HOOKS
- * and rateLimiter() function middleware) runs ahead of the gate so requests
- * with a wrong token are counted too.
+ * POST-MATCH globals -> auth gate -> the route's OWN middleware -> handler.
  *
  * The globals run BEFORE the gate so a rate limiter can throttle a brute-force
  * login and an access log records the 401 - neither is possible if they only
@@ -88,7 +85,6 @@ export const REQUEST_STAGES = [
  */
 export const ROUTE_STAGES = [
   "runGlobalMiddlewarePass",
-  "runRouteRateLimit",
   "enforceRouteAuth",
   "runRouteMiddlewares",
   "invokeRouteHandler",
