@@ -1713,6 +1713,42 @@ function cacheControlTokens(raw: unknown): Set<string> {
   return tokens;
 }
 
+/**
+ * The response's own freshness lifetime in seconds, for a SHARED cache.
+ *
+ * RFC 9111 s4.2.1: s-maxage first, then max-age, then Expires. `null` when the
+ * response states none, which leaves the configured TTL to decide. A value that
+ * cannot be read counts as already stale (0): s4.2.1 asks a cache to treat
+ * invalid freshness information as stale, and s5.3 says an Expires that is not
+ * a valid date ("0" above all) is in the past.
+ *
+ * This cache can neither revalidate nor serve a stale response (s4.2.4), so an
+ * entry never outlives this lifetime, and a response that is stale on arrival
+ * (max-age=0, s-maxage=0, Expires: 0) is not stored at all, whatever public or
+ * must-revalidate says.
+ */
+function freshnessLifetime(cacheControl: unknown, expires: unknown): number | null {
+  const text = Array.isArray(cacheControl) ? cacheControl.join(",") : String(cacheControl ?? "");
+  const directives = new Map<string, string>();
+  for (const token of text.split(",")) {
+    const eq = token.indexOf("=");
+    const name = (eq < 0 ? token : token.slice(0, eq)).trim().toLowerCase();
+    const value = eq < 0 ? "" : token.slice(eq + 1).trim().replace(/"/g, "");
+    if (name !== "" && !directives.has(name)) directives.set(name, value);
+  }
+  for (const name of ["s-maxage", "max-age"]) {
+    const value = directives.get(name);
+    if (value !== undefined) return /^[0-9]+$/.test(value) ? Number.parseInt(value, 10) : 0;
+  }
+  if (expires === undefined || expires === null) return null;
+  const raw = String(Array.isArray(expires) ? expires[0] : expires).trim();
+  // An HTTP-date (RFC 9110 s5.6.7, IMF-fixdate); anything else is invalid.
+  if (!/^[A-Z][a-z]{2}, \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT$/.test(raw)) return 0;
+  const stamp = Date.parse(raw);
+  if (Number.isNaN(stamp)) return 0;
+  return Math.max(0, Math.floor((stamp - Date.now()) / 1000));
+}
+
 /** Does the response Cache-Control carry a directive that lets a SHARED cache store it? */
 function sharedCacheAllowed(cacheControl: unknown): boolean {
   const directives = cacheControlTokens(cacheControl);
@@ -1818,7 +1854,9 @@ export function responseCache(config?: ResponseCacheConfig): Middleware {
 
     res.raw.end = function (chunk?: any, ...args: any[]) {
       const vary = varyFields(res.raw.getHeader("Vary"));
-      if (!captured && allowedCodes.has(res.raw.statusCode)
+      const lifetime = freshnessLifetime(res.raw.getHeader("Cache-Control"), res.raw.getHeader("Expires"));
+      const storeTtl = lifetime === null ? ttl : Math.min(ttl, lifetime);
+      if (!captured && storeTtl > 0 && allowedCodes.has(res.raw.statusCode)
           && mayStore(req as any, vary, res.raw.getHeader("Cache-Control"), res.raw.getHeader("Set-Cookie"))) {
         captured = true;
         const body = typeof chunk === "string" ? chunk : chunk?.toString() ?? "";
@@ -1834,10 +1872,10 @@ export function responseCache(config?: ResponseCacheConfig): Middleware {
           body,
           contentType,
           statusCode: res.raw.statusCode,
-          expiresAt: Date.now() + ttl * 1000,
+          expiresAt: Date.now() + storeTtl * 1000,
           vary,
           varyValues,
-        } as CacheEntry, ttl).catch(() => { /* best effort */ });
+        } as CacheEntry, storeTtl).catch(() => { /* best effort */ });
       }
 
       res.header("X-Cache", "MISS");

@@ -12,6 +12,7 @@ import { dirname, join } from "node:path";
 import type { Tina4Request, UploadedFile } from "./types.js";
 import { resolveClientIp, isTrustedProxy } from "./trustedProxy.js";
 import { Log } from "./logger.js";
+import { matchablePath } from "./routePath.js";
 
 /**
  * Wrap Node's `IncomingHttpHeaders` in a Proxy so mixed-case lookups
@@ -114,7 +115,10 @@ export function createRequest(req: IncomingMessage): Tina4Request {
   // `path` is the URL path only; `queryString` is the raw query without "?".
   // `url` is overridden from Node's IncomingMessage.url (path+query) to the
   // full absolute URL — parity with PHP/Python/Ruby.
-  w.path = path;
+  // `path` is decoded once, from the path as sent, by the same function the
+  // router matches with; `rawPath` keeps the path as sent.
+  w.rawPath = path;
+  w.path = matchablePath(path);
   w.queryString = queryString;
   w.url = fullUrl;
   tReq.body = undefined;

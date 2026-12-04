@@ -1303,6 +1303,11 @@ async function runMatchedRoute(ctx: MatchedRouteContext): Promise<void> {
   const authReject = enforceRouteAuth(req, res, match as never);
   if (authReject) {
     await renderNegotiatedError(req, res, authReject.status, authReject.message);
+    // The global before-hooks ran, so their after-hooks run too; the route's
+    // own middleware was never entered, so none of its after-hooks run.
+    if (ctx.allGlobalMiddleware.length > 0) {
+      await MiddlewareRunner.runAfter(ctx.allGlobalMiddleware as never, req, res);
+    }
     return;
   }
 
@@ -1926,7 +1931,7 @@ async function dispatchInner(
     // Tested on the path the ROUTER matches (matchablePath), never the path as
     // sent: the router decodes "/__d%65v/api/status" to the /__dev/api/status
     // route, so a prefix test on the encoded form would skip the whole gate.
-    if (matchablePath(req.path).replace(/\/+/g, "/").startsWith("/__dev")) {
+    if (matchablePath(req.rawPath ?? req.path).replace(/\/+/g, "/").startsWith("/__dev")) {
       const denial = devRequestDenial(req);
       if (denial) { res.json({ ok: false, error: denial.error }, denial.status); return; }
     }
@@ -1974,7 +1979,9 @@ async function dispatchInner(
       throw err;
     }
 
-    const pathname = req.path;
+    // The router decodes the path as sent itself (to the same string req.path
+    // holds); handing it req.path would decode it a second time.
+    const pathname = req.rawPath ?? req.path;
 
     // Track request start time for dev inspector
     const reqStartTime = DevAdmin.isEnabled() ? Date.now() : 0;

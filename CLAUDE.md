@@ -310,6 +310,8 @@ Selection and configuration:
 
 ```typescript
 req.files: Record<string, UploadedFile>  // dict keyed by field name (not array)
+req.path: string                          // the path the router matches: every %XX decoded once except %2F and %25 ("/%61dmin" -> "/admin")
+req.rawPath: string                       // the path exactly as sent, still percent-encoded
 req.cookies: Record<string, string>       // parsed from Cookie header
 req.contentType: string                   // from content-type header
 req.query: Record<string, string>         // query string params
@@ -1161,6 +1163,12 @@ container.reset();        // clear all registrations + cached instances
 ## Module: Response Cache (`packages/core/src/cache.ts`)
 
 Unified multi-backend cache. Used as middleware to cache GET responses, or directly via the **async** KV API (`cacheGet`/`cacheSet`/…) for arbitrary key/value caching. Seven backends, selected by `TINA4_CACHE_BACKEND`: `memory` (default), `file`, `redis`, `valkey`, `memcached`, `mongodb`, `database`.
+
+The cache never keeps an entry longer than the response's own freshness lifetime (RFC 9111 s4.2.1:
+`s-maxage`, then `max-age`, then `Expires`), and does not store a response that is stale on arrival
+(`max-age=0`, `s-maxage=0`, `Expires: 0` or any invalid `Expires`), whatever `public` or `must-revalidate` says.
+A response to a request carrying `Authorization` is still stored only with `public`, `s-maxage` or
+`must-revalidate` (ADR-0020).
 
 ```typescript
 import {
