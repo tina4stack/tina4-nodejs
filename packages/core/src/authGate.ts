@@ -17,7 +17,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  * verification layer lied. This is the same defect fixed in tina4-python under
  * #PY2; extracting the gate here lets both callers share one implementation.
  */
-import { validToken, refreshToken, isIdentityPayload } from "./auth.js";
+import { validToken, isIdentityPayload, bearerFromHeader, validateApiKey } from "./auth.js";
 import { liveSessionIdentity } from "./ssoIdentity.js";
 import type { Tina4Request, Tina4Response } from "./types.js";
 
@@ -56,8 +56,10 @@ export interface AuthReject {
  * template engine, and the auth path's import graph must stay node:-builtins
  * only (#342). server.ts renders what this returns.
  *
- * Token sources, in priority order: `Authorization: Bearer` header, a
- * `formToken` in the parsed body, then a session token.
+ * Token sources, in priority order: `Authorization: Bearer` header (the scheme
+ * in any case; the TINA4_API_KEY is also accepted there, with no user attached),
+ * a `formToken` in the parsed body, then a session token. The first slot that
+ * holds a token decides; only a valid form token is skipped.
  */
 export function enforceRouteAuth(
   req: Tina4Request,
@@ -70,34 +72,52 @@ export function enforceRouteAuth(
 
   // Token slots in priority order: Bearer header, body formToken (frond.js
   // puts the auth token it received as a FreshToken there), session token.
-  // Each slot is accepted only when it carries an IDENTITY token: a Frond
-  // form token (`type: "form"`) proves where a write came from, not who sent
-  // it, so it is skipped and the search moves on (ADR-0079 s1).
-  const authHeader = req.headers.authorization ?? "";
-  const headerToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7) : "";
+  // A Bearer token that fails verification is always a 401, even when the body,
+  // the session or a live SSO session would authenticate the request: a
+  // credential that is presented and fails is never skipped in favour of
+  // another. A VALID Frond form token (`type: "form"`) proves where a write came
+  // from, not who sent it, so it is skipped and the search moves on (ADR-0079
+  // s1). The body slot carries form tokens, so a body token that FAILS (an
+  // expired or invalid form token) is skipped too, as if no body token had
+  // been sent (ADR-0079 s1.3).
+  const unauthorized: AuthReject = { status: 401, message: "Unauthorized" };
+  const headerToken = bearerFromHeader(req.headers.authorization);
 
-  let payload: Record<string, unknown> | null = null;
-  let tokenSource: "header" | "body" | "session" | "" = "";
-  let resolvedToken = "";
-
-  // Priority 1: Authorization Bearer header
-  if (headerToken) {
-    const candidate = validToken(headerToken);
-    if (isIdentityPayload(candidate)) { payload = candidate; tokenSource = "header"; resolvedToken = headerToken; }
+  // TINA4_API_KEY is accepted in the Bearer slot only, as .env.example
+  // documents. It attaches no user, so a route with a role or permission guard
+  // still refuses it.
+  if (headerToken && validateApiKey(headerToken)) {
+    return rbacForbidden(match, null);
   }
 
+  // The accepted token, once a slot accepts one. An object (not three loose
+  // lets) because it is written from inside judge().
+  const accepted: { payload: Record<string, unknown> | null; source: string; token: string } =
+    { payload: null, source: "", token: "" };
+
+  /** "ok" (accepted set), "skip" (a valid form token) or "fail". */
+  const judge = (token: string, source: "header" | "body" | "session"): "ok" | "skip" | "fail" => {
+    const candidate = validToken(token);
+    if (candidate === null) return "fail";
+    if (!isIdentityPayload(candidate)) return "skip";
+    accepted.payload = candidate; accepted.source = source; accepted.token = token;
+    return "ok";
+  };
+
+  // Priority 1: Authorization Bearer header
+  if (headerToken && judge(headerToken, "header") === "fail") return unauthorized;
+
   // Priority 2: formToken from request body
-  if (!payload) {
-    const bodyToken = (req.body as Record<string, unknown>)?.formToken as string | undefined;
-    if (bodyToken) {
-      const candidate = validToken(bodyToken);
-      if (isIdentityPayload(candidate)) { payload = candidate; tokenSource = "body"; resolvedToken = bodyToken; }
+  if (!accepted.payload) {
+    const bodyToken = (req.body as Record<string, unknown>)?.formToken;
+    if (typeof bodyToken === "string" && bodyToken !== "") {
+      judge(bodyToken, "body"); // "fail" and "skip" both move on (ADR-0079 s1.3)
     }
   }
 
   // Priority 3: Session — a provider-verified SSO identity while it is live
   // (ADR-0079 s5), then the session token.
-  if (!payload) {
+  if (!accepted.payload) {
     const identity = liveSessionIdentity((req as any).session?.get?.("_tina4_sso"));
     if (identity) {
       req.user = identity;
@@ -106,25 +126,24 @@ export function enforceRouteAuth(
     }
     const sessionToken = (req as any).session?.get?.("token") as string | undefined;
     if (sessionToken) {
-      const candidate = validToken(sessionToken);
-      if (isIdentityPayload(candidate)) { payload = candidate; tokenSource = "session"; resolvedToken = sessionToken; }
+      judge(sessionToken, "session");
     }
   }
 
-  if (!payload) {
+  if (!accepted.payload) {
     // ERR-DEC-02 (#342): the caller negotiates — a browser gets errors/401.twig,
     // an API client the JSON envelope. Was an unconditional raw JSON write here.
-    return { status: 401, message: "Unauthorized" };
+    return unauthorized;
   }
 
-  req.user = payload;
+  req.user = accepted.payload;
 
-  // When a body token authenticates, return a FreshToken header with a refreshed JWT
-  if (tokenSource === "body") {
-    const fresh = refreshToken(resolvedToken);
-    if (fresh) {
-      res.header("FreshToken", fresh);
-    }
+  // When a body token authenticates, hand the same token back as FreshToken so
+  // frond.js can send it in the Authorization header from now on. It is NOT
+  // re-signed with a new lifetime: renewal here would let one token be kept
+  // alive for ever, so it keeps the expiry it arrived with.
+  if (accepted.source === "body") {
+    res.header("FreshToken", accepted.token);
   }
 
   // ── RBAC guards (Feature 138): authorization AFTER authentication ──
