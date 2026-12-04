@@ -124,7 +124,7 @@ function caVerifies(url: string, ca: string | null): Promise<boolean> {
       host: p.host,
       port: p.port,
       ca: readFileSync(ca),
-      servername: p.host,
+      servername: net.isIP(p.host) ? undefined : p.host, // Node 25 refuses an IP as SNI
       rejectUnauthorized: true,
     });
     sock.setTimeout(3000);

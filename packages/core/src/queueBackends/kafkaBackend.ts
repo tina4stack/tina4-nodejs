@@ -189,7 +189,8 @@ function connect(host, port) {
     let sock;
     const onErr = function (e) { reject(e); };
     if (useTls) {
-      const opts = { host: host, port: port, servername: host };
+      // SNI takes a host NAME: Node 25 refuses an IP literal as servername.
+      const opts = { host: host, port: port, servername: net.isIP(host) ? undefined : host };
       if (security["ssl.ca.location"]) opts.ca = require("node:fs").readFileSync(security["ssl.ca.location"]);
       sock = tls.connect(opts, function () { sock.removeListener("error", onErr); resolve(sock); });
     } else {
