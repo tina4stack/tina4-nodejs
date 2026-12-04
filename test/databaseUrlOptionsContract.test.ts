@@ -286,13 +286,28 @@ async function run(): Promise<void> {
     // tedious can require TLS per connection, so here encrypt is honoured.
     // (The lab and CI servers present a self-signed certificate.)
     const encryptSql = "SELECT encrypt_option AS v FROM sys.dm_exec_connections WHERE session_id = @@SPID";
-    const on = await scalar(mssqlUrl("encrypt=true&trustServerCertificate=true"), encryptSql);
-    check("encrypt=true: the session is encrypted", on === "TRUE");
     const off = await scalar(mssqlUrl("encrypt=false"), encryptSql);
     check("encrypt=false: the session is not encrypted", off === "FALSE");
-    const verify = await refusal(mssqlUrl("encrypt=true&trustServerCertificate=false"));
-    check("encrypt=true with certificate verification refuses a self-signed server",
-      verify !== "" && /certificate|self[- ]signed/i.test(verify));
+    // tedious (19.2.2) hands the server's address to tls.connect() as the TLS
+    // servername. For an IP host Node 25 refuses that outright ("Setting the
+    // TLS ServerName to an IP address is not permitted"), so with an IP
+    // coordinate no encrypted MSSQL session can be opened on this Node - a
+    // driver/runtime limit, not a Tina4 one. Detected from the real refusal,
+    // never assumed; CI (Node 22) runs both cases.
+    const ipServername = /Setting the TLS ServerName to an IP address is not permitted/;
+    const probe = await refusal(mssqlUrl("encrypt=true&trustServerCertificate=true"));
+    if (ipServername.test(probe)) {
+      skip("tedious-ip-servername",
+        `encrypt=true: the session is encrypted - tedious passes the IP host ${MSSQL_HOST} as the TLS servername and Node ${process.versions.node} refuses it`);
+      skip("tedious-ip-servername",
+        "encrypt=true with certificate verification refuses a self-signed server - same driver/runtime limit");
+    } else {
+      const on = await scalar(mssqlUrl("encrypt=true&trustServerCertificate=true"), encryptSql);
+      check("encrypt=true: the session is encrypted", on === "TRUE");
+      const verify = await refusal(mssqlUrl("encrypt=true&trustServerCertificate=false"));
+      check("encrypt=true with certificate verification refuses a self-signed server",
+        verify !== "" && /certificate|self[- ]signed/i.test(verify));
+    }
   } else {
     skip("mssql", `no reachable SQL Server at ${MSSQL_HOST}:${MSSQL_PORT}`);
   }
