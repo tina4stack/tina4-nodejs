@@ -123,7 +123,7 @@ try {
     // Node writes to a pipe SYNCHRONOUSLY on Windows (asynchronously on POSIX),
     // so there is never an unflushed backlog for process.exit() to drop there.
     console.log("  SKIP process.exit(): trailing summary is truncated on a slow pipe - "
-      + "POSIX-only: Node's pipe writes are synchronous on Windows");
+      + "[needs:posix-async-pipes] Node's pipe writes are synchronous on Windows; CI Linux runs it");
   } else {
     let lostWithExit = 0;
     for (let i = 0; i < 3; i++) if (!survivedThroughPipe("exit")) lostWithExit++;

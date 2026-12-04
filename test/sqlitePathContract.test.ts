@@ -78,7 +78,7 @@ assert(
     // Windows has no POSIX permission bits: Node reports a directory as 0666 or
     // 0777 whatever mode it was created with, so there is no 0775 to observe.
     console.log("  SKIP relative under cwd creates parent mode 0775 (mode bits) - "
-      + "POSIX-only: Windows directories carry no permission bits");
+      + "[needs:posix-mode-bits] Windows directories carry no permission bits; CI Linux runs it");
   } else {
     assert(
       "relative under cwd creates parent mode 0775 (mode bits)",
