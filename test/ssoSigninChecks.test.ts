@@ -18,7 +18,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  * Run with: npx tsx test/ssoSigninChecks.test.ts
  */
 import { generateKeyPairSync, sign as rsaSign, type KeyObject } from "node:crypto";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -133,10 +133,9 @@ async function signIn(token?: (nonce: string) => string): Promise<[TestResponse,
 }
 
 function storedRecords(marker: string): number {
-  return readdirSync(sessionDir).filter((name) => {
-    const file = join(sessionDir, name);
-    return statSync(file).isFile() && readFileSync(file, "utf8").includes(marker);
-  }).length;
+  return readdirSync(sessionDir, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && readFileSync(join(sessionDir, entry.name), "utf8").includes(marker))
+    .length;
 }
 
 const json = (response: TestResponse): any => response.json() ?? {};
@@ -214,14 +213,14 @@ try {
       returnAddress(response) === "http://127.0.0.1:7145/bye", `${response.headers.location}`);
   }
   {
-    provider.expiresIn = 1;
+    provider.expiresIn = 2;
     provider.refreshToken = "RT-SECRET-EXPIRY";
     const [response, cookie] = await signIn();
     provider.expiresIn = 3600;
     provider.refreshToken = "RT-SECRET-1";
     const live = (await client.get("/me", { headers: cookie })).status;
     const before = storedRecords("RT-SECRET-EXPIRY");
-    await new Promise((resolve) => setTimeout(resolve, 1500));
+    await new Promise((resolve) => setTimeout(resolve, 2500));
     const expired = (await client.get("/me", { headers: cookie })).status;
     const logout = await client.post("/auth/logout", { json: {}, headers: cookie });
     check("sign-out works after the provider token lifetime",
