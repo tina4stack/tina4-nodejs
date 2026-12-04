@@ -8,7 +8,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import type { Tina4Request, Tina4Response, Middleware } from "./types.js";
 import { HTTP_OK, HTTP_FORBIDDEN } from "./constants.js";
-import { validToken, getPayload, isIdentityPayload } from "./auth.js";
+import { validToken, getPayload, isIdentityPayload, validateApiKey } from "./auth.js";
 import { Log } from "./logger.js";
 import { isTruthy } from "./dotenv.js";
 import { defaultRouter, type Router } from "./router.js";
@@ -1101,10 +1101,18 @@ function csrfRouteSkips(req: Tina4Request): boolean {
 function csrfBearerIsValid(req: Tina4Request, secret: string): boolean {
   const authHeader = req.headers.authorization ?? "";
   if (!authHeader.startsWith("Bearer ")) return false;
-  const bearerToken = authHeader.slice(7).trim();
+  // Read the value exactly as the route gate reads it: no trimming. A value
+  // with whitespace around it is one the gate refuses, so it must not excuse
+  // the request from the form-token check either: the request could then be
+  // carried out on the session cookie.
+  const bearerToken = authHeader.slice(7);
+  if (!bearerToken || bearerToken !== bearerToken.trim()) return false;
+  // The TINA4_API_KEY authenticates a client, not a browser: no form token is
+  // asked of it either.
+  if (validateApiKey(bearerToken)) return true;
   // Only an IDENTITY token marks an API client; a form token in the Bearer
   // slot is not one and does not skip the check (ADR-0079 s1).
-  return Boolean(bearerToken && isIdentityPayload(validToken(bearerToken, secret)));
+  return isIdentityPayload(validToken(bearerToken, secret));
 }
 
 function csrfRequestToken(req: Tina4Request): { token: string; fromQuery: boolean } {
@@ -1162,7 +1170,9 @@ function csrfSessionMatches(req: Tina4Request, payload: Record<string, unknown>)
  *     blank (there is NO built-in default), and a blank HMAC key is publicly
  *     reproducible — so no token can be trusted and every write is rejected
  *     (403). This is the SEC-01 / CSRF-DEC-01 no-default-secret guarantee.
- *   - Skips requests with a valid Authorization: Bearer header (API clients).
+ *   - Skips requests whose Authorization: Bearer value is a valid identity token
+ *     or the TINA4_API_KEY (API clients), read exactly as the route gate reads
+ *     it: a value with surrounding whitespace does not skip.
  *   - Checks request body formToken then X-Form-Token header.
  *   - Rejects if token found in query string formToken (log warning, 403).
  *   - Validates token with validToken using the resolved SECRET, and enforces

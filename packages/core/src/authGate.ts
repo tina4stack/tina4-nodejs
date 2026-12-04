@@ -64,7 +64,7 @@ export function enforceRouteAuth(
   res: Tina4Response,
   match: AuthGateRoute,
 ): AuthReject | null {
-  if (!(match.secure === true && match.noAuth !== true)) {
+  if (!routeNeedsToken(match)) {
     return null;
   }
 
@@ -131,6 +131,17 @@ export function enforceRouteAuth(
   // Auth has passed (401 ruled out above). If the route carries role/permission
   // guards, the verified payload must satisfy them, else 403.
   return rbacForbidden(match, req.user);
+}
+
+/**
+ * Whether the gate asks for a token on this route: a `secure` route not marked
+ * `noAuth`, or any route with a role or permission guard, in whichever order
+ * .noAuth() and .role()/.can() were chained (without a token the guard could
+ * never be satisfied).
+ */
+function routeNeedsToken(match: AuthGateRoute): boolean {
+  if (match.secure === true && match.noAuth !== true) return true;
+  return (match.requiredRoles?.length ?? 0) > 0 || (match.requiredPerms?.length ?? 0) > 0;
 }
 
 /** Read a claim as a list of strings; coerce a legacy singular string. */
