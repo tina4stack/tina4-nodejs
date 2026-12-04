@@ -1256,7 +1256,8 @@ export function registerDevTools(server: McpServer): void {
         return routes.map((r: any) => ({
           method: r.method || "",
           path: r.pattern || r.path || "",
-          auth_required: r.secure ?? false,
+          // The auth gate's exact rule (enforceRouteAuth): secure === true && noAuth !== true.
+          auth_required: r.secure === true && r.noAuth !== true,
           middleware: r.middleware ?? [],
         }));
       } catch (e) {
