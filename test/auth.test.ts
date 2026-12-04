@@ -69,11 +69,12 @@ console.log("\n-- JWT Expiration --");
 const expiredToken = getToken({ userId: 1 }, -1); // already expired
 assert("Expired token returns false", validToken(expiredToken) === null);
 
-// Token with no expiry (expiresIn = 0)
-const noExpToken = getToken({ userId: 1 }, 0);
-assert("Token with expiresIn=0 is valid", validToken(noExpToken) !== null);
-const noExpPayload = getPayload(noExpToken);
-assert("Token with expiresIn=0 has no exp claim", noExpPayload !== null && !("exp" in noExpPayload));
+// A lifetime of 0 gives a token that has already expired (exp = iat), never
+// one with no exp claim.
+const zeroToken = getToken({ userId: 1 }, 0);
+assert("Token with expiresIn=0 has already expired", validToken(zeroToken) === null);
+const zeroPayload = getPayload(zeroToken);
+assert("Token with expiresIn=0 has exp == iat", zeroPayload !== null && zeroPayload.exp === zeroPayload.iat);
 
 // expiresIn is in MINUTES (parity with Python/PHP/Ruby): exp == iat + expiresIn*60.
 {
@@ -276,7 +277,7 @@ console.log("\n-- Token Refresh --");
 
 {
   // refreshToken default lifetime is 60 minutes.
-  const original = getToken({ userId: 9 }, 0); // non-expiring source token
+  const original = getToken({ userId: 9 }, 5); // a live source token
   const refreshed = refreshToken(original);
   const p = getPayload(refreshed!)!;
   assert("refreshToken default expiry is 60 minutes (exp == iat + 3600)", (p.exp as number) - (p.iat as number) === 60 * 60);
