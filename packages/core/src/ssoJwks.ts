@@ -7,9 +7,9 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 */
 
 /**
- * ID-token verification against the provider's JWKS (ADR-0114, TINA4_SSO_VERIFY=jwks).
+ * ID-token verification against the provider's JWKS (ADR-0114), in both SSO modes.
  * node:crypto does the signature maths; this module only parses and checks.
- * sso.ts imports it lazily, on the first jwks verification, so it is not part of
+ * sso.ts imports it lazily, on the first ID-token verification, so it is not part of
  * the eager @tina4/core graph.
  */
 import { createPublicKey, timingSafeEqual, verify as verifySignature, type KeyObject } from "node:crypto";
@@ -57,11 +57,17 @@ export class JwksVerifier {
   ) {}
 
   /** The verified claims of an ID token, or SsoError. An undefined nonce skips the nonce check. */
-  async verify(token: unknown, nonce?: string): Promise<Json> {
-    const { parts, header, claims, signature } = JwksVerifier.parse(token);
-    const { alg, kid } = JwksVerifier.algorithm(header);
-    const key = JwksVerifier.publicKey(await this.signingKey(kid, alg), alg);
-    JwksVerifier.checkSignature(alg, key, Buffer.from(`${parts[0]}.${parts[1]}`), signature);
+  /**
+   * `signature = false` checks the claims only and leaves the signature to TLS, for a
+   * token received straight from the token endpoint (OIDC Core 3.1.3.7).
+   */
+  async verify(token: unknown, nonce?: string, signature = true): Promise<Json> {
+    const { parts, header, claims, signature: rawSignature } = JwksVerifier.parse(token);
+    if (signature) {
+      const { alg, kid } = JwksVerifier.algorithm(header);
+      const key = JwksVerifier.publicKey(await this.signingKey(kid, alg), alg);
+      JwksVerifier.checkSignature(alg, key, Buffer.from(`${parts[0]}.${parts[1]}`), rawSignature);
+    }
     this.checkClaims(claims, nonce);
     return claims;
   }
@@ -166,6 +172,8 @@ export class JwksVerifier {
     const now = Date.now() / 1000;
     if (!numeric(claims.exp)) throw new SsoError("OIDC ID token exp is missing or invalid");
     if (now >= claims.exp + this.clockSkew) throw new SsoError("OIDC ID token has expired");
+    if (!numeric(claims.iat)) throw new SsoError("OIDC ID token iat is missing or invalid");
+    if (claims.iat > now + this.clockSkew) throw new SsoError("OIDC ID token was issued in the future");
     if (!("nbf" in claims)) return;
     if (!numeric(claims.nbf)) throw new SsoError("OIDC ID token nbf is invalid");
     if (now < claims.nbf - this.clockSkew) throw new SsoError("OIDC ID token is not yet valid");
