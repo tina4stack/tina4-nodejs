@@ -189,6 +189,8 @@ jobs:
       TINA4_TEST_MQTT_EMQX_URL: mqtt://127.0.0.1:1885
       TINA4_TEST_MQTT_USERNAME: tina4
       TINA4_TEST_MQTT_PASSWORD: testpass
+      # MinIO, started below on 9100 (ADR-0038 canonical S3 coordinate).
+      TINA4_TEST_S3_URL: http://localhost:9100
       # ODBC: unixODBC + the PostgreSQL ODBC driver (psqlodbc), provisioned by the
       # "Install ODBC" / "Create ODBC Postgres database" steps below against the
       # SAME Postgres service container. AUTH_DSN carries no UID/PWD -- the

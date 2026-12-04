@@ -81,13 +81,17 @@ assert("uriEncode encodes / in a query",
 }
 
 // ── live round-trip against a real S3 server (skipped if unreachable) ────────
-const S3_HOST = "localhost";
-const S3_PORT = 9100;
+// The canonical coordinate (ADR-0038): TINA4_TEST_S3_URL, defaulting to CI's
+// MinIO on localhost:9100. A hard-coded 9100 reached whatever else listens there
+// on a developer box and "passed" the probe against the wrong server.
+const S3_URL = new URL(process.env.TINA4_TEST_S3_URL || "http://localhost:9100");
+const S3_HOST = S3_URL.hostname;
+const S3_PORT = Number(S3_URL.port || (S3_URL.protocol === "https:" ? 443 : 80));
 const S3_BUCKET = "tina4-rt-test";
 
 if (await reachable(S3_HOST, S3_PORT)) {
   process.env.TINA4_STORAGE_BACKEND = "s3";
-  process.env.TINA4_STORAGE_URL = `http://${S3_HOST}:${S3_PORT}`;
+  process.env.TINA4_STORAGE_URL = S3_URL.origin;
   process.env.TINA4_STORAGE_KEY = "minioadmin";
   process.env.TINA4_STORAGE_SECRET = "minioadmin";
   process.env.TINA4_STORAGE_BUCKET = S3_BUCKET;
@@ -95,7 +99,7 @@ if (await reachable(S3_HOST, S3_PORT)) {
 
   // Ensure the bucket exists (idempotent) via a direct client — no SDK.
   await new S3Client({
-    endpoint: `http://${S3_HOST}:${S3_PORT}`, accessKey: "minioadmin", secretKey: "minioadmin", region: "us-east-1",
+    endpoint: S3_URL.origin, accessKey: "minioadmin", secretKey: "minioadmin", region: "us-east-1",
   }).createBucket(S3_BUCKET);
 
   const store = selectStorage();
@@ -121,7 +125,7 @@ if (await reachable(S3_HOST, S3_PORT)) {
     delete process.env[k];
   }
 } else {
-  console.log(`  \x1b[33mSKIP\x1b[0m live S3 round-trip — no S3 server at ${S3_HOST}:${S3_PORT} (real S3, never mocked)`);
+  console.log(`  \x1b[33mSKIP\x1b[0m live S3 round-trip [needs:s3] — no S3 server at ${S3_URL.origin} (TINA4_TEST_S3_URL; real S3, never mocked)`);
 }
 
 console.log(`\n  Results: \x1b[32m${pass} passed\x1b[0m, \x1b[31m${fail} failed\x1b[0m`);
