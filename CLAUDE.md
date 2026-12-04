@@ -222,7 +222,7 @@ isIdentityPayload(payload): boolean  // gate a login on this, not on validToken(
 getPayload(token): Record | null
 refreshToken(token, expiresIn?): string | null  // reads TINA4_SECRET from env
 hashPassword(password, salt?, iterations=260000): string  // PBKDF2-SHA256, $ delimiter
-checkPassword(password, hash): boolean  // timing-safe
+checkPassword(password, hash): boolean  // timing-safe; a stored count must be plain digits 1..MAX_PASSWORD_ITERATIONS (5000000), else false; hashPassword throws RangeError outside that range
 validateApiKey(provided, expected?): boolean  // reads TINA4_API_KEY from env
 authenticateRequest(headers, secret?): Record | null  // Bearer JWT (scheme in any case), falls back to API key; refuses form tokens
 // Also available as Auth.getToken(), Auth.validToken(), etc.

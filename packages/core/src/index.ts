@@ -74,7 +74,7 @@ export {
 } from "./constants.js";
 export {
   getToken, validToken, getPayload,
-  hashPassword, checkPassword,
+  hashPassword, checkPassword, MAX_PASSWORD_ITERATIONS,
   authMiddleware,
   refreshToken, authenticateRequest, validateApiKey,
   tokenLifetimeMinutes, bearerFromHeader, isIdentityPayload,
