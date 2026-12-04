@@ -452,7 +452,7 @@ export class MysqlAdapter implements DatabaseAdapter {
   }
 }
 
-function fieldTypeToMysql(def: FieldDefinition): string {
+export function fieldTypeToMysql(def: FieldDefinition): string {
   if (def.primaryKey && def.autoIncrement) {
     return "INT AUTO_INCREMENT PRIMARY KEY";
   }

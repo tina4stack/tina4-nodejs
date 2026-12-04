@@ -725,7 +725,7 @@ export class PostgresAdapter implements DatabaseAdapter {
   }
 }
 
-function fieldTypeToPostgres(def: FieldDefinition): string {
+export function fieldTypeToPostgres(def: FieldDefinition): string {
   if (def.primaryKey && def.autoIncrement) {
     return "SERIAL PRIMARY KEY";
   }

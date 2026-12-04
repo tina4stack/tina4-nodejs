@@ -603,7 +603,7 @@ export class MssqlAdapter implements DatabaseAdapter {
   }
 }
 
-function fieldTypeToMssql(def: FieldDefinition): string {
+export function fieldTypeToMssql(def: FieldDefinition): string {
   if (def.primaryKey && def.autoIncrement) {
     return "INT IDENTITY(1,1) PRIMARY KEY";
   }

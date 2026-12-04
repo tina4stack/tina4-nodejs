@@ -13,6 +13,10 @@ import { createHash } from "node:crypto";
 import { Log } from "../../core/src/index.js";
 import type { FieldDefinition, DatabaseAdapter } from "./types.js";
 import type { SQLiteAdapter } from "./adapters/sqlite.js";
+import { fieldTypeToPostgres } from "./adapters/postgres.js";
+import { fieldTypeToMysql } from "./adapters/mysql.js";
+import { fieldTypeToMssql } from "./adapters/mssql.js";
+import { fbQuote, fieldTypeToFirebird } from "./adapters/firebird.js";
 import type { DiscoveredModel } from "./model.js";
 import {
   getAdapter,
@@ -237,7 +241,10 @@ export async function syncModels(models: DiscoveredModel[]): Promise<void> {
 
 /**
  * Build an engine-aware `ALTER TABLE ... ADD COLUMN` statement for adapters
- * that don't expose the SQLite-style addColumn() helper.
+ * that don't expose the SQLite-style addColumn() helper. Column type and
+ * identifier quoting are the ones the engine's own createTableAsync() uses, so
+ * an added column matches one the table was created with: MySQL needs
+ * backticks, and SQL Server and Firebird take `ADD` without `COLUMN`.
  */
 function buildAddColumnSql(
   adapter: DatabaseAdapter,
@@ -245,20 +252,27 @@ function buildAddColumnSql(
   colName: string,
   def: FieldDefinition,
 ): string {
-  const isPg = engineOf(adapter) === "postgres";
-  const typeMap: Record<string, string> = isPg
-    ? { integer: "INTEGER", string: def.maxLength ? `VARCHAR(${def.maxLength})` : "VARCHAR(255)", text: "TEXT", number: "DOUBLE PRECISION", numeric: "DOUBLE PRECISION", boolean: "BOOLEAN", datetime: "TIMESTAMP" }
-    : { integer: "INTEGER", string: def.maxLength ? `VARCHAR(${def.maxLength})` : "VARCHAR(255)", text: "TEXT", number: "DOUBLE PRECISION", numeric: "DOUBLE PRECISION", boolean: "INTEGER", datetime: "TIMESTAMP" };
-  const sqlType = typeMap[def.type] ?? "TEXT";
-  let sql = `ALTER TABLE "${table}" ADD COLUMN "${colName}" ${sqlType}`;
-  if (def.default !== undefined && def.default !== "now") {
+  const engine = engineOf(adapter);
+  const isPg = engine === "postgres";
+  const typeOf = { postgres: fieldTypeToPostgres, mysql: fieldTypeToMysql, mssql: fieldTypeToMssql, firebird: fieldTypeToFirebird, sqlite: undefined }[engine];
+  const typeMap: Record<string, string> = { integer: "INTEGER", string: def.maxLength ? `VARCHAR(${def.maxLength})` : "VARCHAR(255)", text: "TEXT", number: "DOUBLE PRECISION", numeric: "DOUBLE PRECISION", boolean: "INTEGER", datetime: "TIMESTAMP" };
+  const sqlType = typeOf ? typeOf(def) : (typeMap[def.type] ?? "TEXT");
+  const q = engine === "mysql" ? (n: string) => `\`${n}\``
+    : engine === "mssql" ? (n: string) => `[${n}]`
+    : engine === "firebird" ? fbQuote
+    : (n: string) => `"${n}"`;
+  const add = engine === "mssql" || engine === "firebird" ? "ADD" : "ADD COLUMN";
+  let sql = `ALTER TABLE ${q(table)} ${add} ${q(colName)} ${sqlType}`;
+  if (def.type === "json") {
+    // No DDL DEFAULT for json, as createTableAsync() (MySQL's JSON rejects one).
+  } else if (def.default !== undefined && def.default !== "now") {
     const dv =
       typeof def.default === "string" ? `'${def.default}'`
       : typeof def.default === "boolean" ? (isPg ? (def.default ? "TRUE" : "FALSE") : (def.default ? "1" : "0"))
       : String(def.default);
     sql += ` DEFAULT ${dv}`;
   } else if (def.default === "now") {
-    sql += " DEFAULT CURRENT_TIMESTAMP";
+    sql += engine === "mssql" ? " DEFAULT GETDATE()" : " DEFAULT CURRENT_TIMESTAMP";
   }
   return sql;
 }
