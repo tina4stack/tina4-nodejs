@@ -80,6 +80,8 @@ defaultRouter.get("/tok/login", async (req: any, res: any) => {
   req.session.set("token", getToken({ sub: "u1" }));
   return res.json({ ok: true });
 });
+// A public route guarded only by authMiddleware, so the middleware decides.
+defaultRouter.get("/tok/mw", async (req: any, res: any) => res.json({ auth: req.auth ?? null })).middleware(authMiddleware());
 defaultRouter.get("/tok/sso-login", async (req: any, res: any) => {
   // A live provider-verified identity, as the SSO callback stores it.
   req.session.set("_tina4_sso", { identity: { issuer: "https://id.test", subject: "s1" }, expires_at: 0 });
@@ -193,15 +195,16 @@ async function run(): Promise<void> {
   }
 
   // ── Bearer scheme ──────────────────────────────────────────────
+  r = await client.get("/tok/mw");
+  check("authMiddleware refuses a request with no token (control)", r.status === 401, `got ${r.status}`);
   for (const scheme of ["Bearer ", "bearer ", "BEARER ", "Bearer  ", "bearer\t"]) {
     const header = { Authorization: scheme + token + " " };
     r = await client.get("/tok/secure", { headers: header });
     check(`scheme ${JSON.stringify(scheme)}: gate accepts a valid token`, r.status === 200, `got ${r.status}`);
     check(`scheme ${JSON.stringify(scheme)}: authenticateRequest accepts it`, authenticateRequest({ authorization: scheme + token }) !== null);
-    let nextCalled = false;
-    const res: any = () => res;
-    authMiddleware()({ headers: { authorization: scheme + token } } as any, res, () => { nextCalled = true; });
-    check(`scheme ${JSON.stringify(scheme)}: authMiddleware accepts it`, nextCalled);
+    r = await client.get("/tok/mw", { headers: header });
+    check(`scheme ${JSON.stringify(scheme)}: authMiddleware accepts it`,
+      r.status === 200 && (r.json() as any).auth?.sub === "u1", `got ${r.status}`);
   }
 
   // ── Malformed stored password hash ─────────────────────────────

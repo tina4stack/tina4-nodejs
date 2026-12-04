@@ -10,19 +10,23 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  * A token that has already expired, for tests.
  *
  * getToken always stamps its own exp, and a lifetime of 0 or less now means the
- * configured default lifetime, so an expired token is minted an hour in the past
- * with a one-minute lifetime. Signed exactly as getToken signs (same secret and
- * algorithm resolution), so only its expiry makes it invalid.
+ * configured default lifetime, so the expired token is signed here: a real
+ * HMAC over the real key (TINA4_SECRET unless one is passed) with the configured
+ * HMAC algorithm, carrying an exp that passed a minute ago. Only its expiry
+ * makes it invalid.
  */
-import { getToken } from "../packages/core/src/auth.ts";
+import { createHmac } from "node:crypto";
+
+const DIGESTS: Record<string, string> = { HS256: "sha256", HS384: "sha384", HS512: "sha512" };
 
 export function expiredToken(payload: Record<string, unknown>, secret?: string): string {
-  const realNow = Date.now;
-  const mintedAt = realNow() - 3600 * 1000;
-  Date.now = () => mintedAt;
-  try {
-    return secret === undefined ? getToken(payload, 1) : getToken(payload, secret, 1);
-  } finally {
-    Date.now = realNow;
-  }
+  const key = secret ?? process.env.TINA4_SECRET ?? "";
+  const alg = (process.env.TINA4_JWT_ALGORITHM || "HS256").trim();
+  const digest = DIGESTS[alg] ?? "sha256";
+  const now = Math.floor(Date.now() / 1000);
+  const b64 = (s: string): string => Buffer.from(s).toString("base64url");
+  const input = `${b64(JSON.stringify({ alg: DIGESTS[alg] ? alg : "HS256", typ: "JWT" }))}.${b64(
+    JSON.stringify({ ...payload, iat: now - 120, exp: now - 60 }),
+  )}`;
+  return `${input}.${createHmac(digest, key).update(input).digest("base64url")}`;
 }
