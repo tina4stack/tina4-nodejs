@@ -192,9 +192,33 @@ const CRED_CASES: Array<[string, () => Promise<void>]> = [
   }],
 ];
 
+// The ODBC driver itself is a HOST install (unixODBC + psqlodbc on CI, the
+// psqlODBC MSI on Windows), not a service the lab can provide. When the driver
+// manager reports IM002 for the DSN's DRIVER, no case below can run here: each
+// is tagged [needs:odbc-driver] so the gate excuses it on this host, and CI
+// (which installs the driver) runs them all. Any OTHER connect error still
+// fails every case loud.
+async function odbcDriverMissing(): Promise<string | null> {
+  try {
+    const probe = await makeDb();
+    try { await probe.close(); } catch { /* already gone */ }
+    return null;
+  } catch (err) {
+    const e = err as { message?: string; odbcErrors?: Array<{ state?: string; message?: string }> };
+    const odbc = (e.odbcErrors ?? []).find((x) => x.state === "IM002");
+    return odbc ? `${odbc.message ?? e.message}` : null;
+  }
+}
+
+const driverMissing = ODBC_DSN ? await odbcDriverMissing() : null;
+
 if (!ODBC_DSN) {
   for (const [name] of CASES) skip(name, "TINA4_TEST_ODBC_DSN not set (needs a live ODBC source)");
   for (const [name] of CRED_CASES) skip(name, "TINA4_TEST_ODBC_DSN not set");
+} else if (driverMissing !== null) {
+  for (const [name] of [...CASES, ...CRED_CASES]) {
+    skip(name, `[needs:odbc-driver] the DSN's ODBC driver is not installed on this host (IM002: ${driverMissing})`);
+  }
 } else {
   for (const [name, run] of CASES) {
     const db = await makeDb();
