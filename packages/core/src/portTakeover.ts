@@ -193,20 +193,29 @@ function isWildcard(addr: string): boolean {
  */
 export function netstatListenerOverlaps(netstatOutput: string, host: string, port: number): boolean {
   const want = host === "localhost" ? "127.0.0.1" : host.replace(/^\[|\]$/g, "");
-  const wantFamily = familyOf(want);
-  for (const line of netstatOutput.split(/\r?\n/)) {
-    const parts = line.trim().split(/\s+/);
-    if (parts.length < 5 || !/^TCP/i.test(parts[0]) || parts[3] !== "LISTENING") continue;
-    const local = parts[1];
-    const sep = local.lastIndexOf(":");
-    if (local.slice(sep + 1) !== String(port)) continue;
-    const addr = local.slice(0, sep).replace(/^\[|\]$/g, "");
-    if (addr === want) return true;
-    const addrFamily = familyOf(addr);
-    if (addr === "::" || want === "::") return true;
-    if ((isWildcard(addr) || isWildcard(want)) && (addrFamily === wantFamily || wantFamily === 0)) return true;
-  }
-  return false;
+  return netstatOutput.split(/\r?\n/).some((line) => {
+    const addr = listeningAddress(line, port);
+    return addr !== null && bindsCollide(addr, want);
+  });
+}
+
+/** The local address of a LISTENING TCP row on `port`, or null for any other row. */
+function listeningAddress(line: string, port: number): string | null {
+  const parts = line.trim().split(/\s+/);
+  if (parts.length < 5 || !/^TCP/i.test(parts[0]) || parts[3] !== "LISTENING") return null;
+  const local = parts[1];
+  const sep = local.lastIndexOf(":");
+  if (local.slice(sep + 1) !== String(port)) return null;
+  return local.slice(0, sep).replace(/^\[|\]$/g, "");
+}
+
+/** Would binds on these two addresses (same port) collide, by Linux's rules? */
+function bindsCollide(a: string, b: string): boolean {
+  if (a === b || a === "::" || b === "::") return true;
+  if (!isWildcard(a) && !isWildcard(b)) return false;
+  const fa = familyOf(a);
+  const fb = familyOf(b);
+  return fa === fb || fa === 0 || fb === 0;
 }
 
 /** Raw lsof/netstat PID tokens for whatever holds `port`. */
