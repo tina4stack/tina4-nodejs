@@ -17,6 +17,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 import { defaultRouter, get, post, getToken, TestClient, MiddlewareRunner, attachCsrfFromEnv } from "../packages/core/src/index.ts";
 import type { Tina4Request, Tina4Response } from "../packages/core/src/index.ts";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { generate } from "../packages/swagger/src/generator.ts";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -109,6 +110,20 @@ async function main() {
         assert(`the route list marks ${key} as guarded`, listed.get(key)?.guarded === true, JSON.stringify(listed.get(key)));
       }
       assert("the route list does not mark an unguarded route as guarded", listed.get("POST /public-write")?.guarded === false);
+    }
+
+    // ── The Swagger document says what the gate does ──
+    {
+      const spec = generate(defaultRouter.getRoutes(), []) as any;
+      for (const [path, method] of [["/purge-a", "post"], ["/purge-b", "post"], ["/purge-p", "post"], ["/report-a", "get"]]) {
+        const op = spec.paths?.[path]?.[method];
+        assert(`Swagger documents ${method.toUpperCase()} ${path} as needing a token`,
+          Array.isArray(op?.security) && op.security.length > 0 && op.responses?.["401"] !== undefined,
+          JSON.stringify(op?.security));
+      }
+      const open = spec.paths?.["/public-write"]?.post;
+      assert("Swagger keeps an unguarded noAuth route public", !open?.security || open.security.length === 0,
+        JSON.stringify(open?.security));
     }
 
     // ── The sample settings file states the default the code uses ──

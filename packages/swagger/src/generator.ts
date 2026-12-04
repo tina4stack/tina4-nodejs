@@ -502,10 +502,20 @@ function buildTags(spec: OpenAPISpec, usedTags: string[]): void {
   }
 }
 
+/**
+ * The route gate's own rule (authGate.ts routeNeedsToken), so the document says
+ * what the runtime enforces: a role or permission guard needs a token even on a
+ * `noAuth` route, since the guard could never pass without one.
+ */
 function routeRequiresAuth(route: RouteDefinition, method: string): boolean {
+  if (isGuarded(route)) return true;
   if (route.noAuth) return false;
   if (WRITE_METHODS.has(method)) return true; // secure by default (router parity)
   return route.secure === true;
+}
+
+function isGuarded(route: RouteDefinition): boolean {
+  return (route.requiredRoles?.length ?? 0) > 0 || (route.requiredPerms?.length ?? 0) > 0;
 }
 
 /**
