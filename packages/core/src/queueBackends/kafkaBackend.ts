@@ -196,6 +196,19 @@ function connect(host, port) {
       sock = net.createConnection({ host: host, port: port }, function () { sock.removeListener("error", onErr); resolve(sock); });
     }
     sock.once("error", onErr);
+  }).then(function (sock) {
+    // Between requests a socket has no rpc() listener. A broker that drops an
+    // IDLE connection (a restart, a killed process - on Windows that is an RST,
+    // ECONNRESET) then emitted an "error" with no listener, which killed this
+    // worker and surfaced in the app as an uncaught exception. Absorb it here,
+    // and forget the dead socket so the next request reconnects; an error
+    // during a request still reaches that request through rpc()'s listener.
+    sock.on("error", function () { /* reported by the next request, if any */ });
+    sock.on("close", function () {
+      if (brokerSock === sock) brokerSock = null;
+      if (coordSock === sock) coordSock = null;
+    });
+    return sock;
   });
 }
 

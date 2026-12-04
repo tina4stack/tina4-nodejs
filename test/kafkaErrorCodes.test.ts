@@ -139,6 +139,7 @@ function startTruncatingServer(): Promise<{ port: number; close: () => Promise<v
         // We spawned it, so we own its death — kill the process and wait for it.
         close: () =>
           new Promise<void>((done) => {
+            if (child.exitCode !== null || child.signalCode !== null) return done();
             child.once("exit", () => done());
             child.kill("SIGKILL");
           }),
@@ -205,8 +206,21 @@ console.log("=== Kafka Error-Code Contract ===\n");
       err !== null && /unreadable response/.test(err.message),
       err?.message ?? "",
     );
+    // The broker going away while the backend's socket sits IDLE must not
+    // take the process down. The worker's idle socket had no "error" listener,
+    // so killing this server (an RST on Windows: ECONNRESET) crashed the whole
+    // test process with an uncaught "read ECONNRESET". After the loss the next
+    // call must fail as an ordinary, catchable transport error.
+    await server.close();
+    await new Promise((r) => setTimeout(r, 500));
+    const afterLoss = caught(() => backend.pop("t_truncated"));
+    assert(
+      "a broker lost while the connection is idle surfaces as a catchable error, not a crash",
+      afterLoss !== null,
+      "pop() after the broker went away returned instead of throwing",
+    );
   } finally {
-    // Reap what we spawned, in the same piece of work.
+    // Reap what we spawned, in the same piece of work (idempotent).
     await server.close();
   }
 }
