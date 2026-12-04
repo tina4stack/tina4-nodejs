@@ -14,10 +14,8 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  *  - the cookie's Secure flag follows X-Forwarded-Proto only when the header
  *    comes from a proxy listed in TINA4_TRUSTED_PROXIES; TINA4_SESSION_SECURE=true
  *    forces it on for a TLS proxy that is not listed;
- *  - TINA4_SESSION_TTL=0 means never expires on both sides: the record keeps no
- *    deadline and the cookie carries no Max-Age, so the browser keeps it until
- *    it closes; a value that is not a whole number of zero or more is replaced
- *    by the default 3600;
+ *  - a TINA4_SESSION_TTL that is not a whole number above zero (0 included) is
+ *    replaced by the default 3600, for the stored deadline and the cookie alike;
  *  - ending a session sends a cookie that tells the browser to drop it;
  *  - every response for a stored session sends the cookie again, so the
  *    browser's copy slides with the stored deadline;
@@ -148,26 +146,17 @@ async function main() {
     line !== null && attrs(line).includes("Secure"), String(line));
 
   // ── TINA4_SESSION_TTL values ───────────────────────────────────────────
-  reset({ TINA4_SESSION_TTL: "0" });
-  {
-    line = sessionCookie((await send("/session-handling/touch")).cookies);
-    const lifetime = line ? attrs(line).filter((a) => /^(max-age|expires)/i.test(a)) : ["no cookie"];
-    const stored = readdirSync(store).map((f) => JSON.parse(readFileSync(join(store, f), "utf-8"))._expires);
-    const again = line ? (await send("/session-handling/read", { cookie: pair(line) })).body : null;
-    assert("ttl zero keeps the record and sends a cookie the browser keeps",
-      lifetime.length === 0 && JSON.stringify(stored) === "[0]" && JSON.stringify(again) === '{"seen":1}',
-      JSON.stringify({ line, stored, again }));
-  }
-
-  for (const value of ["-1", "abc", "1e3", "12.5", " "]) {
+  for (const value of ["0", "-1", "abc", "1e3", "12.5", " "]) {
     reset({ TINA4_SESSION_TTL: value });
     assert(`sessionTtl() reads ${JSON.stringify(value)} as 3600`, sessionTtl() === 3600, String(sessionTtl()));
     const first = await send("/session-handling/touch");
     line = sessionCookie(first.cookies);
+    const stored = readdirSync(store).map((f) => JSON.parse(readFileSync(join(store, f), "utf-8"))._expires - Date.now() / 1000);
     const again = line ? (await send("/session-handling/read", { cookie: pair(line) })).body : null;
-    assert(`ttl that is not a whole number uses the default (${JSON.stringify(value)})`,
-      line !== null && attrs(line).includes("Max-Age=3600") && JSON.stringify(again) === '{"seen":1}',
-      JSON.stringify({ line, again }));
+    assert(`ttl that is not a whole number above zero uses the default (${JSON.stringify(value)})`,
+      line !== null && attrs(line).includes("Max-Age=3600") && JSON.stringify(again) === '{"seen":1}'
+        && stored.length === 1 && Math.abs(stored[0] - 3600) < 10,
+      JSON.stringify({ line, again, stored }));
   }
 
   // ── Ending a session ───────────────────────────────────────────────────

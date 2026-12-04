@@ -84,27 +84,31 @@ const ttlWarned = new Set<string>();
  * the setting, so the stored deadline and the cookie never disagree:
  *
  *  - unset or blank: 3600;
- *  - a whole number of zero or more: that many seconds. 0 means the session
- *    never expires: the record keeps no deadline and the cookie carries no
- *    Max-Age, so the browser keeps it until it closes;
- *  - anything else (-1, abc, 1e3, 12.5): 3600, with one warning naming the
- *    setting. parseInt used to turn these into Max-Age=-1, Max-Age=NaN,
- *    Max-Age=1 and Max-Age=12.
+ *  - a whole number above zero: that many seconds;
+ *  - anything else (0, -1, abc, 1e3, 12.5): 3600, with one warning naming the
+ *    setting. 0 kept the record for ever while the cookie went out with
+ *    Max-Age=0 (deleted at once); parseInt turned the others into Max-Age=-1,
+ *    Max-Age=NaN, Max-Age=1 and Max-Age=12.
  */
 export function sessionTtl(): number {
   const raw = process.env.TINA4_SESSION_TTL;
   if (raw === undefined || raw.trim() === "") return DEFAULT_SESSION_TTL;
   const value = raw.trim();
-  if (/^\d+$/.test(value)) return Number(value);
+  if (/^\d+$/.test(value) && Number(value) > 0) return Number(value);
   if (!ttlWarned.has(raw)) {
     ttlWarned.add(raw);
     try {
-      Log.warning(`TINA4_SESSION_TTL=${JSON.stringify(raw)} is not a whole number of seconds (0 or more); using ${DEFAULT_SESSION_TTL}`);
+      Log.warning(`TINA4_SESSION_TTL=${JSON.stringify(raw)} is not a whole number of seconds above 0; using ${DEFAULT_SESSION_TTL}`);
     } catch {
       // Logging must never break a request.
     }
   }
   return DEFAULT_SESSION_TTL;
+}
+
+/** An explicit ttl above 0, else sessionTtl(): 0 or less means the configured default (ADR-0027). */
+function configuredOrDefaultTtl(ttl?: number): number {
+  return ttl !== undefined && ttl > 0 ? ttl : sessionTtl();
 }
 
 // ── Session id validation ─────────────────────────────────────────
@@ -503,7 +507,7 @@ export class Session {
         ?? "file",
     );
 
-    this.ttl = config?.ttl ?? sessionTtl();
+    this.ttl = configuredOrDefaultTtl(config?.ttl);
 
     this.strict = isTruthy(process.env.TINA4_SESSION_STRICT);
 
@@ -901,7 +905,7 @@ export class Session {
    *   TINA4_SESSION_SAMESITE  — SameSite attribute (default: "Lax")
    *   TINA4_SESSION_HTTPONLY  — emit HttpOnly (default: true)
    *   TINA4_SESSION_SECURE    — emit Secure (default: false)
-   *   TINA4_SESSION_TTL       — Max-Age (default: 3600; 0 sends none)
+   *   TINA4_SESSION_TTL       — Max-Age (default: 3600; see sessionTtl())
    */
   cookieHeader(cookieName?: string): string {
     return buildSessionCookie(this.sessionId, this.ttl, cookieName);
@@ -946,8 +950,7 @@ export class Session {
    * rather than that long after its last CHANGE (ADR-0087 — a session's expiry
    * slides on activity). The re-write is the re-read, merged record, so sliding
    * the deadline is concurrent-safe: it never clobbers another request's change,
-   * never re-creates an ended record, and TINA4_SESSION_TTL=0 still re-stamps a
-   * never-expires deadline (ADR-0027). A request with no stored session and no
+   * and never re-creates an ended record. A request with no stored session and no
    * change writes nothing — there is no deadline to move.
    */
   save(): boolean {
@@ -1118,11 +1121,9 @@ export function buildSessionCookie(
   if (httpOnly) parts.push("HttpOnly");
   parts.push(`SameSite=${sameSite}`);
   if (secure) parts.push("Secure");
-  // A lifetime of 0 never expires: no Max-Age, so the browser keeps the cookie
-  // until it closes. Max-Age=0 would delete it at once. A negative ttl asks for
-  // the cookie to be dropped (Max-Age=0).
-  if (ttl > 0) parts.push(`Max-Age=${ttl}`);
-  else if (ttl < 0) parts.push("Max-Age=0");
+  // A ttl of 0 or less sends Max-Age=0, which tells the browser to drop the
+  // cookie (the logout cookie asks for exactly that).
+  parts.push(`Max-Age=${Math.max(ttl, 0)}`);
   return parts.join("; ");
 }
 
