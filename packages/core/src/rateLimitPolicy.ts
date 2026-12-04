@@ -60,8 +60,10 @@ function positiveInt(name: string, raw: string, what: string): number {
 }
 
 function normalisePath(path: string): string {
-  const trimmed = path.replace(/\/+$/, "");
-  return trimmed === "" ? "/" : trimmed;
+  // A loop, not a regex: the path is client input.
+  let end = path.length;
+  while (end > 0 && path.charCodeAt(end - 1) === 47 /* "/" */) end--;
+  return end === 0 ? "/" : path.slice(0, end);
 }
 
 /**
