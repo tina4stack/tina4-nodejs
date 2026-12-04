@@ -531,7 +531,9 @@ for (const spec of LIVE) {
       const row: any = await db.fetchOneAsync("SELECT DB_NAME() AS d");
       assert(name, row?.d === database, `connected to ${JSON.stringify(row?.d)}, wanted ${JSON.stringify(database)}`);
     } catch (err) {
-      assert(name, false, (err as Error).message.split("\n")[0]);
+      // The driver's message can carry the connection URL, and this URL holds
+      // the live password: report the error CODE only (ELOGIN, ESOCKET, ...).
+      assert(name, false, `connect failed (${(err as { code?: string }).code ?? "no error code"})`);
     } finally {
       try { await db.close?.(); } catch { /* already gone */ }
     }
