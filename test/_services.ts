@@ -37,6 +37,8 @@ function hostPort(urlName: string, hostName: string, portName: string, fallback:
 
 /** Redis (no auth). */
 export const REDIS: HostPort = hostPort("TINA4_TEST_REDIS_URL", "TINA4_TEST_REDIS_HOST", "TINA4_TEST_REDIS_PORT", { host: "127.0.0.1", port: 6379 });
+/** Redis with a password (s3cret): CI's redis-auth container. */
+export const REDIS_AUTH: HostPort = hostPort("TINA4_TEST_REDIS_AUTH_URL", "", "", { host: "127.0.0.1", port: 6381 });
 /** Valkey. */
 export const VALKEY: HostPort = hostPort("TINA4_TEST_VALKEY_URL", "TINA4_TEST_VALKEY_HOST", "TINA4_TEST_VALKEY_PORT", { host: "127.0.0.1", port: 6380 });
 /** memcached. */

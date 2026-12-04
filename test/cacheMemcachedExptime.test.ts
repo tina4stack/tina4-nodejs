@@ -133,6 +133,22 @@ async function serverRemainingTtl(mcKey: string): Promise<number | null> {
   return match ? parseInt(match[1], 10) : null;
 }
 
+/**
+ * How far THIS host's clock is ahead of memcached's own clock, in seconds.
+ *
+ * Past the 30-day cliff the protocol takes an ABSOLUTE unix time, which the
+ * backend can only compute from the host clock; memcached then counts down
+ * against ITS clock (STAT time), which on Docker Desktop was measured 118-124s
+ * behind the host. The remaining lifetime is judged against the server's
+ * clock, so a clamp (30 days instead of 60) still shows.
+ */
+async function serverClockSkew(): Promise<number> {
+  const reply = await rawCommand("stats\r\n");
+  const match = /STAT time (\d+)/.exec(reply);
+  if (!match) throw new Error(`no STAT time in the stats reply: ${JSON.stringify(reply.slice(0, 200))}`);
+  return Math.round(Date.now() / 1000) - parseInt(match[1], 10);
+}
+
 /** Build a REAL memcached backend and refuse a silent fallback to file. */
 async function realMemcached(): Promise<any> {
   const made: any = await createBackend({ backend: "memcached", cacheUrl: MEMCACHED_URL });
@@ -177,10 +193,11 @@ async function aTtlBeyondTheCliffKeepsItsFullLifetime(backend: any): Promise<voi
   await backend.set(key, { v: "full" }, BEYOND_CLIFF_TTL);
   const mcKey = lastWrittenKey(backend);
   const remaining = mcKey ? await serverRemainingTtl(mcKey) : null;
+  const skew = await serverClockSkew();
   assert(
     "a ttl beyond the cliff keeps its full lifetime",
-    remaining !== null && Math.abs(remaining - BEYOND_CLIFF_TTL) <= 60,
-    `the server reports ${remaining}s remaining, expected about ${BEYOND_CLIFF_TTL}s ` +
+    remaining !== null && Math.abs(remaining - skew - BEYOND_CLIFF_TTL) <= 60,
+    `the server reports ${remaining}s remaining (its clock is ${skew}s behind this host's), expected about ${BEYOND_CLIFF_TTL}s ` +
     `(${MAX_RELATIVE_EXPTIME}s would mean the ttl was CLAMPED, discarding more than half the configured lifetime)`,
   );
 }

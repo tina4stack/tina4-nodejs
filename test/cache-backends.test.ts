@@ -35,6 +35,7 @@ import { mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { exitOnceDrained } from "../packages/core/src/server.ts";
+import { MEMCACHED, MONGO, REDIS, REDIS_AUTH, VALKEY } from "./_services.ts";
 
 let pass = 0;
 let fail = 0;
@@ -147,16 +148,16 @@ async function main() {
   // 'redis', and round-trip a value. A dead-port form must still fall back to
   // 'file'. This proves the parsed credentials were applied, not just that the
   // URL was syntactically swallowed.
-  if (await reachable("localhost", 6381)) {
+  if (await reachable(REDIS_AUTH.host, REDIS_AUTH.port)) {
     // (1) password-only form: redis://:s3cret@host
-    const bPwOnly = await createBackend({ backend: "redis", cacheUrl: "redis://:s3cret@localhost:6381/3" });
+    const bPwOnly = await createBackend({ backend: "redis", cacheUrl: `redis://:s3cret@${REDIS_AUTH.host}:${REDIS_AUTH.port}/3` });
     assert("cred URL redis://:pass@ authenticates (name === redis)", bPwOnly.name() === "redis");
     await bPwOnly.set("cred_pwonly", { v: 1 }, 60);
     assert("cred URL redis://:pass@ round-trips after AUTH",
       JSON.stringify(await bPwOnly.get("cred_pwonly")) === JSON.stringify({ v: 1 }));
 
     // (2) user:pass form: redis://default:s3cret@host (redis default ACL user).
-    const bUserPass = await createBackend({ backend: "redis", cacheUrl: "redis://default:s3cret@localhost:6381/3" });
+    const bUserPass = await createBackend({ backend: "redis", cacheUrl: `redis://default:s3cret@${REDIS_AUTH.host}:${REDIS_AUTH.port}/3` });
     assert("cred URL redis://default:pass@ authenticates (name === redis)", bUserPass.name() === "redis");
     await bUserPass.set("cred_userpass", { v: 2 }, 60);
     assert("cred URL redis://default:pass@ round-trips after AUTH",
@@ -171,7 +172,7 @@ async function main() {
       JSON.stringify(await bDead.get("cred_dead")) === JSON.stringify({ v: 3 }));
     try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
   } else {
-    skip("credential URL forms authenticate", "redis-auth not running on 6381");
+    skip("credential URL forms authenticate", `redis-auth not running on ${REDIS_AUTH.host}:${REDIS_AUTH.port}`);
   }
 
   {
@@ -185,10 +186,10 @@ async function main() {
     // redis-auth only has `requirepass` (no ACL user), so leave USERNAME unset —
     // an AUTH with a username would target a non-existent ACL user.
     delete process.env.TINA4_CACHE_USERNAME;
-    if (await reachable("localhost", 6381)) {
+    if (await reachable(REDIS_AUTH.host, REDIS_AUTH.port)) {
       // Right env password → authenticates, connects as redis, round-trips.
       process.env.TINA4_CACHE_PASSWORD = "s3cret";
-      const bGood = await createBackend({ backend: "redis", cacheUrl: "redis://localhost:6381/3" });
+      const bGood = await createBackend({ backend: "redis", cacheUrl: `redis://${REDIS_AUTH.host}:${REDIS_AUTH.port}/3` });
       assert("env TINA4_CACHE_PASSWORD drives AUTH (name === redis)", bGood.name() === "redis");
       await bGood.set("cred_env_good", { v: 7 }, 60);
       assert("env-credential backend round-trips after AUTH",
@@ -197,14 +198,14 @@ async function main() {
       // Wrong env password → failed handshake → file fallback (a real cache).
       const dir = mkdtempSync(join(tmpdir(), "tina4_cred_env_bad_"));
       process.env.TINA4_CACHE_PASSWORD = "wrongpass";
-      const bBad = await createBackend({ backend: "redis", cacheUrl: "redis://localhost:6381/3", cacheDir: dir });
+      const bBad = await createBackend({ backend: "redis", cacheUrl: `redis://${REDIS_AUTH.host}:${REDIS_AUTH.port}/3`, cacheDir: dir });
       assert("wrong env password fails AUTH and falls back to file", bBad.name() === "file");
       await bBad.set("cred_env_bad", { v: 8 }, 60);
       assert("env-credential bad-auth file fallback round-trips",
         JSON.stringify(await bBad.get("cred_env_bad")) === JSON.stringify({ v: 8 }));
       try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
     } else {
-      skip("env-var credentials drive AUTH", "redis-auth not running on 6381");
+      skip("env-var credentials drive AUTH", `redis-auth not running on ${REDIS_AUTH.host}:${REDIS_AUTH.port}`);
     }
     if (prevU === undefined) delete process.env.TINA4_CACHE_USERNAME; else process.env.TINA4_CACHE_USERNAME = prevU;
     if (prevP === undefined) delete process.env.TINA4_CACHE_PASSWORD; else process.env.TINA4_CACHE_PASSWORD = prevP;
@@ -213,54 +214,54 @@ async function main() {
   // ── Network backends — skip when unreachable (async native clients) ──
   console.log("\n--- Network backends (skip when unreachable) ---");
 
-  if (await reachable("localhost", 6379)) {
-    await roundtrip(await createBackend({ backend: "redis", cacheUrl: "redis://localhost:6379/3" }), "redis");
+  if (await reachable(REDIS.host, REDIS.port)) {
+    await roundtrip(await createBackend({ backend: "redis", cacheUrl: `redis://${REDIS.host}:${REDIS.port}/3` }), "redis");
   } else {
-    skip("redis backend", "redis not running on 6379");
+    skip("redis backend", `redis not running on ${REDIS.host}:${REDIS.port}`);
   }
 
-  if (await reachable("localhost", 6380)) {
-    await roundtrip(await createBackend({ backend: "valkey", cacheUrl: "valkey://localhost:6380/3" }), "valkey");
+  if (await reachable(VALKEY.host, VALKEY.port)) {
+    await roundtrip(await createBackend({ backend: "valkey", cacheUrl: `valkey://${VALKEY.host}:${VALKEY.port}/3` }), "valkey");
   } else {
-    skip("valkey backend", "valkey not running on 6380");
+    skip("valkey backend", `valkey not running on ${VALKEY.host}:${VALKEY.port}`);
   }
 
-  if (await reachable("localhost", 11211)) {
-    await roundtrip(await createBackend({ backend: "memcached", cacheUrl: "memcached://localhost:11211" }), "memcached");
+  if (await reachable(MEMCACHED.host, MEMCACHED.port)) {
+    await roundtrip(await createBackend({ backend: "memcached", cacheUrl: `memcached://${MEMCACHED.host}:${MEMCACHED.port}` }), "memcached");
   } else {
-    skip("memcached backend", "memcached not running on 11211");
+    skip("memcached backend", `memcached not running on ${MEMCACHED.host}:${MEMCACHED.port}`);
   }
 
-  if (await reachable("localhost", 27017)) {
+  if (await reachable(MONGO.host, MONGO.port)) {
     // mongodb driver is OPTIONAL; if absent the backend no-ops → file fallback.
-    const mongo = await createBackend({ backend: "mongodb", cacheUrl: "mongodb://localhost:27017/tina4_cache_node/cache" });
+    const mongo = await createBackend({ backend: "mongodb", cacheUrl: `mongodb://${MONGO.host}:${MONGO.port}/tina4_cache_node/cache` });
     if (mongo.name() === "mongodb") {
       await roundtrip(mongo, "mongodb");
     } else {
       skip("mongodb backend", "mongodb driver not installed — fell back to file");
     }
   } else {
-    skip("mongodb backend", "mongodb not running on 27017");
+    skip("mongodb backend", `mongodb not running on ${MONGO.host}:${MONGO.port}`);
   }
 
   // ── Authenticated redis (redis-auth, 6381, requirepass s3cret) ──
   console.log("\n--- Authenticated redis (6381) ---");
 
-  if (await reachable("localhost", 6381)) {
+  if (await reachable(REDIS_AUTH.host, REDIS_AUTH.port)) {
     // Real authenticated round-trip — must connect (not fall back to file).
-    const b = await createBackend({ backend: "redis", cacheUrl: "redis://:s3cret@localhost:6381/3" });
+    const b = await createBackend({ backend: "redis", cacheUrl: `redis://:s3cret@${REDIS_AUTH.host}:${REDIS_AUTH.port}/3` });
     assert("auth redis connects (name === redis)", b.name() === "redis");
     await roundtrip(b, "redis");
 
     // Wrong password → graceful fallback to file, not a no-op.
     const dir = mkdtempSync(join(tmpdir(), "tina4_cache_node_badauth_"));
-    const bad = await createBackend({ backend: "redis", cacheUrl: "redis://:wrongpass@localhost:6381/3", cacheDir: dir });
+    const bad = await createBackend({ backend: "redis", cacheUrl: `redis://:wrongpass@${REDIS_AUTH.host}:${REDIS_AUTH.port}/3`, cacheDir: dir });
     assert("wrong password falls back to file", bad.name() === "file");
     await bad.set("k", { v: 1 }, 60);
     assert("bad-auth file fallback round-trips", JSON.stringify(await bad.get("k")) === JSON.stringify({ v: 1 }));
     try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
   } else {
-    skip("authenticated redis", "redis-auth not running on 6381");
+    skip("authenticated redis", `redis-auth not running on ${REDIS_AUTH.host}:${REDIS_AUTH.port}`);
   }
 
   // ── Persistent DB cache → unified async backend (distributed) ──
@@ -279,13 +280,13 @@ async function main() {
 //   clear did NOTHING here (Python was worse - it sent flush_all and wiped the
 //         whole shared server), so a cleared cache still served its own keys.
 // NO MOCK: a second REAL client writes to the same REAL server.
-if (await reachable("localhost", 11211)) {
+if (await reachable(MEMCACHED.host, MEMCACHED.port)) {
   console.log("\n--- memcached scoping (regression) ---");
   const net = await import("node:net");
 
   const raw = (payload: string, terminator: string): Promise<string> =>
     new Promise((resolve, reject) => {
-      const sock = net.createConnection({ host: "localhost", port: 11211 });
+      const sock = net.createConnection({ host: MEMCACHED.host, port: MEMCACHED.port });
       let buf = "";
       sock.on("connect", () => sock.write(payload));
       sock.on("data", (c) => {
@@ -295,7 +296,7 @@ if (await reachable("localhost", 11211)) {
       sock.on("error", reject);
     });
 
-  const b = await createBackend({ backend: "memcached", cacheUrl: "memcached://localhost:11211" });
+  const b = await createBackend({ backend: "memcached", cacheUrl: `memcached://${MEMCACHED.host}:${MEMCACHED.port}` });
   await b.clear();
   assert("memcached: a cleared backend reports 0", (await b.stats()).size === 0);
 
@@ -378,14 +379,14 @@ async function persistentBackendDistributed() {
   // Now that the read path is async, a network backend is the AUTHORITATIVE
   // store — db.cacheStats() reports 'redis' and the read flows through it.
   // Self-skip when redis is unreachable.
-  if (!(await reachable("localhost", 6379))) {
-    skip("persistent DB cache via redis", "redis not running on 6379");
+  if (!(await reachable(REDIS.host, REDIS.port))) {
+    skip("persistent DB cache via redis", `redis not running on ${REDIS.host}:${REDIS.port}`);
     return;
   }
   process.env.TINA4_DB_CACHE = "true";
   delete process.env.TINA4_AUTO_CACHING;
   process.env.TINA4_DB_CACHE_BACKEND = "redis";
-  process.env.TINA4_DB_CACHE_URL = "redis://localhost:6379/3";
+  process.env.TINA4_DB_CACHE_URL = `redis://${REDIS.host}:${REDIS.port}/3`;
   try {
     const dbDir = mkdtempSync(join(tmpdir(), "tina4_cache_node_persist_redis_"));
     const dbFile = join(dbDir, "tina4_cache_node_persist_redis.db");
