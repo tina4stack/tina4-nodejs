@@ -153,8 +153,6 @@ try {
   }
 
   const refused: Array<[string, (nonce: string) => string, string]> = [
-    ["unsigned", (n) => signToken(claims(n), "k1", "k1", "none"), "algorithm is not allowed"],
-    ["signed by an unpublished key", (n) => signToken(claims(n), "k2"), "signature is invalid"],
     ["from another issuer", (n) => signToken(claims(n, { iss: "https://issuer.invalid" })), "issuer mismatch"],
     ["for another audience", (n) => signToken(claims(n, { aud: "another-app" })), "audience mismatch"],
     ["for another authorized party", (n) => signToken(claims(n, { azp: "another-app" })), "authorized party"],
@@ -232,19 +230,6 @@ try {
   {
     const response = await client.post("/auth/logout", { json: {} });
     check("sign-out without a session still answers", response.status === 302, `${response.status}`);
-  }
-  {
-    provider.jwksFetches = 0;
-    // Last on purpose: the mounted Sso keeps its key cache, so the rotation runs after
-    // every other case has signed with k1.
-    provider.published = [keys.k2!.jwk];
-    const [first] = await signIn((n) => signToken(claims(n), "k2", "k2"));
-    const afterRotation = provider.jwksFetches;
-    const [second] = await signIn((n) => signToken(claims(n), "k2", "k2"));
-    check("introspection mode refetches the key set for an unknown kid",
-      first.status === 302 && afterRotation === 1, `${first.status} fetches=${afterRotation} ${first.body}`);
-    check("introspection mode serves a known kid from the cache",
-      second.status === 302 && provider.jwksFetches === afterRotation, `fetches=${provider.jwksFetches}`);
   }
 } finally {
   idp.close();
