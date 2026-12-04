@@ -17,7 +17,8 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  *  - A limit or window that is not a positive whole number stops startup with
  *    a message naming the setting. The policy is read once, at startup.
  *  - Health and readiness probes are never counted; every other request is,
- *    before route matching (a 404 counts).
+ *    before route matching (a 404 counts) and before the auth gate (a failed
+ *    sign-in counts). A route's own limiter runs after the gate.
  *  - Addresses whose window has passed are swept once a window, and a flood of
  *    other addresses never resets a client's count.
  *
@@ -255,6 +256,10 @@ console.log("\n--- the default ---");
   writeFileSync(join(TEST_DIR, "src/routes/api/ping/get.ts"), `
 export default async function(req: any, res: any) { res.json({ pong: true }); }
 `);
+  mkdirSync(join(TEST_DIR, "src/routes/api/orders"), { recursive: true });
+  writeFileSync(join(TEST_DIR, "src/routes/api/orders/post.ts"), `
+export default async function(req: any, res: any) { res.json({ ok: true }); }
+`);
   setEnv("TINA4_RATE_LIMIT", undefined);
   resetPolicy();
   const PORT = await freePort();
@@ -272,12 +277,27 @@ export default async function(req: any, res: any) { res.json({ pong: true }); }
     req.on("error", reject);
     req.end();
   });
+  const postWrongToken = () => new Promise<number>((resolve, reject) => {
+    const req = http.request({
+      hostname: "127.0.0.1", port: PORT, path: "/api/orders", method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer wrong-token" },
+    }, (res) => {
+      res.resume();
+      res.on("end", () => resolve(res.statusCode!));
+    });
+    req.on("error", reject);
+    req.end("{}");
+  });
+  const signIns: number[] = [];
+  for (let i = 0; i < 5; i++) signIns.push(await postWrongToken());
+  assert("failed sign-ins are refused by the auth gate", signIns.every((s) => s === 401), JSON.stringify(signIns));
   const seen: Record<number, number> = {};
-  for (let i = 0; i < 110; i++) {
+  for (let i = 0; i < 105; i++) {
     const status = await get("/api/ping");
     seen[status] = (seen[status] ?? 0) + 1;
   }
-  assert("with no setting the default limit applies after boot", JSON.stringify(seen) === '{"200":100,"429":10}', JSON.stringify(seen));
+  assert("with no setting the default limit applies after boot, failed sign-ins included",
+    JSON.stringify(seen) === '{"200":95,"429":10}', JSON.stringify(seen));
   const health = [await get("/__health"), await get("/health")];
   assert("an exhausted client's health probes still answer 200", health.every((s) => s === 200), JSON.stringify(health));
   const missing = await get("/rl170/nowhere");
