@@ -29,6 +29,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import { Log } from "./logger.js";
 import { isDebugMode } from "./errorOverlay.js";
+import type { RouteDefinition, RouteHandler } from "./types.js";
 
 // ── Types ────────────────────────────────────────────────────
 
@@ -593,8 +594,25 @@ export abstract class WSDLService {
    * POST /service-url -> Handle SOAP request
    */
   register(router: {
-    addRoute?: (method: string, path: string, handler: (req: unknown, res: unknown) => void) => void;
+    addRoute?: ((definition: RouteDefinition) => unknown)
+      | ((method: string, path: string, handler: (req: unknown, res: unknown) => void) => void);
   }): void {
+    const getHandler = (req: unknown, res: unknown): void => {
+      this.handleGetRequest(req as Record<string, unknown>, res as Record<string, unknown>);
+    };
+    const postHandler = async (req: unknown, res: unknown): Promise<void> => {
+      await this.handlePostRequest(req as Record<string, unknown>, res as Record<string, unknown>);
+    };
+
+    // Tina4's own Router: addRoute takes ONE route definition. Calling it
+    // with (method, path, handler) registered nothing usable.
+    if (typeof router.addRoute === "function" && router.addRoute.length <= 1) {
+      const add = router.addRoute as (definition: RouteDefinition) => unknown;
+      add.call(router, { method: "GET", pattern: this.serviceUrl, handler: getHandler as RouteHandler });
+      add.call(router, { method: "POST", pattern: this.serviceUrl, handler: postHandler as RouteHandler });
+      return;
+    }
+
     if (!router.addRoute) {
       // Try to use the router as an object with get/post methods
       const r = router as Record<string, unknown>;
@@ -616,14 +634,30 @@ export abstract class WSDLService {
       return;
     }
 
-    // Use addRoute if available
-    router.addRoute("GET", this.serviceUrl, (req, res) => {
-      this.handleGetRequest(req as Record<string, unknown>, res as Record<string, unknown>);
-    });
+    // A router whose addRoute takes (method, path, handler).
+    const addRoute = router.addRoute as (method: string, path: string, handler: (req: unknown, res: unknown) => void) => void;
+    addRoute.call(router, "GET", this.serviceUrl, getHandler);
+    addRoute.call(router, "POST", this.serviceUrl, postHandler);
+  }
 
-    router.addRoute("POST", this.serviceUrl, async (req, res) => {
-      await this.handlePostRequest(req as Record<string, unknown>, res as Record<string, unknown>);
-    });
+  /**
+   * Send an XML body. Tina4's response takes the content type with the body;
+   * a node/Express-style response gets it as a header first.
+   */
+  private sendXml(res: Record<string, unknown>, xml: string): void {
+    if (typeof res.send === "function") {
+      if (typeof res.setHeader === "function") {
+        (res.setHeader as Function)("Content-Type", "text/xml; charset=UTF-8");
+        (res.send as Function)(xml);
+      } else {
+        (res.send as Function)(xml, 200, "text/xml; charset=UTF-8");
+      }
+    } else if (typeof res.end === "function") {
+      if (typeof res.writeHead === "function") {
+        (res.writeHead as Function)(200, { "Content-Type": "text/xml; charset=UTF-8" });
+      }
+      (res.end as Function)(xml);
+    }
   }
 
   /**
@@ -639,20 +673,7 @@ export abstract class WSDLService {
       endpointUrl = `${protocol}://${host}${this.serviceUrl}`;
     }
 
-    const wsdl = this.generateWSDL(endpointUrl);
-
-    if (typeof res.send === "function") {
-      // Set content type if possible
-      if (typeof res.setHeader === "function") {
-        (res.setHeader as Function)("Content-Type", "text/xml; charset=UTF-8");
-      }
-      (res.send as Function)(wsdl);
-    } else if (typeof res.end === "function") {
-      if (typeof res.writeHead === "function") {
-        (res.writeHead as Function)(200, { "Content-Type": "text/xml; charset=UTF-8" });
-      }
-      (res.end as Function)(wsdl);
-    }
+    this.sendXml(res, this.generateWSDL(endpointUrl));
   }
 
   /**
@@ -672,19 +693,7 @@ export abstract class WSDLService {
 
     // An empty body is not XML: handle() answers it with the same Client
     // "Malformed XML" fault as any other unparsable body (Python parity).
-    const soapResponse = await this.handle(xmlBody);
-
-    if (typeof res.send === "function") {
-      if (typeof res.setHeader === "function") {
-        (res.setHeader as Function)("Content-Type", "text/xml; charset=UTF-8");
-      }
-      (res.send as Function)(soapResponse);
-    } else if (typeof res.end === "function") {
-      if (typeof res.writeHead === "function") {
-        (res.writeHead as Function)(200, { "Content-Type": "text/xml; charset=UTF-8" });
-      }
-      (res.end as Function)(soapResponse);
-    }
+    this.sendXml(res, await this.handle(xmlBody));
   }
 
   /**
