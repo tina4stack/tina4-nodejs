@@ -1294,11 +1294,7 @@ async function runMatchedRoute(ctx: MatchedRouteContext): Promise<void> {
 
   // The route's own rate limiter counts BEFORE the gate, so a wrong token is
   // counted too. runRouteMiddlewares skips it below.
-  if (match.middlewares && match.middlewares.length > 0
-      && !(await runRouteRateLimit(match.middlewares as never, req, res))) {
-    if (!res.raw.writableEnded) res.raw.end();
-    return;
-  }
+  if (!(await runRouteRateLimit(match.middlewares as never, req, res))) return;
 
   // Auth enforcement lives in enforceRouteAuth (authGate.ts) so the in-process
   // TestClient enforces the EXACT same gate - parity with Python #PY2, where a

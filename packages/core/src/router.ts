@@ -1028,21 +1028,28 @@ function isRateLimitFunction(spec: unknown): boolean {
  * token too. Returns false when it answered (a 429).
  */
 export async function runRouteRateLimit(
-  middlewares: MiddlewareSpec[],
+  middlewares: MiddlewareSpec[] | undefined,
   req: Tina4Request,
   res: Tina4Response,
 ): Promise<boolean> {
-  for (const spec of middlewares) {
-    if (isMiddlewareClass(spec)) {
-      const [, , proceed] = await MiddlewareRunner.runBefore([spec], req, res, "preAuth");
-      if (!proceed || res.raw.writableEnded) return false;
-    } else if (isRateLimitFunction(spec)) {
-      let nextCalled = false;
-      await (spec as Middleware)(req, res, () => { nextCalled = true; });
-      if (res.raw.writableEnded || !nextCalled) return false;
+  for (const spec of middlewares ?? []) {
+    if (!(await runOneRateLimit(spec, req, res))) {
+      if (!res.raw.writableEnded) res.raw.end();
+      return false;
     }
   }
   return true;
+}
+
+async function runOneRateLimit(spec: MiddlewareSpec, req: Tina4Request, res: Tina4Response): Promise<boolean> {
+  if (isMiddlewareClass(spec)) {
+    const [, , proceed] = await MiddlewareRunner.runBefore([spec], req, res, "preAuth");
+    return proceed && !res.raw.writableEnded;
+  }
+  if (!isRateLimitFunction(spec)) return true;
+  let nextCalled = false;
+  await (spec as Middleware)(req, res, () => { nextCalled = true; });
+  return nextCalled && !res.raw.writableEnded;
 }
 
 /**
