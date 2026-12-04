@@ -350,36 +350,36 @@ export class Router {
   /**
    * Register a GET route programmatically.
    */
-  get(path: string, handler: RouteHandler, middlewares?: MiddlewareSpec[], meta?: RouteMeta): RouteRef {
-    return this.addRoute({ method: "GET", pattern: path, handler, middlewares, meta });
+  get(path: string, handler: RouteHandler, middlewares?: MiddlewareSpec[], meta?: RouteMeta, template?: string): RouteRef {
+    return this.addRoute({ method: "GET", pattern: path, handler, middlewares, meta, template });
   }
 
   /**
    * Register a POST route programmatically.
    */
-  post(path: string, handler: RouteHandler, middlewares?: MiddlewareSpec[], meta?: RouteMeta): RouteRef {
-    return this.addRoute({ method: "POST", pattern: path, handler, middlewares, meta });
+  post(path: string, handler: RouteHandler, middlewares?: MiddlewareSpec[], meta?: RouteMeta, template?: string): RouteRef {
+    return this.addRoute({ method: "POST", pattern: path, handler, middlewares, meta, template });
   }
 
   /**
    * Register a PUT route programmatically.
    */
-  put(path: string, handler: RouteHandler, middlewares?: MiddlewareSpec[], meta?: RouteMeta): RouteRef {
-    return this.addRoute({ method: "PUT", pattern: path, handler, middlewares, meta });
+  put(path: string, handler: RouteHandler, middlewares?: MiddlewareSpec[], meta?: RouteMeta, template?: string): RouteRef {
+    return this.addRoute({ method: "PUT", pattern: path, handler, middlewares, meta, template });
   }
 
   /**
    * Register a PATCH route programmatically.
    */
-  patch(path: string, handler: RouteHandler, middlewares?: MiddlewareSpec[], meta?: RouteMeta): RouteRef {
-    return this.addRoute({ method: "PATCH", pattern: path, handler, middlewares, meta });
+  patch(path: string, handler: RouteHandler, middlewares?: MiddlewareSpec[], meta?: RouteMeta, template?: string): RouteRef {
+    return this.addRoute({ method: "PATCH", pattern: path, handler, middlewares, meta, template });
   }
 
   /**
    * Register a DELETE route programmatically.
    */
-  delete(path: string, handler: RouteHandler, middlewares?: MiddlewareSpec[], meta?: RouteMeta): RouteRef {
-    return this.addRoute({ method: "DELETE", pattern: path, handler, middlewares, meta });
+  delete(path: string, handler: RouteHandler, middlewares?: MiddlewareSpec[], meta?: RouteMeta, template?: string): RouteRef {
+    return this.addRoute({ method: "DELETE", pattern: path, handler, middlewares, meta, template });
   }
 
   /**
@@ -410,10 +410,10 @@ export class Router {
    * One route is stored per method; the returned ref covers all of them, so
    * `any(...).secure()` / `.role()` / `.noAuth()` apply to every method.
    */
-  any(path: string, handler: RouteHandler, middlewares?: MiddlewareSpec[], meta?: RouteMeta): RouteRef {
+  any(path: string, handler: RouteHandler, middlewares?: MiddlewareSpec[], meta?: RouteMeta, template?: string): RouteRef {
     const compiled: CompiledRoute[] = [];
     for (const method of ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"]) {
-      compiled.push(this.registerRoute({ method, pattern: path, handler, middlewares, meta }));
+      compiled.push(this.registerRoute({ method, pattern: path, handler, middlewares, meta, template }));
     }
     return new RouteRef(compiled);
   }
@@ -674,7 +674,7 @@ export class Router {
   static add(method: string, path: string, handler: RouteHandler, middleware?: MiddlewareSpec[], swaggerMeta?: RouteMeta, template?: string): RouteRef {
     const m = method.toUpperCase();
     if (m === "ANY") {
-      return defaultRouter.any(path, handler, middleware, swaggerMeta);
+      return defaultRouter.any(path, handler, middleware, swaggerMeta, template);
     }
     return defaultRouter.addRoute({ method: m, pattern: path, handler, middlewares: middleware, meta: swaggerMeta, template });
   }
@@ -683,42 +683,42 @@ export class Router {
    * Register a GET route on the default global router.
    */
   static get(path: string, handler: RouteHandler, middleware?: MiddlewareSpec[], swaggerMeta?: RouteMeta, template?: string): RouteRef {
-    return defaultRouter.get(path, handler, middleware, swaggerMeta);
+    return defaultRouter.get(path, handler, middleware, swaggerMeta, template);
   }
 
   /**
    * Register a POST route on the default global router.
    */
   static post(path: string, handler: RouteHandler, middleware?: MiddlewareSpec[], swaggerMeta?: RouteMeta, template?: string): RouteRef {
-    return defaultRouter.post(path, handler, middleware, swaggerMeta);
+    return defaultRouter.post(path, handler, middleware, swaggerMeta, template);
   }
 
   /**
    * Register a PUT route on the default global router.
    */
   static put(path: string, handler: RouteHandler, middleware?: MiddlewareSpec[], swaggerMeta?: RouteMeta, template?: string): RouteRef {
-    return defaultRouter.put(path, handler, middleware, swaggerMeta);
+    return defaultRouter.put(path, handler, middleware, swaggerMeta, template);
   }
 
   /**
    * Register a PATCH route on the default global router.
    */
   static patch(path: string, handler: RouteHandler, middleware?: MiddlewareSpec[], swaggerMeta?: RouteMeta, template?: string): RouteRef {
-    return defaultRouter.patch(path, handler, middleware, swaggerMeta);
+    return defaultRouter.patch(path, handler, middleware, swaggerMeta, template);
   }
 
   /**
    * Register a DELETE route on the default global router.
    */
   static delete(path: string, handler: RouteHandler, middleware?: MiddlewareSpec[], swaggerMeta?: RouteMeta, template?: string): RouteRef {
-    return defaultRouter.delete(path, handler, middleware, swaggerMeta);
+    return defaultRouter.delete(path, handler, middleware, swaggerMeta, template);
   }
 
   /**
    * Register a route that matches ANY HTTP method on the default global router.
    */
   static any(path: string, handler: RouteHandler, middleware?: MiddlewareSpec[], swaggerMeta?: RouteMeta, template?: string): RouteRef {
-    return defaultRouter.any(path, handler, middleware, swaggerMeta);
+    return defaultRouter.any(path, handler, middleware, swaggerMeta, template);
   }
 
   /**
@@ -873,58 +873,39 @@ export class RouteGroup {
     return merged.length > 0 ? merged : undefined;
   }
 
-  get(path: string, handler: RouteHandler, middlewares?: MiddlewareSpec[], meta?: RouteMeta): RouteRef {
+  #add(method: string, path: string, handler: RouteHandler, middlewares?: MiddlewareSpec[], meta?: RouteMeta, template?: string): RouteRef {
     return this.router.addRoute({
-      method: "GET",
+      method,
       pattern: joinGroupPath(this.prefix, path),
       handler,
       middlewares: this.mergeMiddlewares(middlewares),
       meta,
+      template,
     });
   }
 
-  post(path: string, handler: RouteHandler, middlewares?: MiddlewareSpec[], meta?: RouteMeta): RouteRef {
-    return this.router.addRoute({
-      method: "POST",
-      pattern: joinGroupPath(this.prefix, path),
-      handler,
-      middlewares: this.mergeMiddlewares(middlewares),
-      meta,
-    });
+  get(path: string, handler: RouteHandler, middlewares?: MiddlewareSpec[], meta?: RouteMeta, template?: string): RouteRef {
+    return this.#add("GET", path, handler, middlewares, meta, template);
   }
 
-  put(path: string, handler: RouteHandler, middlewares?: MiddlewareSpec[], meta?: RouteMeta): RouteRef {
-    return this.router.addRoute({
-      method: "PUT",
-      pattern: joinGroupPath(this.prefix, path),
-      handler,
-      middlewares: this.mergeMiddlewares(middlewares),
-      meta,
-    });
+  post(path: string, handler: RouteHandler, middlewares?: MiddlewareSpec[], meta?: RouteMeta, template?: string): RouteRef {
+    return this.#add("POST", path, handler, middlewares, meta, template);
   }
 
-  patch(path: string, handler: RouteHandler, middlewares?: MiddlewareSpec[], meta?: RouteMeta): RouteRef {
-    return this.router.addRoute({
-      method: "PATCH",
-      pattern: joinGroupPath(this.prefix, path),
-      handler,
-      middlewares: this.mergeMiddlewares(middlewares),
-      meta,
-    });
+  put(path: string, handler: RouteHandler, middlewares?: MiddlewareSpec[], meta?: RouteMeta, template?: string): RouteRef {
+    return this.#add("PUT", path, handler, middlewares, meta, template);
   }
 
-  delete(path: string, handler: RouteHandler, middlewares?: MiddlewareSpec[], meta?: RouteMeta): RouteRef {
-    return this.router.addRoute({
-      method: "DELETE",
-      pattern: joinGroupPath(this.prefix, path),
-      handler,
-      middlewares: this.mergeMiddlewares(middlewares),
-      meta,
-    });
+  patch(path: string, handler: RouteHandler, middlewares?: MiddlewareSpec[], meta?: RouteMeta, template?: string): RouteRef {
+    return this.#add("PATCH", path, handler, middlewares, meta, template);
   }
 
-  any(path: string, handler: RouteHandler, middlewares?: MiddlewareSpec[], meta?: RouteMeta): RouteRef {
-    return this.router.any(joinGroupPath(this.prefix, path), handler, this.mergeMiddlewares(middlewares), meta);
+  delete(path: string, handler: RouteHandler, middlewares?: MiddlewareSpec[], meta?: RouteMeta, template?: string): RouteRef {
+    return this.#add("DELETE", path, handler, middlewares, meta, template);
+  }
+
+  any(path: string, handler: RouteHandler, middlewares?: MiddlewareSpec[], meta?: RouteMeta, template?: string): RouteRef {
+    return this.router.any(joinGroupPath(this.prefix, path), handler, this.mergeMiddlewares(middlewares), meta, template);
   }
 
   /**
@@ -1063,29 +1044,29 @@ export const defaultRouter: Router =
  *     res.json({ id: req.params.id }, 201);
  *   });
  */
-export function get(path: string, handler: RouteHandler, middlewares?: MiddlewareSpec[], meta?: RouteMeta): RouteRef {
-  return defaultRouter.get(path, handler, middlewares, meta);
+export function get(path: string, handler: RouteHandler, middlewares?: MiddlewareSpec[], meta?: RouteMeta, template?: string): RouteRef {
+  return defaultRouter.get(path, handler, middlewares, meta, template);
 }
 
-export function post(path: string, handler: RouteHandler, middlewares?: MiddlewareSpec[], meta?: RouteMeta): RouteRef {
-  return defaultRouter.post(path, handler, middlewares, meta);
+export function post(path: string, handler: RouteHandler, middlewares?: MiddlewareSpec[], meta?: RouteMeta, template?: string): RouteRef {
+  return defaultRouter.post(path, handler, middlewares, meta, template);
 }
 
-export function put(path: string, handler: RouteHandler, middlewares?: MiddlewareSpec[], meta?: RouteMeta): RouteRef {
-  return defaultRouter.put(path, handler, middlewares, meta);
+export function put(path: string, handler: RouteHandler, middlewares?: MiddlewareSpec[], meta?: RouteMeta, template?: string): RouteRef {
+  return defaultRouter.put(path, handler, middlewares, meta, template);
 }
 
-export function patch(path: string, handler: RouteHandler, middlewares?: MiddlewareSpec[], meta?: RouteMeta): RouteRef {
-  return defaultRouter.patch(path, handler, middlewares, meta);
+export function patch(path: string, handler: RouteHandler, middlewares?: MiddlewareSpec[], meta?: RouteMeta, template?: string): RouteRef {
+  return defaultRouter.patch(path, handler, middlewares, meta, template);
 }
 
 // Named "del" to avoid conflict with the "delete" keyword; also exported as "delete" alias below.
-export function del(path: string, handler: RouteHandler, middlewares?: MiddlewareSpec[], meta?: RouteMeta): RouteRef {
-  return defaultRouter.delete(path, handler, middlewares, meta);
+export function del(path: string, handler: RouteHandler, middlewares?: MiddlewareSpec[], meta?: RouteMeta, template?: string): RouteRef {
+  return defaultRouter.delete(path, handler, middlewares, meta, template);
 }
 
-export function any(path: string, handler: RouteHandler, middlewares?: MiddlewareSpec[], meta?: RouteMeta): RouteRef {
-  return defaultRouter.any(path, handler, middlewares, meta);
+export function any(path: string, handler: RouteHandler, middlewares?: MiddlewareSpec[], meta?: RouteMeta, template?: string): RouteRef {
+  return defaultRouter.any(path, handler, middlewares, meta, template);
 }
 
 export function websocket(path: string, handler: WebSocketRouteHandler, options?: { secured?: boolean }): WsRouteRef {
