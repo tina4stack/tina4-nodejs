@@ -88,16 +88,17 @@ try {
       { headers: { host: "app.example", "x-forwarded-proto": "https" }, socket: { remoteAddress: peer } },
       { send: (b: string) => { body = String(b); }, header: () => undefined, setHeader: () => undefined },
     );
-    return body;
+    // The endpoint address the WSDL publishes (soap:address location).
+    return /<soap:address location="([^"]*)"/.exec(body)?.[1] ?? `no address in: ${body.slice(0, 200)}`;
   };
   delete process.env.TINA4_TRUSTED_PROXIES;
   const plain = wsdlUrl("203.0.113.9");
   assert("forwarded proto from an unlisted peer does not set the wsdl endpoint scheme",
-    plain.includes("http://app.example/probe") && !plain.includes("https://app.example/probe"), plain.slice(0, 200));
+    plain === "http://app.example/probe", plain);
   process.env.TINA4_TRUSTED_PROXIES = "127.0.0.1";
   const proxied = wsdlUrl("127.0.0.1");
   assert("forwarded proto from a listed proxy sets the wsdl endpoint scheme",
-    proxied.includes("https://app.example/probe"), proxied.slice(0, 200));
+    proxied === "https://app.example/probe", proxied);
 } finally {
   if (saved.hsts === undefined) delete process.env.TINA4_HSTS; else process.env.TINA4_HSTS = saved.hsts;
   if (saved.trusted === undefined) delete process.env.TINA4_TRUSTED_PROXIES; else process.env.TINA4_TRUSTED_PROXIES = saved.trusted;
