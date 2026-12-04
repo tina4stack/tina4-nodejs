@@ -24,7 +24,7 @@ import { enforceRouteAuth } from "./authGate.js";
 import { discoverRoutes, discoveryFailure, DiscoveryError, strictDiscover } from "./routeDiscovery.js";
 import {
   takeOverPort,
-  probeBind,
+  portHeldFor,
   isDev as isTakeoverDev,
   noTakeoverOptedOut,
   writePidfile,
@@ -479,8 +479,9 @@ export function killPort(port: number): void {
  * slow start says nothing about the port, so the real bind decides: it used to
  * count as "in use", and a production server on a slow host refused a free port.
  */
-function findAvailablePort(start: number): number {
-  if (probeBind("0.0.0.0", start) === "held") killPort(start);
+export function claimPort(start: number, host: string): number {
+  // The SERVER'S host, not 0.0.0.0 (see portHeldFor).
+  if (portHeldFor(host, start)) killPort(start);
   return start;
 }
 
@@ -2333,7 +2334,7 @@ export async function startServer(config?: Tina4Config): Promise<{
   // it needed to ask for the socket was gone. Cluster mode never served a
   // single request.
   if (!cluster.isWorker) {
-    port = findAvailablePort(port);
+    port = claimPort(port, host);
   }
 
   // Cluster mode for production: fork workers based on CPU count

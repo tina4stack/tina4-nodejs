@@ -35,6 +35,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync, mkdirSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
+import { isIP } from "node:net";
 
 export const TAKEOVER_NOTHING = "nothing";
 export const TAKEOVER_KILLED = "killed";
@@ -168,6 +169,46 @@ export function netstatHolders(netstatOutput: string, port: number): string[] {
   return tokens;
 }
 
+/** The address family of a bind host: 4, 6, or 0 for a name. */
+function familyOf(host: string): 0 | 4 | 6 {
+  if (host === "localhost") return 4;
+  const v = isIP(host.replace(/^\[|\]$/g, ""));
+  return v === 4 ? 4 : v === 6 ? 6 : 0;
+}
+
+function isWildcard(addr: string): boolean {
+  return addr === "0.0.0.0" || addr === "::" || addr === "";
+}
+
+/**
+ * Would binding `host`:`port` collide with a socket already LISTENING there,
+ * by the rules Linux enforces in the kernel? Windows does not: it lets a
+ * listener on 127.0.0.1:P bind beside one on 0.0.0.0:P (and the reverse), so a
+ * stale server kept answering its address while the new one "started" fine.
+ * Read from `netstat -ano` LISTENING rows (local address column).
+ *
+ * Same address -> collide. A wildcard (0.0.0.0 for IPv4, :: for both, since a
+ * Node "::" listener is dual-stack) on either side -> collide within the
+ * family. Two different specific addresses (127.0.0.1 vs 127.0.0.2) coexist.
+ */
+export function netstatListenerOverlaps(netstatOutput: string, host: string, port: number): boolean {
+  const want = host === "localhost" ? "127.0.0.1" : host.replace(/^\[|\]$/g, "");
+  const wantFamily = familyOf(want);
+  for (const line of netstatOutput.split(/\r?\n/)) {
+    const parts = line.trim().split(/\s+/);
+    if (parts.length < 5 || !/^TCP/i.test(parts[0]) || parts[3] !== "LISTENING") continue;
+    const local = parts[1];
+    const sep = local.lastIndexOf(":");
+    if (local.slice(sep + 1) !== String(port)) continue;
+    const addr = local.slice(0, sep).replace(/^\[|\]$/g, "");
+    if (addr === want) return true;
+    const addrFamily = familyOf(addr);
+    if (addr === "::" || want === "::") return true;
+    if ((isWildcard(addr) || isWildcard(want)) && (addrFamily === wantFamily || wantFamily === 0)) return true;
+  }
+  return false;
+}
+
 /** Raw lsof/netstat PID tokens for whatever holds `port`. */
 function portHolders(port: number): string[] {
   if (process.platform === "win32") {
@@ -183,6 +224,29 @@ function portHolders(port: number): string[] {
       .filter(Boolean);
   } catch {
     return [];
+  }
+}
+
+/**
+ * Is `port` held for a server about to bind `host`? Probed on the SERVER'S OWN
+ * host with the same net.listen the server uses: probing 0.0.0.0 whatever the
+ * host refused a free 127.0.0.1:P on Linux whenever anything held P on another
+ * address, and on Windows (which allows a specific bind beside a wildcard one)
+ * missed a stale listener the new server would silently share the port with -
+ * so there the LISTENING table is consulted too.
+ */
+export function portHeldFor(host: string, port: number): boolean {
+  if (probeBind(host, port) === "held") return true;
+  if (process.platform !== "win32") return false;
+  try {
+    return netstatListenerOverlaps(
+      execFileSync("netstat", ["-ano", "-p", "TCP"], { encoding: "utf-8", timeout: 5000 })
+        + execFileSync("netstat", ["-ano", "-p", "TCPv6"], { encoding: "utf-8", timeout: 5000 }),
+      host,
+      port,
+    );
+  } catch {
+    return false; // no netstat: the real bind decides, as before
   }
 }
 
