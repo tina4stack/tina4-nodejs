@@ -96,6 +96,25 @@ export function matchablePath(path: string): string {
     .join("");
 }
 
+/**
+ * Parse a request target into a URL plus the request's absolute URL.
+ *
+ * An origin-form target ("/path?query") is parsed against a fixed origin, never
+ * passed to URL() on its own: URL() reads a leading "//" as the start of a
+ * host, so "//admin/report" became host "admin", path "/report", and matched
+ * the /report route. The path is the path as sent, like the other three
+ * frameworks; the host comes from Host (or a trusted proxy). An absolute-form
+ * target keeps its own authority. Throws on a target URL() cannot read.
+ */
+function parseRequestTarget(target: string, proto: string, host: string): { url: URL; fullUrl: string } {
+  if (!target.startsWith("/")) {
+    const url = new URL(target, `${proto}://${host}`);
+    return { url, fullUrl: url.toString() };
+  }
+  const url = new URL(`http://origin.invalid${target}`);
+  return { url, fullUrl: `${new URL(`${proto}://${host}`).origin}${url.pathname}${url.search}` };
+}
+
 export function createRequest(req: IncomingMessage): Tina4Request {
   const tReq = req as Tina4Request;
   // Construction-only mutable view of the same object — the core wire-derived
@@ -130,16 +149,7 @@ export function createRequest(req: IncomingMessage): Tina4Request {
   let queryString: string;
   let fullUrl: string;
   try {
-    // An origin-form target ("/path?query") is parsed against a fixed origin,
-    // never passed to URL() on its own: URL() reads a leading "//" as the start
-    // of a host, so "//admin/report" became host "admin", path "/report", and
-    // matched the /report route. The path is the path as sent, like the other
-    // three frameworks; the host comes from Host (or a trusted proxy) below.
-    const target = req.url ?? "/";
-    const originForm = target.startsWith("/");
-    const url = originForm
-      ? new URL(`http://origin.invalid${target}`)
-      : new URL(target, `${proto}://${host}`);
+    const { url, fullUrl: absoluteUrl } = parseRequestTarget(req.url ?? "/", proto, host);
     for (const [key, value] of url.searchParams) {
       if (isUnsafeFieldName(key)) continue;
       // Reflect.set, not query[key]=value: the key is already filtered
@@ -150,9 +160,7 @@ export function createRequest(req: IncomingMessage): Tina4Request {
     }
     path = url.pathname;
     queryString = url.search.replace(/^\?/, "");
-    fullUrl = originForm
-      ? `${new URL(`${proto}://${host}`).origin}${url.pathname}${url.search}`
-      : url.toString();
+    fullUrl = absoluteUrl;
   } catch {
     const rawTarget = req.url ?? "/";
     const questionIdx = rawTarget.indexOf("?");
