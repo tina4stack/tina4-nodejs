@@ -8,7 +8,7 @@ https://tina4.com/nodejs/36-releases
 
 ## 3.13.170 - 2026-12-05
 
-### Security-related behaviour changes
+### Hardening and behaviour changes
 
 - **A token always expires.** `getToken(p, secret, 0)` / `getToken(p, 0)` now uses the default lifetime (`TINA4_TOKEN_EXPIRES_IN`, then `TINA4_TOKEN_LIMIT`, then 60 minutes); a lifetime of 0 used to mint a token with no `exp`. A negative lifetime also uses the default, with one warning (it gave a token that had already expired) (#261).
 - **A failed Bearer token is a 401.** When the Bearer token fails verification, the gate answers 401 even if the body token, the session token or a live SSO session would authenticate the request (all three let it through before) (#261).
