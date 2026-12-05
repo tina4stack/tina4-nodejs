@@ -56,7 +56,6 @@
     "packages/core/src/**/*",
     "packages/core/public/**/*",
     "packages/core/templates/**/*",
-    "packages/core/gallery/**/*",
     "packages/orm/src/**/*",
     "packages/swagger/src/**/*",
     "packages/frond/src/**/*",

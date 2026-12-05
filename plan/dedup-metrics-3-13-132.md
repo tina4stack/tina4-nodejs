@@ -19,7 +19,7 @@ Branch: feature/release3.13.132 (no new branch). No push/tag/version bump.
 - [x] #6 frond/src/engine.ts:3214 — 22 lines x3. **UNIFIED** — extracted `collectBlockBody(tokens, start, openTag,
       closeTag, canNest?)`; applied to handleCache/handleSpaceless/handleAutoescape (identical) + handleSetBlock
       (inline-`set` guard via canNest). Net −48 lines; offender + nested 10x4/8x3 sub-clusters gone.
-- [x] DID NOT TOUCH: mongoClient.ts, gallery/*, modelCollection.ts/baseModel.ts.
+- [x] DID NOT TOUCH: mongoClient.ts, gallery/* (removed in 3.13.171), modelCollection.ts/baseModel.ts.
 
 ## Metrics (duplication line, `tina4 metrics --path packages`)
 - BEFORE: `duplication: 104 repeated blocks   1668 lines removable by unifying them`

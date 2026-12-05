@@ -19,7 +19,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  *   1. dev_mode_serves_the_branded_landing_page - TINA4_DEBUG on, no user /
  *      route -> 200 + the branded banner.
  *   2. production_returns_404_and_leaks_nothing - TINA4_DEBUG off -> 404, and
- *      the body carries NO framework version, NO /__dev link, NO gallery (the
+ *      the body carries NO framework version, NO /__dev link, NO demos section (the
  *      SECURITY case - LAND-PROD-DECIDED).
  *   3. a_user_root_route_always_wins - a registered GET / handler wins in
  *      BOTH dev and prod.
@@ -107,7 +107,7 @@ async function main() {
     assert("production_returns_404_and_leaks_nothing: status", r.status === 404, String(r.status));
     assert("production_returns_404_and_leaks_nothing: no banner", !r.body.includes("Tina4NodeJs"));
     assert("production_returns_404_and_leaks_nothing: no dev link", !r.body.includes("/__dev"));
-    assert("production_returns_404_and_leaks_nothing: no gallery", !r.body.includes('id="gallery"'));
+    assert("production_returns_404_and_leaks_nothing: no demos section", !r.body.includes('id="demos"'));
     server.close();
     rmSync(dir, { recursive: true, force: true });
   }

@@ -1,5 +1,9 @@
 # Task: #32 — `tina4-nodejs/orm` subpath unimportable from an installed app (bare `@tina4/*`)
 
+> 3.13.171: the gallery this plan mentions was removed; the demos live in
+> tina4stack/tina4-demos, and `test/packInstall.test.ts` now checks that the package ships
+> no gallery folder instead of deploying one.
+
 ## Goal
 A consumer that installs `tina4-nodejs` from npm can import every documented entrypoint
 (`tina4-nodejs`, `/orm`, `/swagger`, `/frond`) AND deploy any gallery example into their

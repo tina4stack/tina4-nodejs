@@ -143,7 +143,7 @@ This checklist tracks feature parity against the Python reference implementation
 | DevAdmin dashboard | [x] | [x] | `devAdmin.ts` — 2103 lines |
 | DevMailbox | [x] | [x] | `devMailbox.ts` |
 | DevReload (live-reload) | [x] | [x] | `watcher.ts` + server.ts |
-| Gallery (interactive examples) | [x] | [x] | |
+| Demos (moved to tina4stack/tina4-demos in 3.13.171) | n/a | n/a | the framework ships no demo code |
 | Metrics (code analysis) | [ ] | [ ] | Not yet ported from Python |
 | Version check | [x] | [ ] | Needs proxy like Python |
 

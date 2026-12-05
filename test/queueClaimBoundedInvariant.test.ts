@@ -7,33 +7,40 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 */
 
 /**
- * Queue-claim query is bounded — carbonah E003 regression (round 2b).
+ * A bounded claim query runs as written — carbonah E003 regression (round 2b).
  *
- * The gallery queue consume and fail routes claim the next pending message
- * with `db.fetchOne(CLAIM_NEXT_PENDING_SQL, ...)`. Before this fix that SELECT
- * carried an `ORDER BY priority DESC, id ASC` and NO `LIMIT`, so SQLite sorted
- * the WHOLE pending backlog on every consume call before `fetchOne` read a
- * single row — an unbounded query on a hot path. `LIMIT 1` bounds it: one row
- * asked for, one row returned, the SAME row as before.
+ * A database-backed queue claims the next pending message with
+ * `db.fetchOne(CLAIM_NEXT_PENDING_SQL, ...)`: highest priority first, then the
+ * oldest, `LIMIT 1` so the engine hands back one row instead of sorting and
+ * returning the whole pending backlog for `fetchOne` to throw away. The queue
+ * demo in tina4stack/tina4-demos (nodejs/queue) issues this query; it used to
+ * ship in this repo's gallery, which moved out in 3.13.171.
  *
- * This drives the REAL exported constant against a REAL node:sqlite database
- * through the REAL @tina4/orm Database facade — no mocks anywhere. SQLite is
- * the always-available primary engine, so this file never skips.
+ * What the framework owns here is the Database facade the claim runs through,
+ * so that is what this file checks, against a REAL node:sqlite database
+ * through the REAL @tina4/orm facade — no doubles anywhere:
+ *   - fetchOne() returns the FIRST row of the ordered result (the claim);
+ *   - fetchAll() runs the SQL verbatim: the bounded query yields exactly one
+ *     row, the unbounded shape yields the whole backlog (the facade neither
+ *     drops a LIMIT nor adds a cap of its own).
+ * SQLite is the always-available primary engine, so this file never skips.
  *
- * Proven by mutation: strip the `LIMIT 1` from CLAIM_NEXT_PENDING_SQL and the
- * "bounded to a single row" pair goes red, while the "correct top row" data
- * invariant stays green — the bound is a new guarantee, the data is unchanged.
+ * Proven by mutation: make fetchAll() ignore the SQL's LIMIT, cap it at one
+ * row, or make fetchOne() return a later row, and a case below goes red.
  */
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { initDatabase } from "@tina4/orm";
-import { CLAIM_NEXT_PENDING_SQL } from "../packages/core/gallery/queue/src/lib/queueDb.ts";
 import { exitOnceDrained } from "../packages/core/src/server.ts";
 
-// The unbounded shape the routes used to ship — the NEGATIVE control that
-// proves the pending backlog is genuinely larger than one row, so a bounded
-// result of exactly one is a real reduction and not an artefact of the data.
+// The claim query a database-backed queue issues (the tina4-demos queue demo's).
+const CLAIM_NEXT_PENDING_SQL =
+  "SELECT * FROM tina4_queue WHERE topic = ? AND status = 'pending' AND available_at <= ? ORDER BY priority DESC, id ASC LIMIT 1";
+
+// The same query without its bound — the NEGATIVE control that proves the
+// pending backlog is genuinely larger than one row, so a bounded result of
+// exactly one is a real reduction and not an artefact of the data.
 const UNBOUNDED_SQL =
   "SELECT * FROM tina4_queue WHERE topic = ? AND status = 'pending' AND available_at <= ? ORDER BY priority DESC, id ASC";
 
@@ -79,11 +86,11 @@ async function run(): Promise<void> {
     // id 5: priority 9 but already completed                          -> excluded by status
     // id 6: priority 9 but a different topic                          -> excluded by topic
     const rows: [number, string, string, number, string][] = [
-      [1, "gallery-tasks", "a", 0, past],
-      [2, "gallery-tasks", "b", 5, past],
-      [3, "gallery-tasks", "c", 5, past],
-      [4, "gallery-tasks", "d", 9, future],
-      [5, "gallery-tasks", "e", 9, past],
+      [1, "demo-tasks", "a", 0, past],
+      [2, "demo-tasks", "b", 5, past],
+      [3, "demo-tasks", "c", 5, past],
+      [4, "demo-tasks", "d", 9, future],
+      [5, "demo-tasks", "e", 9, past],
       [6, "other-topic", "f", 9, past],
     ];
     for (const [id, topic, data, priority, availableAt] of rows) {
@@ -94,7 +101,7 @@ async function run(): Promise<void> {
       );
     }
 
-    const params = ["gallery-tasks", ts];
+    const params = ["demo-tasks", ts];
 
     // ── data invariant: the bound must NOT change which row is claimed ─────────
     const claimed = await db.fetchOne<{ id: number; data: string; priority: number }>(
@@ -112,13 +119,6 @@ async function run(): Promise<void> {
       `claimed id ${claimed?.id} slipped past the WHERE filter`
     );
 
-    // ── bound guarantee: the shipped query carries LIMIT 1 (mutation gate) ────
-    assert(
-      "the shipped claim query is bounded with LIMIT 1",
-      /\bLIMIT\s+1\b/i.test(CLAIM_NEXT_PENDING_SQL),
-      `CLAIM_NEXT_PENDING_SQL has no LIMIT: ${CLAIM_NEXT_PENDING_SQL}`
-    );
-
     // ── work bound: the engine yields exactly one row, not the whole backlog ──
     // fetchAll runs the SQL VERBATIM (no cap applied), so its row count is what
     // the engine actually produced. The bounded query yields 1; the old
@@ -131,7 +131,7 @@ async function run(): Promise<void> {
       `bounded query returned ${boundedRows.length} rows`
     );
     assert(
-      "the old unbounded shape would materialise the whole pending backlog",
+      "the unbounded shape materialises the whole pending backlog",
       unboundedRows.length === 3,
       `expected 3 pending claimable rows for the topic, got ${unboundedRows.length}`
     );

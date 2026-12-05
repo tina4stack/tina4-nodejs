@@ -109,7 +109,7 @@ extra packages needed.
 | Error overlay | Y | - | - | - | - |
 | Live reload | Y | - | - | - | - |
 | Auto-CRUD generator | Y | - | - | - | - |
-| Gallery / examples | Y | - | - | - | - |
+| Demo apps (tina4-demos repo) | Y | - | - | - | - |
 | AI assistant context | Y | - | - | - | - |
 | Inline testing | Y | - | - | - | - |
 | **ARCHITECTURE** | | | | | |
