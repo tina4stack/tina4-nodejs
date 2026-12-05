@@ -10,9 +10,10 @@ import type { Tina4Request, Tina4Response, Middleware } from "./types.js";
 import { HTTP_OK, HTTP_FORBIDDEN } from "./constants.js";
 import { validToken, getPayload, isIdentityPayload, validateApiKey, bearerFromHeader } from "./auth.js";
 import { Log } from "./logger.js";
+import { currentRateLimitPolicy, isRateLimitProbe, slidingWindowHit, sweepExpired, sweepIntervalMs } from "./rateLimiter.js";
 import { isTruthy } from "./dotenv.js";
 import { defaultRouter, type Router } from "./router.js";
-import { resolveClientIp } from "./trustedProxy.js";
+import { resolveClientIp, isTrustedProxy } from "./trustedProxy.js";
 import { currentCspNonce, resolveCspHeader } from "./csp.js";
 import { getFrond, getFrameworkFrond, wantsJson, negotiatedErrorBody, renderNegotiatedError } from "./response.js";
 
@@ -669,9 +670,9 @@ function applyCorsHeaders(res: Tina4Response, headers: Record<string, string>): 
  * case-insensitively and http:80 / https:443 equal the port-less form. An
  * unparseable Origin (including the opaque "null") is never same-origin.
  *
- * Proxy headers are honoured without a trusted-proxy check on purpose: the
- * answer only decides whether a CORS WARNING is logged, never what the policy
- * grants, so a forged header gains the sender nothing.
+ * The forwarded headers count only when the peer is a proxy listed in
+ * TINA4_TRUSTED_PROXIES, the same rule request.ts applies to the URL; from any
+ * other sender the socket's scheme and the Host header decide.
  */
 export function isSameOriginRequest(req: {
   headers: Record<string, string | string[] | undefined>;
@@ -680,10 +681,13 @@ export function isSameOriginRequest(req: {
   const first = (value: string | string[] | undefined): string | undefined =>
     (Array.isArray(value) ? value[0] : value)?.split(",")[0]?.trim() || undefined;
   const origin = first(req.headers.origin);
-  const host = first(req.headers["x-forwarded-host"]) ?? first(req.headers.host);
+  const socket = req.socket as { encrypted?: boolean; remoteAddress?: string } | undefined;
+  const trusted = isTrustedProxy(socket?.remoteAddress ?? "");
+  const host = (trusted ? first(req.headers["x-forwarded-host"]) : undefined) ?? first(req.headers.host);
   if (!origin || !host) return false;
-  const encrypted = Boolean((req.socket as { encrypted?: boolean } | undefined)?.encrypted);
-  const scheme = (first(req.headers["x-forwarded-proto"]) ?? (encrypted ? "https" : "http")).toLowerCase();
+  const encrypted = Boolean(socket?.encrypted);
+  const forwardedProto = trusted ? first(req.headers["x-forwarded-proto"]) : undefined;
+  const scheme = (forwardedProto ?? (encrypted ? "https" : "http")).toLowerCase();
   try {
     const own = new URL(`${scheme}://${host}`).origin;
     const claimed = new URL(origin).origin;
@@ -796,71 +800,59 @@ export class CorsMiddleware {
  * Class-based rate limiter middleware using the before/after convention.
  * Uses the same sliding-window algorithm as the `rateLimiter()` function.
  *
- * Reads configuration from env vars:
- *   TINA4_RATE_LIMIT  — max requests per window (default 100)
+ * Reads configuration from env vars (read once at startup):
+ *   TINA4_RATE_LIMIT  — max requests per window (default 100; false, 0, no or
+ *                       off switches it off)
  *   TINA4_RATE_WINDOW — window duration in seconds (default 60)
+ * A value that cannot work stops startup (RateLimitConfigError). Health and
+ * readiness probes are never counted.
  *
  * Usage:
  *   Router.use(RateLimiterMiddleware);
+ *   post("/login", handler, [RateLimiterMiddleware]);
+ *
+ * The table is swept once a window.
  */
 export class RateLimiterMiddleware {
-  private static store = new Map<string, { timestamps: number[] }>();
+  private static store = new Map<string, number[]>();
   private static cleanupTimer: ReturnType<typeof setInterval> | null = null;
+  private static cleanupWindowSeconds = 0;
 
-  private static ensureCleanup(windowMs: number): void {
-    if (RateLimiterMiddleware.cleanupTimer) return;
-    RateLimiterMiddleware.cleanupTimer = setInterval(() => {
-      const now = Date.now();
-      const cutoff = now - windowMs;
-      for (const [ip, entry] of RateLimiterMiddleware.store) {
-        entry.timestamps = entry.timestamps.filter((t) => t > cutoff);
-        if (entry.timestamps.length === 0) {
-          RateLimiterMiddleware.store.delete(ip);
-        }
-      }
-    }, 60_000);
+  private static ensureCleanup(windowSeconds: number): void {
+    if (RateLimiterMiddleware.cleanupTimer && RateLimiterMiddleware.cleanupWindowSeconds === windowSeconds) return;
+    if (RateLimiterMiddleware.cleanupTimer) clearInterval(RateLimiterMiddleware.cleanupTimer);
+    RateLimiterMiddleware.cleanupWindowSeconds = windowSeconds;
+    RateLimiterMiddleware.cleanupTimer = setInterval(
+      () => sweepExpired(RateLimiterMiddleware.store, Date.now() - windowSeconds * 1000),
+      sweepIntervalMs(windowSeconds),
+    );
     if (RateLimiterMiddleware.cleanupTimer.unref) {
       RateLimiterMiddleware.cleanupTimer.unref();
     }
   }
 
   static beforeRateLimit(req: Tina4Request, res: Tina4Response): [Tina4Request, Tina4Response] {
-    const limit = process.env.TINA4_RATE_LIMIT
-      ? parseInt(process.env.TINA4_RATE_LIMIT, 10)
-      : 100;
-    const windowSeconds = process.env.TINA4_RATE_WINDOW
-      ? parseInt(process.env.TINA4_RATE_WINDOW, 10)
-      : 60;
-    const windowMs = windowSeconds * 1000;
+    const settings = currentRateLimitPolicy();
+    if (!settings.enabled || isRateLimitProbe(req.path)) return [req, res];
+    const limit = settings.limit;
+    const windowMs = settings.windowSeconds * 1000;
 
-    RateLimiterMiddleware.ensureCleanup(windowMs);
+    RateLimiterMiddleware.ensureCleanup(settings.windowSeconds);
 
     const now = Date.now();
-    const cutoff = now - windowMs;
 
     // Client key. X-Forwarded-For is honoured ONLY when the socket peer is a
     // declared trusted proxy (TINA4_TRUSTED_PROXIES). ADR-0019.
     const ip = resolveClientIp(req.headers, req.socket?.remoteAddress ?? "") || "unknown";
 
-    let entry = RateLimiterMiddleware.store.get(ip);
-    if (!entry) {
-      entry = { timestamps: [] };
-      RateLimiterMiddleware.store.set(ip, entry);
-    }
-
-    entry.timestamps = entry.timestamps.filter((t) => t > cutoff);
-
-    const resetTimestamp = entry.timestamps.length > 0
-      ? Math.ceil((entry.timestamps[0] + windowMs) / 1000)
-      : Math.ceil((now + windowMs) / 1000);
-
-    const remaining = Math.max(0, limit - entry.timestamps.length);
+    const hit = slidingWindowHit(RateLimiterMiddleware.store, ip, limit, windowMs, now);
+    const resetTimestamp = Math.ceil((hit.oldest + windowMs) / 1000);
 
     res.header("X-RateLimit-Limit", String(limit));
-    res.header("X-RateLimit-Remaining", String(Math.max(0, remaining - 1)));
+    res.header("X-RateLimit-Remaining", String(Math.max(0, limit - hit.count)));
     res.header("X-RateLimit-Reset", String(resetTimestamp));
 
-    if (entry.timestamps.length >= limit) {
+    if (!hit.allowed) {
       const retryAfter = Math.max(1, resetTimestamp - Math.ceil(now / 1000));
       res.header("Retry-After", String(retryAfter));
       res.header("X-RateLimit-Remaining", "0");
@@ -872,7 +864,6 @@ export class RateLimiterMiddleware {
       return [req, res];
     }
 
-    entry.timestamps.push(now);
     return [req, res];
   }
 
@@ -881,25 +872,18 @@ export class RateLimiterMiddleware {
    * Returns [allowed, info] matching Python/Ruby API.
    */
   static check(ip: string): [boolean, { limit: number; remaining: number; reset: number; window: number }] {
-    const limit = process.env.TINA4_RATE_LIMIT ? parseInt(process.env.TINA4_RATE_LIMIT, 10) : 100;
-    const windowSeconds = process.env.TINA4_RATE_WINDOW ? parseInt(process.env.TINA4_RATE_WINDOW, 10) : 60;
+    const { limit, windowSeconds } = currentRateLimitPolicy();
     const windowMs = windowSeconds * 1000;
     const now = Date.now();
     const cutoff = now - windowMs;
 
-    let entry = RateLimiterMiddleware.store.get(ip);
-    if (!entry) {
-      entry = { timestamps: [] };
-      RateLimiterMiddleware.store.set(ip, entry);
-    }
-    entry.timestamps = entry.timestamps.filter((t) => t > cutoff);
-
-    const remaining = Math.max(0, limit - entry.timestamps.length);
-    const reset = entry.timestamps.length > 0
-      ? Math.ceil((entry.timestamps[0] + windowMs - now) / 1000)
+    const timestamps = (RateLimiterMiddleware.store.get(ip) ?? []).filter((t) => t > cutoff);
+    const remaining = Math.max(0, limit - timestamps.length);
+    const reset = timestamps.length > 0
+      ? Math.ceil((timestamps[0] + windowMs - now) / 1000)
       : windowSeconds;
 
-    if (entry.timestamps.length >= limit) {
+    if (timestamps.length >= limit) {
       return [false, { limit, remaining: 0, reset, window: windowSeconds }];
     }
 
@@ -1063,19 +1047,21 @@ export class SecurityHeadersMiddleware {
    * Python (request.is_secure_scheme), PHP (Request::isSecureScheme) and Ruby
    * (Request.secure_scheme?): a TLS-terminating proxy forwards plain HTTP with
    * `x-forwarded-proto`, whose FIRST hop is the client-facing scheme; falling
-   * back to the native TLS socket when no such header is present. Its name is
+   * back to the native TLS socket when no such header is present. The header
+   * counts only from a proxy listed in TINA4_TRUSTED_PROXIES. Its name is
    * not before- or after-prefixed, so hook discovery never calls it as a hook.
    */
   private static isSecureRequest(req: Tina4Request): boolean {
-    const xfProto = (req.headers as Record<string, string | string[] | undefined>)[
-      "x-forwarded-proto"
-    ];
+    const socket = req.socket as { encrypted?: boolean; remoteAddress?: string } | undefined;
+    const xfProto = isTrustedProxy(socket?.remoteAddress ?? "")
+      ? (req.headers as Record<string, string | string[] | undefined>)["x-forwarded-proto"]
+      : undefined;
     const firstHop = (Array.isArray(xfProto) ? xfProto[0] : xfProto)
       ?.split(",")[0]
       ?.trim()
       .toLowerCase();
     if (firstHop) return firstHop === "https";
-    return Boolean((req.socket as { encrypted?: boolean } | undefined)?.encrypted);
+    return Boolean(socket?.encrypted);
   }
 }
 

@@ -59,7 +59,7 @@ export { loadEnv, getEnv, requireEnv, hasEnv, allEnv, resetEnv, isTruthy } from 
 export { Env } from "./env.js";
 export { Log, LogConfigurationError, LogArgumentError, LogWriteError } from "./logger.js";
 export { createHealthRoute, createHealthRoutes, healthPath } from "./health.js";
-export { rateLimiter } from "./rateLimiter.js";
+export { rateLimiter, RateLimitConfigError } from "./rateLimiter.js";
 export { isTrustedProxy, trustedProxyNetworks, resolveClientIp, resetTrustedProxyCache } from "./trustedProxy.js";
 export type { RateLimiterConfig } from "./rateLimiter.js";
 export {
