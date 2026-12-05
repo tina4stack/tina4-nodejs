@@ -94,6 +94,13 @@ async function main() {
     const r = await req(port, "/");
     assert("dev_mode_serves_the_branded_landing_page: status", r.status === 200, String(r.status));
     assert("dev_mode_serves_the_branded_landing_page: banner", r.body.includes("Tina4NodeJs"));
+    // Fixture v2 (ADR-0120): a Demos section linking to tina4stack/tina4-demos,
+    // and no gallery - no cards, no Try It deploy control, no gallery call.
+    assert("dev_mode_serves_the_branded_landing_page: demos section", r.body.includes('id="demos"'));
+    assert("dev_mode_serves_the_branded_landing_page: demos link", r.body.includes("https://github.com/tina4stack/tina4-demos"));
+    assert("dev_mode_serves_the_branded_landing_page: no gallery", !r.body.includes('id="gallery"') && !r.body.includes("gallery-card"));
+    assert("dev_mode_serves_the_branded_landing_page: no Try It control", !r.body.toLowerCase().includes("try it"));
+    assert("dev_mode_serves_the_branded_landing_page: no gallery call", !r.body.includes("/__dev/api/gallery"));
     server.close();
     rmSync(dir, { recursive: true, force: true });
   }

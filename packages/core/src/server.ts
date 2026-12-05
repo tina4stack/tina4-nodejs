@@ -804,8 +804,8 @@ export function resolveTemplate(pathname: string, templatesDir: string): string 
   return templateCache.get(cleanPath) ?? null;
 }
 
-// The demos live in their own repository. The landing page links to them and
-// makes no request of its own.
+// ADR-0120: the demos live in their own repository. The landing page links to
+// them and makes no request of its own.
 const DEMOS_REPO_URL = "https://github.com/tina4stack/tina4-demos";
 const DEMOS_URL = `${DEMOS_REPO_URL}/tree/main/nodejs`;
 
