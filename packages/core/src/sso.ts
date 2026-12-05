@@ -24,7 +24,7 @@ type Json = Record<string, any>;
 
 /**
  * A whole number of seconds from 0 to the ceiling: option, else env, else default.
- * TINA4_SSO_CLOCK_SKEW (default 60, at most 300) is the leeway on ID-token exp/nbf;
+ * TINA4_SSO_CLOCK_SKEW (default 60, at most 300) is the leeway on ID-token exp/iat/nbf;
  * TINA4_SSO_JWKS_MAX_AGE (default 3600, at most 86400) is how long fetched signing
  * keys are trusted. Text must be plain ASCII digits.
  */
@@ -63,7 +63,7 @@ export interface SsoOptions {
   postLogoutRedirectUri?: string;
   claimMap?: Record<string, string>;
   timeout?: number;
-  /** Seconds of leeway on ID-token exp/nbf in jwks mode (TINA4_SSO_CLOCK_SKEW, default 60). */
+  /** Seconds of leeway on ID-token exp/iat/nbf (TINA4_SSO_CLOCK_SKEW, default 60). */
   clockSkew?: number;
   /** Seconds fetched signing keys are trusted before the key set is refetched (TINA4_SSO_JWKS_MAX_AGE, default 3600). */
   jwksMaxAge?: number;
@@ -96,7 +96,7 @@ export class Sso {
   /** When (performance.now(), ms) the last discovery failed, and with what. */
   private discoveryFailure: { at: number; error: SsoError } | null = null;
   /** ssoJwks.ts JwksVerifier, created on first use (typed structurally so nothing imports it eagerly). */
-  private jwksVerifier: { verify(token: unknown, nonce?: string): Promise<Json> } | null = null;
+  private jwksVerifier: { verify(token: unknown, nonce?: string, signature?: boolean): Promise<Json> } | null = null;
   private static mountedRouters = new WeakSet<Router>();
 
   constructor(options: SsoOptions = {}) {
@@ -254,11 +254,6 @@ export class Sso {
     return a.length === b.length && timingSafeEqual(a, b);
   }
 
-  private static jwtPayload(token: string): Json {
-    try { return JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString()); }
-    catch { throw new SsoError("provider returned an invalid ID token"); }
-  }
-
   private async introspect(accessToken: string): Promise<Json> {
     const metadata = await this.discover();
     const result = await this.requestJson(metadata.introspection_endpoint, { token: accessToken, token_type_hint: "access_token" }, undefined, true);
@@ -270,16 +265,19 @@ export class Sso {
   }
 
   /**
-   * jwks mode: the ID token's verified claims (ADR-0114, ssoJwks.ts). The verifier
-   * is imported on first use, so an app that never selects jwks never loads it.
+   * The ID token's verified claims, in both modes (ADR-0114, ssoJwks.ts): iss,
+   * aud/azp, exp, iat, sub and (at sign-in) the nonce. jwks mode also checks the
+   * signature against the provider's JWKS; introspection mode leaves the signature
+   * to TLS, as the token comes straight from the token endpoint (OIDC Core
+   * 3.1.3.7). The verifier is imported on first use.
    */
-  private async verifyIdToken(token: unknown, nonce?: string): Promise<Json> {
+  private async verifyIdToken(token: unknown, nonce?: string, signature = true): Promise<Json> {
     if (!this.jwksVerifier) {
       const { JwksVerifier } = await import("./ssoJwks.js");
       this.jwksVerifier = new JwksVerifier(this.issuer, this.clientId, this.clockSkew,
         async () => this.requestJson((await this.discover()).jwks_uri), this.jwksMaxAge);
     }
-    return this.jwksVerifier.verify(token, nonce);
+    return this.jwksVerifier.verify(token, nonce, signature);
   }
 
   /**
@@ -292,6 +290,17 @@ export class Sso {
     const info = await this.requestJson(metadata.userinfo_endpoint, undefined, accessToken);
     if (claims.sub !== undefined && info.sub !== claims.sub) throw new SsoError("OIDC UserInfo subject does not match the verified token");
     return { ...claims, ...info };
+  }
+
+  /**
+   * The introspected identity must be the ID token's subject (OIDC Core 3.1.3.7).
+   * An introspection answer without a sub (RFC 7662 makes it optional) takes the
+   * ID token's, so UserInfo is then checked against the verified subject.
+   */
+  private static introspectedSubject(claims: Json, idClaims: Json): Json {
+    if (claims.sub === undefined || claims.sub === null) return { ...claims, sub: idClaims.sub };
+    if (claims.sub !== idClaims.sub) throw new SsoError("OIDC ID token subject does not match the introspected token");
+    return claims;
   }
 
   /** jwks mode: verify a returned ID token (no nonce) for the same subject, else keep the identity. */
@@ -328,8 +337,10 @@ export class Sso {
     const session = this.session(requestOrSession);
     const values = query ?? requestOrSession?.query ?? {};
     const pending = session?.get(Sso.PENDING_KEY) as Json | undefined;
-    session?.delete(Sso.PENDING_KEY);
+    // Compare first, consume after: a callback with a wrong state is refused and
+    // leaves the sign-in in progress alone; only the matching one uses it up.
     if (!pending || !values.code || !Sso.equal(values.state, pending.state)) throw new SsoError("OIDC callback state is invalid or already consumed");
+    session!.delete(Sso.PENDING_KEY);
     if (Math.floor(Date.now() / 1000) - Number(pending.created_at ?? 0) > 600) throw new SsoError("OIDC callback state has expired");
     const metadata = await this.discover();
     const tokens = await this.requestJson(metadata.token_endpoint, {
@@ -337,14 +348,9 @@ export class Sso {
       client_id: this.clientId, code_verifier: pending.verifier,
     }, undefined, Boolean(this.clientSecret));
     if (!tokens.access_token || !tokens.id_token) throw new SsoError("OIDC token response is incomplete");
-    let claims: Json;
-    if (this.verify === "jwks") {
-      claims = await this.withUserinfo(await this.verifyIdToken(tokens.id_token, String(pending.nonce ?? "")), tokens.access_token, metadata);
-    } else {
-      claims = await this.introspect(tokens.access_token);
-      if (!Sso.equal(Sso.jwtPayload(tokens.id_token).nonce, pending.nonce)) throw new SsoError("OIDC ID token nonce mismatch");
-      claims = await this.withUserinfo(claims, tokens.access_token, metadata);
-    }
+    let claims = await this.verifyIdToken(tokens.id_token, String(pending.nonce ?? ""), this.verify === "jwks");
+    if (this.verify === "introspection") claims = Sso.introspectedSubject(await this.introspect(tokens.access_token), claims);
+    claims = await this.withUserinfo(claims, tokens.access_token, metadata);
     const identity = this.normalize(claims);
     session!.regenerate();
     session!.set(Sso.SESSION_KEY, {
@@ -373,7 +379,9 @@ export class Sso {
       if (this.verify === "jwks") {
         identity = await this.refreshedIdentity(stored, tokens, metadata);
       } else {
-        identity = this.normalize(await this.withUserinfo(await this.introspect(tokens.access_token), tokens.access_token, metadata));
+        let claims = await this.introspect(tokens.access_token);
+        if (tokens.id_token) claims = Sso.introspectedSubject(claims, await this.verifyIdToken(tokens.id_token, undefined, false));
+        identity = this.normalize(await this.withUserinfo(claims, tokens.access_token, metadata));
       }
       session!.set(Sso.SESSION_KEY, { ...stored, identity, access_token: tokens.access_token,
         refresh_token: tokens.refresh_token ?? stored.refresh_token, id_token: tokens.id_token ?? stored.id_token,
@@ -382,13 +390,22 @@ export class Sso {
     } catch (error) { session?.delete(Sso.SESSION_KEY); throw error; }
   }
 
+  /**
+   * End the local session, whatever state the SSO identity is in, then hand off.
+   * The session (and the provider tokens in it) is destroyed first and always.
+   * The provider is told an ABSOLUTE return address: TINA4_SSO_POST_LOGOUT_REDIRECT_URI
+   * when set, else the safe local path on the redirect URI's origin.
+   */
   async logout(requestOrSession: any, returnTo = "/"): Promise<string> {
     const session = this.session(requestOrSession);
     const stored = session?.get(Sso.SESSION_KEY) as Json | undefined;
     session?.destroy();
-    const endpoint = (await this.discover()).end_session_endpoint;
-    const target = this.postLogoutRedirectUri ?? Sso.safeReturn(returnTo);
-    if (!endpoint) return target;
+    const local = Sso.safeReturn(returnTo);
+    let endpoint: string | undefined;
+    try { endpoint = (await this.discover()).end_session_endpoint; }
+    catch (error) { if (!(error instanceof SsoError)) throw error; }
+    if (!endpoint) return this.postLogoutRedirectUri ?? local;
+    const target = this.postLogoutRedirectUri ?? `${new URL(this.redirectUri).origin}${local}`;
     const params = new URLSearchParams({ post_logout_redirect_uri: target, client_id: this.clientId });
     if (stored?.id_token) params.set("id_token_hint", stored.id_token);
     return `${endpoint}?${params}`;
@@ -430,7 +447,9 @@ export class Sso {
         return res.error("SSO_CALLBACK_FAILED", message, 400);
       }
     });
-    router.post("/auth/logout", async (req, res) => res.redirect(await sso.logout(req, (req.query as any)?.return_to ?? "/")));
+    // Public on purpose: signing out must work once the provider's token lifetime
+    // has passed, which is exactly when the gate stops counting the identity.
+    router.post("/auth/logout", async (req, res) => res.redirect(await sso.logout(req, (req.query as any)?.return_to ?? "/"))).noAuth();
     Sso.mountedRouters.add(router);
     return true;
   }
