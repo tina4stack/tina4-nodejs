@@ -50,6 +50,7 @@ import type { ModelDefinition } from "../packages/orm/src/types.ts";
 import { freePort } from "./freePort.ts";
 
 import { TSX_CLI, moduleUrl, killProcessTree } from "./_portableSpawn.ts";
+import { removeDirRetrying } from "./_tempDir.ts";
 const __dirname = import.meta.dirname;
 const REPO = resolve(__dirname, "..");
 const FRAMEWORK_PUBLIC = resolve(REPO, "packages", "core", "public");
@@ -165,9 +166,9 @@ afterAll(async () => {
   }
   children.length = 0;
   await sleep(200);
-  // maxRetries: a just-killed child's file handles are released a moment AFTER
-  // taskkill returns on Windows (EPERM meanwhile); rmSync retries EPERM/EBUSY.
-  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true, maxRetries: 50, retryDelay: 200 });
+  // A just-killed child's file handles are released a moment AFTER
+  // taskkill returns on Windows (EPERM meanwhile); removeDirRetrying retries EPERM/EBUSY.
+  for (const dir of dirs.splice(0)) removeDirRetrying(dir);
 });
 
 // ── Generator-only helpers ────────────────────────────────────────────────────

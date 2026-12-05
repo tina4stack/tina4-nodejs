@@ -34,6 +34,7 @@ import {
 import { freePort } from "./freePort.ts";
 import { killProcessTree } from "./_portableSpawn.ts";
 import { exitOnceDrained } from "../packages/core/src/server.ts";
+import { removeDirRetrying } from "./_tempDir.ts";
 
 const repoRoot = join(import.meta.dirname, "..");
 const tsxLoader = pathToFileURL(join(repoRoot, "node_modules/tsx/dist/loader.mjs")).href;
@@ -176,7 +177,7 @@ async function main(): Promise<void> {
     reap();
     for (const holder of held) holder.close();
     await sleep(200);
-    for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+    for (const dir of dirs) removeDirRetrying(dir);
   }
 
   console.log(`\n  Results: \x1b[32m${pass} passed\x1b[0m, \x1b[31m${fail} failed\x1b[0m`);

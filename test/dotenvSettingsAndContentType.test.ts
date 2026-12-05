@@ -34,6 +34,7 @@ import { DEFAULT_MAX_UPLOAD_SIZE, maxUploadSize } from "../packages/core/src/req
 
 import { TSX_CLI, moduleUrl, killProcessTree } from "./_portableSpawn.ts";
 import { exitOnceDrained } from "../packages/core/src/server.ts";
+import { removeDirRetrying } from "./_tempDir.ts";
 const REPO = resolve(import.meta.dirname, "..");
 const UPLOAD_LIMIT = 1000;
 const DOTENV_HEALTH_PATH = "/healthz-from-dotenv";
@@ -137,7 +138,7 @@ function reap(): void {
     }
   }
   child = null;
-  if (root) rmSync(root, { recursive: true, force: true });
+  if (root) removeDirRetrying(root);
 }
 
 /** One real request; returns the status and EVERY Content-Type header line. */

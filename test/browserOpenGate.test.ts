@@ -28,6 +28,7 @@ import { delimiter, join, resolve } from "node:path";
 import net from "node:net";
 
 import { TSX_CLI, moduleUrl, killProcessTree } from "./_portableSpawn.ts";
+import { removeDirRetrying } from "./_tempDir.ts";
 const REPO = resolve(import.meta.dirname, "..");
 // Written out, not imported, so the test does not trust the code it checks.
 const CI_VARIABLES = ["CI", "CONTINUOUS_INTEGRATION", "GITHUB_ACTIONS", "GITLAB_CI", "BUILDKITE", "JENKINS_URL", "TF_BUILD", "TEAMCITY_VERSION"];
@@ -48,9 +49,9 @@ afterEach(() => {
     } catch {
       /* already gone */
     }
-    // maxRetries: a just-killed child's handles are released a moment after
-    // taskkill returns on Windows (EPERM meanwhile); rmSync retries EPERM/EBUSY.
-    rmSync(root, { recursive: true, force: true, maxRetries: 50, retryDelay: 200 });
+    // A just-killed child's handles are released a moment after
+    // taskkill returns on Windows (EPERM meanwhile); removeDirRetrying retries EPERM/EBUSY.
+    removeDirRetrying(root);
   }
 });
 
