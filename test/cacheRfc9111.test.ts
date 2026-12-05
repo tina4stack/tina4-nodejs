@@ -125,7 +125,9 @@ async function main() {
       responseHeaders: { "Cache-Control": "public, max-age=60" },
     });
     const second = await roundTrip(mw, "/api/rates", {
-      headers: { authorization: "Bearer other" },
+      // Since the ADR-0020 rule 1 amendment (2026-12-05) the entry is served to
+      // the same credential only.
+      headers: { authorization: "Bearer any" },
       body: '{"usd":"recomputed"}',
     });
 
