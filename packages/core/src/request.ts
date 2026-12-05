@@ -276,7 +276,13 @@ async function parseBody(req: Tina4Request): Promise<void> {
   } else if (contentType.includes("application/json")) {
     const str = raw.toString("utf-8");
     try {
-      req.body = JSON.parse(str);
+      const parsed = JSON.parse(str);
+      // An escaped half of a surrogate pair (a high one with no low one after
+      // it, or a low one alone) holds no valid text, so the body is read as
+      // malformed JSON - the raw string - as in the other three frameworks,
+      // instead of a value that becomes U+FFFD wherever it is encoded. Only an
+      // escape can produce one, hence the cheap check first.
+      req.body = str.includes("\\u") && hasUnpairedSurrogate(parsed) ? str : parsed;
     } catch {
       req.body = str;
     }
@@ -285,6 +291,30 @@ async function parseBody(req: Tina4Request): Promise<void> {
   } else {
     req.body = raw.toString("utf-8");
   }
+}
+
+const UNPAIRED_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+/**
+ * True when a string (or object key) in a parsed JSON value holds an unpaired
+ * surrogate. Iterative, so a deeply nested body cannot exhaust the stack.
+ */
+function hasUnpairedSurrogate(value: unknown): boolean {
+  const stack: unknown[] = [value];
+  while (stack.length) {
+    const item = stack.pop();
+    if (typeof item === "string") {
+      if (UNPAIRED_SURROGATE.test(item)) return true;
+    } else if (Array.isArray(item)) {
+      for (const entry of item) stack.push(entry);
+    } else if (item && typeof item === "object") {
+      for (const [key, entry] of Object.entries(item)) {
+        if (UNPAIRED_SURROGATE.test(key)) return true;
+        stack.push(entry);
+      }
+    }
+  }
+  return false;
 }
 
 /**

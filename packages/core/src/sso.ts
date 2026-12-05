@@ -9,21 +9,30 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 /** Provider-neutral, configuration-first OpenID Connect SSO. */
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { Router } from "./router.js";
+import { Log } from "./logger.js";
 
 export class SsoError extends Error {}
+
+/**
+ * The provider's discovery document could not be fetched (network, HTTP or a
+ * body that is not a JSON object). Not a configuration error: the SSO routes
+ * answer 503 SSO_PROVIDER_UNAVAILABLE and the fetch is retried later.
+ */
+export class SsoProviderUnavailable extends SsoError {}
 
 type Json = Record<string, any>;
 
 /**
- * A non-negative integer number of seconds: option, else env, else default.
- * TINA4_SSO_CLOCK_SKEW (default 60) is the leeway on ID-token exp/iat/nbf;
- * TINA4_SSO_JWKS_MAX_AGE (default 3600) is how long fetched signing keys are trusted.
+ * A whole number of seconds from 0 to the ceiling: option, else env, else default.
+ * TINA4_SSO_CLOCK_SKEW (default 60, at most 300) is the leeway on ID-token exp/iat/nbf;
+ * TINA4_SSO_JWKS_MAX_AGE (default 3600, at most 86400) is how long fetched signing
+ * keys are trusted. Text must be plain ASCII digits.
  */
-function seconds(value: unknown, name: string, fallback: number): number {
+function seconds(value: unknown, name: string, fallback: number, ceiling: number): number {
   const raw = value ?? process.env[name] ?? fallback;
-  const parsed = typeof raw === "string" && /^\s*\d+\s*$/.test(raw) ? Number(raw) : raw;
-  if (typeof parsed !== "number" || !Number.isInteger(parsed) || parsed < 0) {
-    throw new SsoError(`${name} must be a non-negative integer`);
+  const parsed = typeof raw === "string" ? (/^\s*[0-9]+\s*$/.test(raw) ? Number(raw) : NaN) : raw;
+  if (typeof parsed !== "number" || !Number.isInteger(parsed) || parsed < 0 || parsed > ceiling) {
+    throw new SsoError(`${name} must be a whole number of seconds from 0 to ${ceiling}`);
   }
   return parsed;
 }
@@ -63,6 +72,15 @@ export interface SsoOptions {
 export class Sso {
   static readonly PENDING_KEY = "_tina4_sso_pending";
   static readonly SESSION_KEY = "_tina4_sso";
+  /**
+   * Ceilings for the two time settings: a larger leeway would switch the ID
+   * token's expiry check off, and keys trusted longer than a day would keep a
+   * key the provider removed working long after it was withdrawn.
+   */
+  static readonly MAX_CLOCK_SKEW = 300;
+  static readonly MAX_JWKS_MAX_AGE = 86400;
+  /** After a failed discovery fetch the next one waits this long. */
+  static readonly DISCOVERY_RETRY_SECONDS = 60;
   readonly issuer: string;
   readonly clientId: string;
   readonly clientSecret?: string;
@@ -75,6 +93,8 @@ export class Sso {
   readonly clockSkew: number;
   readonly jwksMaxAge: number;
   private metadata: Json = {};
+  /** When (performance.now(), ms) the last discovery failed, and with what. */
+  private discoveryFailure: { at: number; error: SsoError } | null = null;
   /** ssoJwks.ts JwksVerifier, created on first use (typed structurally so nothing imports it eagerly). */
   private jwksVerifier: { verify(token: unknown, nonce?: string, signature?: boolean): Promise<Json> } | null = null;
   private static mountedRouters = new WeakSet<Router>();
@@ -89,8 +109,8 @@ export class Sso {
     this.postLogoutRedirectUri = options.postLogoutRedirectUri ?? process.env.TINA4_SSO_POST_LOGOUT_REDIRECT_URI;
     this.claimMap = options.claimMap ?? this.jsonEnv("TINA4_SSO_CLAIM_MAP", {});
     this.timeout = options.timeout ?? 10_000;
-    this.clockSkew = seconds(options.clockSkew, "TINA4_SSO_CLOCK_SKEW", 60);
-    this.jwksMaxAge = seconds(options.jwksMaxAge, "TINA4_SSO_JWKS_MAX_AGE", 3600);
+    this.clockSkew = seconds(options.clockSkew, "TINA4_SSO_CLOCK_SKEW", 60, Sso.MAX_CLOCK_SKEW);
+    this.jwksMaxAge = seconds(options.jwksMaxAge, "TINA4_SSO_JWKS_MAX_AGE", 3600, Sso.MAX_JWKS_MAX_AGE);
     this.validateConfig();
   }
 
@@ -158,9 +178,44 @@ export class Sso {
     } finally { clearTimeout(timer); }
   }
 
+  /**
+   * The provider's validated discovery document, fetched on first use and cached.
+   * A fetch that fails throws SsoProviderUnavailable; a document that is wrong
+   * (another issuer, a missing or insecure endpoint) throws SsoError. Either way
+   * the next fetch waits DISCOVERY_RETRY_SECONDS (force skips the wait).
+   */
   async discover(force = false): Promise<Json> {
     if (Object.keys(this.metadata).length && !force) return { ...this.metadata };
-    const result = await this.requestJson(`${this.issuer}/.well-known/openid-configuration`);
+    const failure = this.discoveryFailure;
+    if (failure && !force && performance.now() - failure.at < Sso.DISCOVERY_RETRY_SECONDS * 1000) {
+      const Kind = failure.error instanceof SsoProviderUnavailable ? SsoProviderUnavailable : SsoError;
+      throw new Kind(failure.error.message);
+    }
+    let result: Json;
+    try {
+      result = await this.discoverDocument();
+    } catch (error) {
+      if (error instanceof SsoError) this.discoveryFailure = { at: performance.now(), error };
+      throw error;
+    }
+    this.discoveryFailure = null;
+    this.metadata = result;
+    return { ...result };
+  }
+
+  /** Forget a failed discovery, so the next use fetches at once. */
+  clearDiscoveryFailure(): void {
+    this.discoveryFailure = null;
+  }
+
+  private async discoverDocument(): Promise<Json> {
+    let result: Json;
+    try {
+      result = await this.requestJson(`${this.issuer}/.well-known/openid-configuration`);
+    } catch (error) {
+      if (error instanceof SsoError) throw new SsoProviderUnavailable("OIDC provider is unavailable");
+      throw error;
+    }
     if (result.issuer !== this.issuer) throw new SsoError("OIDC discovery issuer does not exactly match configuration");
     const required = ["authorization_endpoint", "token_endpoint"];
     required.push(this.verify === "introspection" ? "introspection_endpoint" : "jwks_uri");
@@ -168,8 +223,7 @@ export class Sso {
       if (!result[key]) throw new SsoError(`OIDC discovery is missing ${key}`);
       Sso.secureUrl(result[key], key);
     }
-    this.metadata = result;
-    return { ...result };
+    return result;
   }
 
   static safeReturn(value?: string): string {
@@ -364,11 +418,31 @@ export class Sso {
       .map((route) => `${route.method} ${route.pattern}`)
       .filter((route) => owned.has(route));
     if (collisions.length) throw new SsoError(`SSO route collision: ${collisions.join(", ")}`);
-    const sso = await Sso.fromIssuer();
-    router.get("/auth/login", async (req, res) => res.redirect(await sso.login(req, (req.query as any)?.return_to ?? "/")));
+    // Configuration errors fail here. Discovery is tried once: a wrong document
+    // stops the start-up, but a provider that cannot be reached only logs a
+    // warning - the application serves, ordinary routes never need the
+    // provider, and the SSO routes fetch discovery when they are first used.
+    const sso = new Sso();
+    try {
+      await sso.discover();
+    } catch (error) {
+      if (!(error instanceof SsoProviderUnavailable)) throw error;
+      sso.clearDiscoveryFailure();
+      Log.warning("SSO: the identity provider could not be reached at start-up; serving anyway, "
+        + "and the SSO routes will fetch its discovery document when first used");
+    }
+    const unavailable = (res: any) => res.error("SSO_PROVIDER_UNAVAILABLE", "The identity provider could not be reached", 503);
+    router.get("/auth/login", async (req, res) => {
+      try { return res.redirect(await sso.login(req, (req.query as any)?.return_to ?? "/")); }
+      catch (error) {
+        if (error instanceof SsoProviderUnavailable) return unavailable(res);
+        throw error;
+      }
+    });
     router.get("/auth/callback", async (req, res) => {
       try { return res.redirect((await sso.callback(req)).return_to); }
       catch (error) {
+        if (error instanceof SsoProviderUnavailable) return unavailable(res);
         const message = error instanceof SsoError ? error.message : "OIDC callback failed";
         return res.error("SSO_CALLBACK_FAILED", message, 400);
       }
