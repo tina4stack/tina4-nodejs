@@ -30,7 +30,8 @@ type Json = Record<string, any>;
  */
 function seconds(value: unknown, name: string, fallback: number, ceiling: number): number {
   const raw = value ?? process.env[name] ?? fallback;
-  const parsed = typeof raw === "string" ? (/^\s*[0-9]+\s*$/.test(raw) ? Number(raw) : NaN) : raw;
+  // ASCII digits only, nothing around them: " 60" fails (ADR-0114 addendum).
+  const parsed = typeof raw === "string" ? (/^[0-9]+$/.test(raw) ? Number(raw) : NaN) : raw;
   if (typeof parsed !== "number" || !Number.isInteger(parsed) || parsed < 0 || parsed > ceiling) {
     throw new SsoError(`${name} must be a whole number of seconds from 0 to ${ceiling}`);
   }

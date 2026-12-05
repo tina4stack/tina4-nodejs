@@ -46,7 +46,7 @@ check("the ceilings are 300 and 86400", Sso.MAX_CLOCK_SKEW === 300 && Sso.MAX_JW
 
 for (const [name, option, ceiling] of SETTINGS) {
   for (const value of [String(ceiling + 1), "99999999999999999999", "-1", "+60", "6_0", "60s", "1e3",
-    "６０", "٦٠", ""]) {
+    "６０", "٦٠", "", " 60", "60 ", " 45 "]) {
     process.env[name] = value;
     const fromEnv = refusal(() => new Sso(BASE));
     delete process.env[name];
@@ -56,7 +56,7 @@ for (const [name, option, ceiling] of SETTINGS) {
   }
   const above = refusal(() => new Sso({ ...BASE, [option]: ceiling + 1 }));
   check(`an argument above the ceiling of ${name} fails configuration`, above.includes(name), above);
-  for (const [text, expected] of [["0", 0], [" 45 ", 45], [String(ceiling), ceiling]] as Array<[string, number]>) {
+  for (const [text, expected] of [["0", 0], ["45", 45], [String(ceiling), ceiling]] as Array<[string, number]>) {
     process.env[name] = text;
     const fromEnv = new Sso(BASE)[option];
     delete process.env[name];

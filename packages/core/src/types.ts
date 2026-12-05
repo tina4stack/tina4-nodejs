@@ -22,6 +22,10 @@ export interface Tina4Session {
   delete(key: string): void;
   clear(): void;
   save(): void;
+  /** Carry the data to a new session id (call it at sign-in). Null when the session already ended. */
+  regenerate(): string | null;
+  /** End the session: its stored data is removed and the cookie expired (call it at sign-out). */
+  destroy(): void;
   readonly id: string;
 }
 
