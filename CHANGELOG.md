@@ -10,6 +10,8 @@ https://tina4.com/nodejs/36-releases
 
 ### Changed
 
+- A connect failure the database driver itself calls a timeout ("timeout expired", "timed out") is now reported as the Tina4 connect-timeout error naming `TINA4_DATABASE_CONNECT_TIMEOUT`, even when it arrives before the bound (libpq times itself on the wall clock). PHP already did this; the driver's error is kept as the cause.
+- The database connect-timeout decision (already monotonic only) is the pure `connectTimeoutError(host, port, elapsedMs, budgetMs, cause)`, the same rule and clock as Python, PHP and Ruby. No behaviour change.
 - A route parameter never carries a `..` segment: `/files/..`, `/files/%2e%2e` and `/files/a%2F..` now get 404 instead of reaching a `/files/{name}` route with `..` in the parameter (same in all four frameworks).
 - A route matches through one trailing slash, as in Python, PHP and Ruby: `/users/` reaches a `/users` route (it got 404). Two or more trailing slashes still get 404.
 - The request path is the path as sent: dot segments are no longer resolved, so `/x/../users` gets 404 (it reached `/users`).

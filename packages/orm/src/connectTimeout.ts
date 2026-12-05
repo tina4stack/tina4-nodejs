@@ -98,12 +98,14 @@ export function connectTimeoutMillis(): number | null {
 /**
  * Clock slack when deciding whether a failed connect was OUR bound expiring.
  *
- * THE DECISION IS MADE BY ELAPSED TIME, NEVER BY MATCHING THE DRIVER'S TEXT.
- * The four clients word an expiry four different ways - pg `timeout expired`,
- * mysql2 `connect ETIMEDOUT`, tedious `Failed to connect to ... in 2000ms`,
- * Mongo `Server selection timed out after 2000 ms` - and a marker table would
- * drift the moment any of them reworded, then MISS. A missed timeout is the
- * whole defect this file exists to prevent, so nothing here reads the message.
+ * THE DECISION IS MADE BY ELAPSED TIME FIRST. The four clients word an expiry
+ * four different ways - pg `timeout expired`, mysql2 `connect ETIMEDOUT`,
+ * tedious `Failed to connect to ... in 2000ms`, Mongo `Server selection timed
+ * out after 2000 ms` - so a marker table alone would drift and MISS. Elapsed
+ * time catches every one; on top of it, a driver failure that SAYS "timeout
+ * expired" or "timed out" counts even inside the bound (connectTimeoutError),
+ * the same rule as Python, PHP and Ruby, because a driver timing itself on
+ * the wall clock can give up before our monotonic reading arrives.
  *
  * WHY 50ms, AND WHY NOT ZERO. Python and PHP use no tolerance at all, PHP having
  * measured its four C clients OVERSHOOTING their deadline by ~3ms at a 3s bound -
@@ -196,6 +198,40 @@ function connectTimedOutError(
   );
 }
 
+/** A driver's own words for an expiry. The same pattern in all four frameworks (PHP ConnectTimeoutTrait). */
+const DRIVER_TIMEOUT_TEXT = /\b(?:timed\s+out|timeout(?:\s+expired)?)\b/i;
+
+/** Whether the driver's own failure calls itself a timeout ("timeout expired", "timed out"). */
+function driverSaidTimeout(cause: unknown): boolean {
+  if (cause === undefined || cause === null) return false;
+  return DRIVER_TIMEOUT_TEXT.test(cause instanceof Error ? cause.message : String(cause));
+}
+
+/**
+ * The error a failed connect becomes, or null when it was not a timeout.
+ *
+ * Decided and reported on MONOTONIC time only (`performance.now()`), the same
+ * clock as Python, PHP and Ruby: a connect that took at least the budget (less
+ * CONNECT_TIMEOUT_TOLERANCE_MS) is a timeout, and the message states that
+ * monotonic duration. A wall-clock step during the connect (NTP, a resumed VM,
+ * WSL2, Docker Desktop) can neither make a fast failure a timeout nor change
+ * the duration reported. A failure the DRIVER calls a timeout ("timeout
+ * expired", "timed out") is a timeout too, even inside the bound, so the caller
+ * gets the Tina4 message naming the variable (the same rule as Python, PHP and
+ * Ruby). Pure: it reads no clock, so every case is testable with plain numbers.
+ */
+export function connectTimeoutError(
+  host: string,
+  port: number | string,
+  elapsedMs: number,
+  budgetMs: number | null,
+  cause?: unknown,
+): Error | null {
+  if (budgetMs === null) return null;
+  if (elapsedMs < budgetMs - CONNECT_TIMEOUT_TOLERANCE_MS && !driverSaidTimeout(cause)) return null;
+  return connectTimedOutError(host, port, elapsedMs, budgetMs, cause);
+}
+
 /**
  * Bound a driver connect, and name the bound when it expires.
  *
@@ -259,14 +295,9 @@ export function withConnectTimeout<T>(
         // caller left to reach. Attaching this handler is what keeps it from
         // surfacing as an unhandled rejection.
         if (expired) return;
-        const elapsed = elapsedMs();
         // Faster than the bound is a REAL error - a refused connection, bad
         // credentials, an unknown database - and is re-thrown untouched.
-        reject(
-          elapsed < budgetMs - CONNECT_TIMEOUT_TOLERANCE_MS
-            ? failure
-            : connectTimedOutError(host, port, elapsed, budgetMs, failure),
-        );
+        reject(connectTimeoutError(host, port, elapsedMs(), budgetMs, failure) ?? failure);
       },
     );
   });
