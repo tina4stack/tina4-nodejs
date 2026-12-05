@@ -1823,6 +1823,47 @@ function varyMatches(entry: CacheEntry, req: { headers?: Record<string, unknown>
   return vary.every((field) => requestHeader(req, field) === recorded[field]);
 }
 
+/** The request shape the credential helpers read. */
+type CredentialCarrier = {
+  headers?: Record<string, unknown>;
+  session?: { get?: (key: string) => unknown; getSessionId?: () => string | null };
+};
+
+/**
+ * A hash of the credentials a request carries, or null for an anonymous one.
+ *
+ * ADR-0020 rule 1 (amended 2026-12-05): a stored response to a request that
+ * carried credentials is only ever served to that same credential. The
+ * credentials are the Authorization header (a Bearer token or the API key) and
+ * a session that holds an authenticated identity: a live SSO identity or a login
+ * token, the same two session slots the auth gate reads. Only this SHA-256
+ * digest enters the cache key, never the raw value. A cookie whose session holds
+ * neither is anonymous, and its responses keep the old rules.
+ */
+function credentialHash(req: CredentialCarrier): string | null {
+  const parts: string[] = [];
+  const authorization = requestHeader(req, "authorization");
+  if (authorization !== undefined) parts.push(`authorization\0${authorization}`);
+  const session = req?.session;
+  if (session?.get && (session.get("_tina4_sso") || session.get("token"))) {
+    const sessionId = session.getSessionId?.();
+    if (sessionId) parts.push(`session\0${sessionId}`);
+  }
+  if (parts.length === 0) return null;
+  return crypto.createHash("sha256").update(`tina4-response-cache\0${parts.join("\0")}`, "utf8").digest("hex");
+}
+
+/**
+ * The key a response to this request is stored under: the URL key for an
+ * anonymous request; for one with credentials, the URL key plus a hash of those
+ * credentials, so the entry can only be found again by a request carrying the
+ * same ones.
+ */
+function storedKey(cacheKey: string, req: CredentialCarrier): string {
+  const credential = credentialHash(req);
+  return credential === null ? cacheKey : `${cacheKey}#credential=${credential}`;
+}
+
 export function responseCache(config?: ResponseCacheConfig): Middleware {
   const ttl = config?.ttl
     ?? (process.env.TINA4_CACHE_TTL ? parseInt(process.env.TINA4_CACHE_TTL, 10) : 60);
@@ -1842,10 +1883,21 @@ export function responseCache(config?: ResponseCacheConfig): Middleware {
 
     const backend = await _getResponseBackend(config);
     const cacheKey = `response:GET:${req.url}`;
-    const cached = (await backend.get(cacheKey)) as CacheEntry | undefined;
+    // A caller with credentials reads its own entry first. An entry stored for
+    // an anonymous request is public by construction and is still served to it
+    // (ADR-0020 rule 1); an entry stored for one credential is never served to
+    // anyone else, because no other caller can build its key.
+    const keys = credentialHash(req as any) === null ? [cacheKey] : [storedKey(cacheKey, req as any), cacheKey];
+    let cached: CacheEntry | undefined;
+    for (const key of keys) {
+      const found = (await backend.get(key)) as CacheEntry | undefined;
+      if (found && typeof found === "object" && typeof found.body === "string" && varyMatches(found, req as any)) {
+        cached = found;
+        break;
+      }
+    }
 
-    if (cached && typeof cached === "object" && typeof cached.body === "string"
-        && varyMatches(cached, req as any)) {
+    if (cached) {
       // Cache HIT — serve from the (possibly distributed) backend.
       res.header("X-Cache", "HIT");
       // X-Cache-TTL advertises the configured cache lifetime in seconds
@@ -1876,7 +1928,7 @@ export function responseCache(config?: ResponseCacheConfig): Middleware {
         // flushes the body here), so fire-and-forget the store. The backend's
         // TTL + maxEntries handle expiry/eviction. Errors are swallowed so a
         // cache write can never break the response.
-        void backend.set(cacheKey, {
+        void backend.set(storedKey(cacheKey, req as any), {
           body,
           contentType,
           statusCode: res.raw.statusCode,

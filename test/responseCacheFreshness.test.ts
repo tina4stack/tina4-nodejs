@@ -42,7 +42,13 @@ function route(name: string, headers: Record<string, string>): string {
 }
 
 const client = new TestClient();
-const as = (user: string) => ({ headers: { Authorization: `Bearer ${getToken({ sub: user }, 600)}` } });
+// One token per user: a cached entry is served to the same credential only
+// (ADR-0020 rule 1 as amended 2026-12-05).
+const tokens = new Map<string, string>();
+const as = (user: string) => {
+  if (!tokens.has(user)) tokens.set(user, getToken({ sub: user }, 600));
+  return { headers: { Authorization: `Bearer ${tokens.get(user)}` } };
+};
 // The store is written as the response ends; give it a tick to land.
 const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
 const pageFor = async (path: string, user: string) => {
@@ -71,17 +77,17 @@ try {
   {
     const path = route("s-maxage-one", { "Cache-Control": "public, s-maxage=1" });
     const first = await pageFor(path, "alice");
-    const fresh = await pageFor(path, "bob");
+    const fresh = await pageFor(path, "alice");
     await new Promise((resolve) => setTimeout(resolve, 1300));
-    const later = await pageFor(path, "bob");
+    const later = await pageFor(path, "alice");
     check("response cache keeps an entry no longer than its own lifetime",
-      first.body?.page_for === "alice" && fresh.body?.page_for === "alice" && later.body?.page_for === "bob",
-      `first=${JSON.stringify(first.body)} fresh=${JSON.stringify(fresh.body)} later=${JSON.stringify(later.body)}`);
+      first.cache === "MISS" && fresh.cache === "HIT" && later.cache === "MISS",
+      `first=${first.cache} fresh=${fresh.cache} later=${later.cache}`);
   }
   {
     const path = route("public-fresh", { "Cache-Control": "public, max-age=60" });
     const first = await pageFor(path, "alice");
-    const second = await pageFor(path, "bob");
+    const second = await pageFor(path, "alice");
     check("response cache still serves a fresh public response",
       first.body?.page_for === "alice" && second.body?.page_for === "alice" && second.cache === "HIT",
       `second=${JSON.stringify(second.body)} cache=${second.cache}`);
