@@ -1098,9 +1098,29 @@ export function isSecureScheme(forwardedProto?: string, socketEncrypted?: boolea
  * sides: an operator who sets `TINA4_SESSION_NAME` renames the cookie on both
  * the emit and the parse paths at once. Parity with Python
  * `session.session_cookie_name()`.
+ *
+ * A blank value means the default. A value that is not an HTTP token (an "=",
+ * ";", space, line break or any other separator) could never be read back, so
+ * it is ignored: the error is logged once and "tina4_session" is used instead
+ * (ADR-0068's cookie rule).
  */
+const COOKIE_NAME_PATTERN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+const loggedCookieNames = new Set<string>();
+
 export function sessionCookieName(): string {
-  return process.env.TINA4_SESSION_NAME ?? "tina4_session";
+  const name = process.env.TINA4_SESSION_NAME;
+  if (name === undefined || name === "") return "tina4_session";
+  if (COOKIE_NAME_PATTERN.test(name)) return name;
+  if (!loggedCookieNames.has(name)) {
+    loggedCookieNames.add(name);
+    // JSON.stringify leaves non-ASCII as is; escape it so the name cannot break the log line.
+    const quoted = JSON.stringify(name).replace(/[\u007f-\uffff]/g, (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
+    Log.error(
+      `Cookie name must be a valid HTTP token [${quoted}]: `
+      + "TINA4_SESSION_NAME is ignored and the session cookie is named tina4_session",
+    );
+  }
+  return "tina4_session";
 }
 
 /**

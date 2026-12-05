@@ -47,7 +47,13 @@ other driver or service client is your app's dependency, installed only when you
 Select one without its package and Tina4 tells you the exact command, e.g.
 `The 'redis' package is required for RedisBackplane. Install it with: npm install redis`.
 Redis/Valkey/Memcached sessions and caching, and MongoDB sessions, need nothing: they speak the wire
-protocol directly.
+protocol directly. The one exception is a MongoDB server that requires a login: credentials are only ever
+sent through the `mongodb` package (`npm install mongodb`).
+
+Sign-in calls `req.session.regenerate()` before storing who the user is, so the session id the browser had
+before signing in no longer opens the signed-in session. A public page that renders `{{ form_token() }}` starts
+a session for every visitor without a cookie (stored for `TINA4_SESSION_TTL`); the rate limiter caps how fast
+one client can create them.
 
 ---
 
