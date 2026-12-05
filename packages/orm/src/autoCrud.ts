@@ -180,7 +180,7 @@ export function generateCrudRoutes(models: DiscoveredModel[], options: AutoCrudO
   // DELETE defs so the default path leaves `secure` unset (router → secure:true).
   const writeSecurity = options.public === true ? { secure: false as const } : {};
   // Reads are public unless `secureReads` opts them in to the token gate.
-  const readSecurity = options.secureReads === true ? { secure: true as const } : {};
+  const readGate = options.secureReads === true ? { secure: true as const } : {};
 
   for (const { definition } of models) {
     const { tableName, fields, softDelete, tableFilter, fieldMapping, dbName } = definition;
@@ -213,7 +213,7 @@ export function generateCrudRoutes(models: DiscoveredModel[], options: AutoCrudO
     routes.push({
       method: "GET",
       pattern: basePath,
-      ...readSecurity,
+      ...readGate,
       meta: {
         summary: `List ${tableName}`,
         tags: [tableName],
@@ -279,7 +279,7 @@ export function generateCrudRoutes(models: DiscoveredModel[], options: AutoCrudO
     routes.push({
       method: "GET",
       pattern: `${basePath}/{id}`,
-      ...readSecurity,
+      ...readGate,
       meta: {
         summary: `Get ${tableName} by ID`,
         tags: [tableName],

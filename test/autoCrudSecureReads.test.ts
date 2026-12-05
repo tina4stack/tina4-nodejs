@@ -95,7 +95,7 @@ try {
     const patterns = ["/api/secure_read_item", "/api/secure_read_item/{id}"];
     const listed = patterns.map((p) => routeFor("GET", p));
     const ops = patterns.map(swaggerGet);
-    check("autocrud_secure_reads_is_reported_in_route_lists_and_swagger",
+    check("autocrud_secure_reads_shows_in_route_lists_and_swagger",
       listed.every((m) => m.length === 1 && m[0].secure === true)
         && ops.every((op) => Array.isArray(op?.security) && op.security.length > 0 && op.responses?.["401"] !== undefined),
       `routes=${JSON.stringify(listed.map((m) => m.map((r) => r.secure)))} ops=${JSON.stringify(ops.map((op) => op?.security))}`);
