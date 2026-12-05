@@ -26,6 +26,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 import { startServer, defaultRouter, Events, get } from "../packages/core/src/index.ts";
 import { request as httpRequest } from "node:http";
 import { freePort } from "./freePort.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let pass = 0;
 let fail = 0;
@@ -157,10 +158,10 @@ async function run(): Promise<void> {
   }
 
   console.log(`\n=== ${pass} passed, ${fail} failed ===`);
-  process.exit(fail > 0 ? 1 : 0);
+  exitOnceDrained(fail > 0 ? 1 : 0);
 }
 
 run().catch((err) => {
   console.error("Test runner crashed:", err);
-  process.exit(1);
+  exitOnceDrained(1);
 });

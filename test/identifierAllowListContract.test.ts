@@ -36,6 +36,7 @@ import { SqliteDatabase } from "../packages/orm/src/docstore.ts";
 import { getToken } from "../packages/core/src/auth.ts";
 import { safeErrorText } from "./_safeError.ts";
 import { labEngineUrl, hostAndPort } from "./_engineUrls.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 // AutoCrud write routes are secure by default; the write cases send a real JWT.
 process.env.TINA4_SECRET = "identifier-allow-list-contract-secret";
@@ -748,10 +749,10 @@ async function main(): Promise<void> {
   console.log(`\n==================================================`);
   console.log(`  Results: ${passed} passed, ${failed} failed, ${skipped} skipped`);
   console.log(`==================================================`);
-  process.exit(failed > 0 ? 1 : 0);
+  exitOnceDrained(failed > 0 ? 1 : 0);
 }
 
 main().catch((err) => {
   console.error(safeErrorText(err));
-  process.exit(1);
+  exitOnceDrained(1);
 });

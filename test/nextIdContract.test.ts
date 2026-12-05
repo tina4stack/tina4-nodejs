@@ -39,6 +39,7 @@ import process from "node:process";
 import net from "node:net";
 import { randomBytes } from "node:crypto";
 import { Database, createAdapterFromUrl, MongodbAdapter } from "@tina4/orm";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 // A higher fan-out than the other frameworks on purpose: Node's single event
 // loop schedules each worker's statements close together, so a wider fan-out is
@@ -290,10 +291,10 @@ async function run(): Promise<void> {
   }
 
   console.log(`\nnextIdContract: ${pass} passed, ${fail} failed`);
-  process.exit(fail === 0 ? 0 : 1);
+  exitOnceDrained(fail === 0 ? 0 : 1);
 }
 
 run().catch((e) => {
   console.error("Integration test failed:", "service operation failed");
-  process.exit(1);
+  exitOnceDrained(1);
 });

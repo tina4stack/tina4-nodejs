@@ -14,12 +14,13 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  *
  *   import { showMenu, installSelected } from "tina4-nodejs";
  */
-import { existsSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve, relative, dirname } from "node:path";
+import { join, resolve, relative, dirname, delimiter } from "node:path";
 import { fileURLToPath } from "node:url";
-import { execSync, execFileSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { createInterface } from "node:readline";
+import { execFileSyncAllowingBatch } from "./batchSpawn.js";
 
 // ── Types ────────────────────────────────────────────────────
 
@@ -262,13 +263,7 @@ export function showMenu(root: string = "."): Promise<string> {
   }
 
   // tina4-ai tools option
-  let tina4AiInstalled = false;
-  try {
-    execSync("which mdview", { stdio: "ignore" });
-    tina4AiInstalled = true;
-  } catch {
-    // not installed
-  }
+  const tina4AiInstalled = onPath("mdview");
   const tina4AiMarker = tina4AiInstalled ? `  ${GREEN}[installed]${RESET}` : "";
   console.log(`  8. Install tina4-ai tools  (requires Python)${tina4AiMarker}`);
   console.log();
@@ -488,22 +483,41 @@ function installForTool(root: string, tool: AiTool, context: string): string[] {
 }
 
 /**
+ * Is `name` an executable on PATH? Scans PATH itself (PATHEXT on Windows, so
+ * pip3.exe, a .cmd or a .bat all count) instead of shelling out to `which`,
+ * which cmd.exe does not have: on Windows every probe failed, so `ai --all`
+ * reported "Python/pip not available" with pip installed, and the menu never
+ * saw an installed mdview. Mirrors the CLI's findOnPath().
+ */
+export function onPath(name: string): boolean {
+  const exts = process.platform === "win32"
+    ? (process.env.PATHEXT || ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean).map((e) => e.toLowerCase())
+    : [""];
+  for (const dir of (process.env.PATH || "").split(delimiter)) {
+    if (!dir) continue;
+    for (const ext of exts) {
+      try {
+        if (statSync(join(dir, name + ext)).isFile()) return true;
+      } catch {
+        // not here - keep looking
+      }
+    }
+  }
+  return false;
+}
+
+/**
  * Install tina4-ai package (provides mdview for markdown viewing).
  */
 function installTina4Ai(): void {
   console.log("  Installing tina4-ai tools...");
   for (const cmd of ["pip3", "pip"]) {
-    let hasCmd = false;
-    try {
-      execSync(`which ${cmd}`, { stdio: "ignore" });
-      hasCmd = true;
-    } catch {
-      // not available
-    }
-    if (!hasCmd) continue;
+    if (!onPath(cmd)) continue;
 
     try {
-      execSync(`${cmd} install --upgrade tina4-ai`, { stdio: "pipe", timeout: 60000 });
+      // No shell: the program and its arguments are separate argv entries
+      // (a .cmd/.bat shim runs through the BatBadBut-safe batch path).
+      execFileSyncAllowingBatch(cmd, ["install", "--upgrade", "tina4-ai"], { stdio: "pipe", timeout: 60000 });
       console.log(`  ${GREEN}\u2713${RESET} Installed tina4-ai (mdview)`);
       return;
     } catch (err: any) {

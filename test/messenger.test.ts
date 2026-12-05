@@ -21,6 +21,7 @@ import { rmSync, existsSync, mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import net from "node:net";
 import { tmpdir } from "node:os";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 async function assertAsync(name: string, fn: () => Promise<boolean>, detail = ""): Promise<void> {
   try {
@@ -398,5 +399,5 @@ if (origEnv) process.env.NODE_ENV = origEnv;
   console.log(`  Results: \x1b[32m${pass} passed\x1b[0m, \x1b[31m${fail} failed\x1b[0m`);
   console.log(`${"=".repeat(50)}\n`);
 
-  process.exit(fail > 0 ? 1 : 0);
+  exitOnceDrained(fail > 0 ? 1 : 0);
 })();

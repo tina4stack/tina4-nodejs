@@ -40,6 +40,7 @@ import { Buffer } from "node:buffer";
 // prebuilt dist bundle) so this contract exercises the CHANGED src adapter
 // (packages/orm/src/adapters/mssql.ts), not a stale dist.
 import { Database, createAdapterFromUrl } from "../packages/orm/src/index.js";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 const HOST = process.env.TINA4_TEST_MSSQL_HOST ?? "127.0.0.1";
 const PORT = parseInt(process.env.TINA4_TEST_MSSQL_PORT ?? "1433", 10);
@@ -238,10 +239,10 @@ async function run(): Promise<void> {
   });
 
   console.log(`\nmssqlProviderContract: ${pass} passed, ${fail} failed`);
-  process.exit(fail === 0 ? 0 : 1);
+  exitOnceDrained(fail === 0 ? 0 : 1);
 }
 
 run().catch((e) => {
   console.error("Integration test failed:", "service operation failed");
-  process.exit(1);
+  exitOnceDrained(1);
 });

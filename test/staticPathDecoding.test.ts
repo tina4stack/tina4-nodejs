@@ -35,6 +35,7 @@ import { tmpdir } from "node:os";
 import { startServer } from "../packages/core/src/server.ts";
 import { staticLookupPath } from "../packages/core/src/static.ts";
 import { freePort } from "./freePort.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 const SAVED: Record<string, string | undefined> = {
   TINA4_SWAGGER_ENABLED: process.env.TINA4_SWAGGER_ENABLED,
@@ -211,4 +212,4 @@ console.log(`\n${"=".repeat(50)}`);
 console.log(`  Results: \x1b[32m${pass} passed\x1b[0m, \x1b[31m${fail} failed\x1b[0m`);
 console.log(`${"=".repeat(50)}\n`);
 
-process.exit(fail > 0 ? 1 : 0);
+exitOnceDrained(fail > 0 ? 1 : 0);

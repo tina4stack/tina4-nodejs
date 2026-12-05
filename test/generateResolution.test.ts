@@ -35,6 +35,7 @@ import {
 import { buildCommandManifest } from "../packages/cli/src/bin.ts";
 
 import { TSX_CLI } from "./_portableSpawn.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 const here = import.meta.dirname;
 const repoRoot = resolve(here, "..");
 const binPath = resolve(repoRoot, "packages/cli/src/bin.ts");
@@ -282,7 +283,7 @@ console.log(`\n${"=".repeat(50)}`);
 console.log(`  Results: \x1b[32m${pass} passed\x1b[0m, \x1b[31m${fail} failed\x1b[0m`);
 console.log(`${"=".repeat(50)}\n`);
 
-process.exit(fail > 0 ? 1 : 0);
+exitOnceDrained(fail > 0 ? 1 : 0);
 
 // silence unused imports (kept for consistency with other real-subprocess suites)
 void execFileSync;

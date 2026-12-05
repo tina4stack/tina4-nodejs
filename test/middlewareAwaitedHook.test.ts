@@ -26,6 +26,7 @@ import { join } from "node:path";
 import { startServer } from "../packages/core/src/server.ts";
 import { MiddlewareRunner } from "../packages/core/src/middleware.ts";
 import { freePort } from "./freePort.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let pass = 0;
 let fail = 0;
@@ -124,4 +125,4 @@ try {
 }
 
 console.log(`\n  ${pass} passed, ${fail} failed\n`);
-process.exit(fail > 0 ? 1 : 0);
+exitOnceDrained(fail > 0 ? 1 : 0);

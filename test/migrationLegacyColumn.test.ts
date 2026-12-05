@@ -34,6 +34,7 @@ import {
   getAdapter,
   migrate,
 } from "../packages/orm/src/index.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 const fixtureParent = mkdtempSync(join(tmpdir(), "tina4_issue93_"));
 const root = join(fixtureParent, "case");
@@ -105,4 +106,4 @@ await test("does not add migration_id to a fresh canonical table", async () => {
 
 rmSync(fixtureParent, { recursive: true, force: true });
 console.log(`\n  ${passed} passed, ${failed} failed`);
-if (failed > 0) process.exit(1);
+if (failed > 0) exitOnceDrained(1);

@@ -31,6 +31,7 @@ import { join } from "node:path";
 import { BaseModel, bindDatabase, closeDatabase } from "../packages/orm/src/index.ts";
 import { SQLiteAdapter } from "../packages/orm/src/adapters/sqlite.ts";
 import { CachedDatabaseAdapter } from "../packages/orm/src/index.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let pass = 0;
 let fail = 0;
@@ -162,4 +163,4 @@ delete process.env.TINA4_DB_CACHE;
 delete process.env.TINA4_DB_CACHE_BACKEND;
 
 console.log(`\n=== Total: ${pass} passed, ${fail} failed ===`);
-process.exit(fail === 0 ? 0 : 1);
+exitOnceDrained(fail === 0 ? 0 : 1);

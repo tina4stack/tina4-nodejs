@@ -17,6 +17,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveSqlitePath } from "../packages/orm/src/index.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let pass = 0;
 let fail = 0;
@@ -77,7 +78,7 @@ assert(
     // Windows has no POSIX permission bits: Node reports a directory as 0666 or
     // 0777 whatever mode it was created with, so there is no 0775 to observe.
     console.log("  SKIP relative under cwd creates parent mode 0775 (mode bits) - "
-      + "POSIX-only: Windows directories carry no permission bits");
+      + "[needs:posix-mode-bits] Windows directories carry no permission bits; CI Linux runs it");
   } else {
     assert(
       "relative under cwd creates parent mode 0775 (mode bits)",
@@ -111,4 +112,4 @@ assert(
 console.log(`\n${"=".repeat(50)}`);
 console.log(`  Results: \x1b[32m${pass} passed\x1b[0m, \x1b[31m${fail} failed\x1b[0m`);
 console.log(`${"=".repeat(50)}\n`);
-process.exit(fail > 0 ? 1 : 0);
+exitOnceDrained(fail > 0 ? 1 : 0);

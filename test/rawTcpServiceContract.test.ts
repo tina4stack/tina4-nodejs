@@ -21,6 +21,8 @@ import { request } from "node:http";
 import { pathToFileURL } from "node:url";
 import { TcpService, tcpService, tcp, clearTcpRegistry } from "../packages/core/src/tcp.ts";
 import { moduleUrl, killProcessTree } from "./_portableSpawn.ts";
+import { spawnBreakable } from "./_ctrlBreak.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 const __dirname = import.meta.dirname;
 const REPO = resolve(__dirname, "..");
@@ -447,7 +449,10 @@ function anyContextBuf(svc: TcpService, want: string): boolean {
 
 interface Booted { child: ChildProcess; httpPort: number; tcpPort: number; logPath: string }
 
-async function bootChild(extraEnv: Record<string, string> = {}): Promise<Booted> {
+interface TcpApp { root: string; httpPort: number; tcpPort: number; logPath: string; env: NodeJS.ProcessEnv }
+
+/** The real app on disk (one HTTP route + one raw TCP service), not yet started. */
+async function writeTcpApp(extraEnv: Record<string, string> = {}): Promise<TcpApp> {
   const httpPort = await freePort();
   // Its own free port, never the HTTP port + 1: on a busy runner that port is
   // sometimes taken, the framework then (correctly) refuses it as "already
@@ -466,22 +471,34 @@ async function bootChild(extraEnv: Record<string, string> = {}): Promise<Booted>
       `await startServer({ port: ${httpPort}, routesDir: ${JSON.stringify(join(root, "src", "routes"))} } as never);\n`,
   );
   const logPath = join(root, "server.log");
-  const logFd = openSync(logPath, "w");
+  const env = { ...process.env, TINA4_OVERRIDE_CLIENT: "true", TINA4_NO_BROWSER: "true", TINA4_SUPPRESS: "true", TINA4_NO_AI_PORT: "true", TINA4_DEBUG: "false", TINA4_SECRET: "tina4-raw-tcp-contract-suite-secret-0123456789", PORT: String(httpPort), ...extraEnv };
+  return { root, httpPort, tcpPort, logPath, env };
+}
+
+/** Poll until both ports accept, failing fast if the server died during boot. */
+async function waitBothPorts(app: TcpApp, died: () => boolean): Promise<void> {
+  const deadline = Date.now() + 60_000;
+  while (Date.now() < deadline) {
+    if ((await portAccepts(app.httpPort)) && (await portAccepts(app.tcpPort))) return;
+    if (died()) throw new Error(`child died during boot:\n${readFileSync(app.logPath, "utf8").slice(-2000)}`);
+    await sleep(50);
+  }
+  throw new Error(`child never opened both ports:\n${readFileSync(app.logPath, "utf8").slice(-2000)}`);
+}
+
+async function bootChild(extraEnv: Record<string, string> = {}): Promise<Booted> {
+  const app = await writeTcpApp(extraEnv);
+  const logFd = openSync(app.logPath, "w");
   const child = spawn(process.execPath, ["--import", TSX_LOADER, "app.ts"], {
-    cwd: root,
+    cwd: app.root,
     detached: true,
     stdio: ["ignore", logFd, logFd],
-    env: { ...process.env, TINA4_OVERRIDE_CLIENT: "true", TINA4_NO_BROWSER: "true", TINA4_SUPPRESS: "true", TINA4_NO_AI_PORT: "true", TINA4_DEBUG: "false", TINA4_SECRET: "tina4-raw-tcp-contract-suite-secret-0123456789", PORT: String(httpPort), ...extraEnv },
+    env: app.env,
   });
   spawned.add(child);
   closeSync(logFd);
-  const deadline = Date.now() + 60_000;
-  while (Date.now() < deadline) {
-    if ((await portAccepts(httpPort)) && (await portAccepts(tcpPort))) return { child, httpPort, tcpPort, logPath };
-    if (child.exitCode !== null) throw new Error(`child died during boot:\n${readFileSync(logPath, "utf8").slice(-2000)}`);
-    await sleep(50);
-  }
-  throw new Error(`child never opened both ports:\n${readFileSync(logPath, "utf8").slice(-2000)}`);
+  await waitBothPorts(app, () => child.exitCode !== null);
+  return { child, httpPort: app.httpPort, tcpPort: app.tcpPort, logPath: app.logPath };
 }
 
 function httpStatus(port: number): Promise<number> {
@@ -523,9 +540,27 @@ async function childCases(): Promise<void> {
   // dies BY the signal (code=null signal=SIGTERM) instead of exiting 0.
   if (process.platform === "win32") {
     // Windows delivers no catchable SIGTERM (process.kill() there is an
-    // unconditional TerminateProcess) and has no process group to signal.
-    console.log("  SKIP SIGTERM drains the live TCP connection and exits 0 - "
-      + "POSIX-only: Windows has no catchable SIGTERM");
+    // unconditional TerminateProcess), but its shutdown signal, SIGBREAK,
+    // runs the SAME drain: a real CTRL_BREAK_EVENT to the server's own console
+    // process group (test/_ctrlBreak.ts), and the same assertions.
+    const app = await writeTcpApp({ TINA4_SHUTDOWN_TIMEOUT: "10" });
+    const server = await spawnBreakable([process.execPath, "--import", TSX_LOADER, "app.ts"], {
+      cwd: app.root, logPath: app.logPath, env: app.env,
+    });
+    try {
+      await waitBothPorts(app, () => server.exited());
+      const tcpSock = await connect(app.tcpPort);
+      await readExactly(tcpSock, 6, 5000);
+      let eof = false;
+      tcpSock.on("close", () => { eof = true; });
+      await server.sendBreak();
+      await waitUntil(() => eof, 12000);
+      const code = await Promise.race([server.exit, sleep(12000).then(() => null)]);
+      assert("Ctrl+Break (SIGBREAK) drains the live TCP connection and exits 0", eof && code === 0, `eof=${eof} code=${code}`);
+      tcpSock.destroy();
+    } finally {
+      server.kill();
+    }
   } else {
     const b = await bootChild({ TINA4_SHUTDOWN_TIMEOUT: "10" });
     const tcpSock = await connect(b.tcpPort);
@@ -551,7 +586,7 @@ async function main(): Promise<void> {
     reapAll();
   }
   console.log(`\n  ${pass} passed, ${fail} failed`);
-  process.exit(fail > 0 ? 1 : 0);
+  exitOnceDrained(fail > 0 ? 1 : 0);
 }
 
 void main();

@@ -22,6 +22,7 @@ import {
   rediscoverRoutes,
   _resetRouteDiscovery,
 } from "../packages/core/src/routeDiscovery.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 /**
  * Push a file's mtime forward so an edit isn't masked by same-millisecond writes.
@@ -377,4 +378,4 @@ console.log("=== Route Discovery — Reload Behaviour ===\n");
 }
 
 console.log(`\n${pass} passed, ${fail} failed\n`);
-if (fail > 0) process.exit(1);
+if (fail > 0) exitOnceDrained(1);

@@ -48,6 +48,7 @@ import { QueryCache } from "../packages/orm/src/sqlTranslator.ts";
 import { initDatabase, closeDatabase } from "../packages/orm/src/index.ts";
 import { REDIS_URL } from "./_cacheProviders.ts";
 import { requireServices } from "./_serviceGate.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 const PG_HOST = process.env.TINA4_TEST_PG_HOST ?? "192.168.88.99";
 const PG_PORT = parseInt(process.env.TINA4_TEST_PG_PORT ?? "55432", 10);
@@ -286,11 +287,11 @@ async function main(): Promise<void> {
   console.log(`  Results: \x1b[32m${pass} passed\x1b[0m, \x1b[31m${fail} failed\x1b[0m, \x1b[33m${skipped} skipped\x1b[0m`);
   console.log(`${"=".repeat(50)}\n`);
   await new Promise<void>((resolve) => process.stdout.write("", () => resolve()));
-  process.exit(fail > 0 ? 1 : 0);
+  exitOnceDrained(fail > 0 ? 1 : 0);
 }
 
 main().catch(async (err) => {
   console.error("Test harness error:", err);
   await new Promise<void>((resolve) => process.stdout.write("", () => resolve()));
-  process.exit(1);
+  exitOnceDrained(1);
 });

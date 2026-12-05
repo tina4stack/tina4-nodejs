@@ -43,6 +43,6 @@ export const SYMLINKS_PERMITTED: boolean = probe();
 
 /** The machine-readable SKIP line for a case that needs a symlink. */
 export function symlinkSkip(caseName: string): string {
-  return `  SKIP ${caseName} - this host cannot create symlinks `
+  return `  SKIP ${caseName} - [needs:symlinks] this host cannot create symlinks `
     + "(EPERM; on Windows enable Developer Mode or run elevated)";
 }

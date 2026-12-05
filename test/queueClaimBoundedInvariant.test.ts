@@ -29,6 +29,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { initDatabase } from "@tina4/orm";
 import { CLAIM_NEXT_PENDING_SQL } from "../packages/core/gallery/queue/src/lib/queueDb.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 // The unbounded shape the routes used to ship — the NEGATIVE control that
 // proves the pending backlog is genuinely larger than one row, so a bounded
@@ -142,10 +143,10 @@ async function run(): Promise<void> {
   console.log(`\n${"=".repeat(60)}`);
   console.log(`  Results: \x1b[32m${pass} passed\x1b[0m, \x1b[31m${fail} failed\x1b[0m`);
   console.log(`${"=".repeat(60)}\n`);
-  process.exit(fail > 0 ? 1 : 0);
+  exitOnceDrained(fail > 0 ? 1 : 0);
 }
 
 run().catch((e) => {
   console.error("UNEXPECTED ERROR:", e);
-  process.exit(1);
+  exitOnceDrained(1);
 });

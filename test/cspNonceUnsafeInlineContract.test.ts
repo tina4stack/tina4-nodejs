@@ -23,6 +23,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  * pure string transform.
  */
 import { injectNonceIntoCsp } from "../packages/core/src/index.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 const NONCE = "abc123";
 const TOKEN = "'nonce-abc123'";
@@ -82,4 +83,4 @@ out = injectNonceIntoCsp("default-src 'self'; script-src 'self' https://cdn.exam
 check("explicit non-unsafe-inline directive still gets the nonce", directive(out, "script-src").includes(TOKEN));
 
 console.log(`\n=== Results: ${pass} passed, ${fail} failed ===`);
-process.exit(fail > 0 ? 1 : 0);
+exitOnceDrained(fail > 0 ? 1 : 0);

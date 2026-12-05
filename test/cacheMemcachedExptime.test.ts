@@ -51,6 +51,7 @@ import * as net from "node:net";
 import * as crypto from "node:crypto";
 import { createBackend } from "../packages/core/src/index.ts";
 import { requireServices } from "./_serviceGate.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 const MEMCACHED_URL = process.env.TINA4_TEST_MEMCACHED_URL ?? "memcached://127.0.0.1:11211";
 /** memcached's own cliff: at or below this, exptime is relative seconds. */
@@ -132,6 +133,23 @@ async function serverRemainingTtl(mcKey: string): Promise<number | null> {
   return match ? parseInt(match[1], 10) : null;
 }
 
+/**
+ * How far THIS host's clock is ahead of memcached's own clock, in seconds.
+ *
+ * Past the 30-day cliff the protocol takes an ABSOLUTE unix time, which the
+ * backend can only compute from the host clock; memcached then counts down
+ * against ITS clock (STAT time), which on Docker Desktop was measured 118-124s
+ * behind the host. The lifetime case runs only when the clocks agree within
+ * MAX_CLOCK_DRIFT_S; otherwise it is [needs:memcached-clock-in-sync].
+ */
+const MAX_CLOCK_DRIFT_S = 2;
+async function serverClockSkew(): Promise<number> {
+  const reply = await rawCommand("stats\r\n");
+  const match = /STAT time (\d+)/.exec(reply);
+  if (!match) throw new Error(`no STAT time in the stats reply: ${JSON.stringify(reply.slice(0, 200))}`);
+  return Math.round(Date.now() / 1000) - parseInt(match[1], 10);
+}
+
 /** Build a REAL memcached backend and refuse a silent fallback to file. */
 async function realMemcached(): Promise<any> {
   const made: any = await createBackend({ backend: "memcached", cacheUrl: MEMCACHED_URL });
@@ -175,6 +193,15 @@ async function aTtlBeyondTheCliffKeepsItsFullLifetime(backend: any): Promise<voi
   const key = uniqueKey("lifetime");
   await backend.set(key, { v: "full" }, BEYOND_CLIFF_TTL);
   const mcKey = lastWrittenKey(backend);
+  const drift = await serverClockSkew();
+  if (Math.abs(drift) > MAX_CLOCK_DRIFT_S) {
+    console.log(
+      "  \x1b[33mSKIP\x1b[0m a ttl beyond the cliff keeps its full lifetime - "
+      + `[needs:memcached-clock-in-sync] memcached's clock is ${drift}s behind this host's `
+      + `(more than ${MAX_CLOCK_DRIFT_S}s); an absolute exptime cannot be judged against it`,
+    );
+    return;
+  }
   const remaining = mcKey ? await serverRemainingTtl(mcKey) : null;
   assert(
     "a ttl beyond the cliff keeps its full lifetime",
@@ -307,11 +334,11 @@ async function main(): Promise<void> {
   console.log(`  Results: \x1b[32m${pass} passed\x1b[0m, \x1b[31m${fail} failed\x1b[0m, \x1b[33m${skipped} skipped\x1b[0m`);
   console.log(`${"=".repeat(50)}\n`);
   await new Promise<void>((resolve) => process.stdout.write("", () => resolve()));
-  process.exit(fail > 0 ? 1 : 0);
+  exitOnceDrained(fail > 0 ? 1 : 0);
 }
 
 main().catch(async (err) => {
   console.error("Test harness error:", err);
   await new Promise<void>((resolve) => process.stdout.write("", () => resolve()));
-  process.exit(1);
+  exitOnceDrained(1);
 });

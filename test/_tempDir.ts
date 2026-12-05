@@ -30,3 +30,28 @@ export function removeTempDir(path: string): void {
     console.log(`  NOTE left ${path}: a file in it is still open in this process (${code})`);
   }
 }
+
+/**
+ * Remove a directory that a just-killed CHILD process was using.
+ *
+ * On Windows a killed process's handles (its cwd, open files) are released some
+ * time after taskkill returns - with a 24-worker cluster, many seconds on a
+ * loaded host - and rmSync fails with EPERM/EBUSY meanwhile. rmSync's own
+ * maxRetries does not help: Node 25's rmSync fails EPERM on the first attempt
+ * on Windows (measured: a dir held by another process -> EPERM after 1ms with
+ * maxRetries 50). So retry here, for up to `timeoutMs`, then throw as before.
+ */
+export function removeDirRetrying(path: string, timeoutMs = 30_000): void {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    try {
+      rmSync(path, { recursive: true, force: true });
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      const retryable = code === "EPERM" || code === "EBUSY" || code === "ENOTEMPTY";
+      if (!retryable || Date.now() >= deadline) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200);
+    }
+  }
+}

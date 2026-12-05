@@ -9,6 +9,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 /** Release guard: docs, published workspaces, and lockfile must match root. */
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 // The repo root under check. Defaults to this file's own repo; a release worker (or
 // the drift regression test) can point the guard at any tree via
 // TINA4_VERSION_CHECK_ROOT so the SAME assertions run against a copied/corrupted
@@ -67,4 +68,4 @@ for (const workspace of workspacePaths) {
 }
 
 console.log(`\nResults: ${passed} passed, ${failed} failed`);
-process.exit(failed > 0 ? 1 : 0);
+exitOnceDrained(failed > 0 ? 1 : 0);

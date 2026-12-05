@@ -35,6 +35,7 @@ import net from "node:net";
 // (packages/orm/src/adapters/mysql.ts), not a stale dist. Same convention as
 // test/sqlTranslatorContract.test.ts.
 import { Database, createAdapterFromUrl } from "../packages/orm/src/index.js";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 const HOST = process.env.TINA4_TEST_MYSQL_HOST ?? "127.0.0.1";
 const PORT = parseInt(process.env.TINA4_TEST_MYSQL_PORT ?? "3306", 10);
@@ -252,10 +253,10 @@ async function run(): Promise<void> {
   });
 
   console.log(`\nmysqlProviderContract: ${pass} passed, ${fail} failed`);
-  process.exit(fail === 0 ? 0 : 1);
+  exitOnceDrained(fail === 0 ? 0 : 1);
 }
 
 run().catch((e) => {
   console.error("Integration test failed:", "service operation failed");
-  process.exit(1);
+  exitOnceDrained(1);
 });

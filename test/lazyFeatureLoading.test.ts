@@ -53,6 +53,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 import { readFileSync, existsSync, statSync } from "node:fs";
 import { join, dirname, normalize } from "node:path";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 const __dirname = import.meta.dirname;
 const PKGS = join(__dirname, "..", "packages");
@@ -222,4 +223,4 @@ for (const sub of ["queue", "graphql", "wsdl", "mqtt"]) {
 console.log(
   `\n  Results: \x1b[32m${pass} passed\x1b[0m, \x1b[31m${fail} failed\x1b[0m`,
 );
-process.exit(fail > 0 ? 1 : 0);
+exitOnceDrained(fail > 0 ? 1 : 0);

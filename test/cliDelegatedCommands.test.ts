@@ -41,6 +41,7 @@ import {
   buildCommandManifest,
 } from "../packages/cli/src/bin.ts";
 import { TSX_LOADER_URL } from "./_portableSpawn.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let pass = 0;
 let fail = 0;
@@ -263,4 +264,4 @@ assert("every delegated command has a summary",
 }
 
 console.log(`\n  ${pass} passed, ${fail} failed\n`);
-process.exit(fail === 0 ? 0 : 1);
+exitOnceDrained(fail === 0 ? 0 : 1);

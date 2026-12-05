@@ -32,6 +32,7 @@ import http from "node:http";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 // Lean boot: no banner, no browser, no AI port, no rate-limit interference.
 process.env.TINA4_SUPPRESS = "true";
@@ -175,4 +176,4 @@ console.log(`\n${"=".repeat(52)}`);
 console.log(`  Results: \x1b[32m${pass} passed\x1b[0m, \x1b[31m${fail} failed\x1b[0m, \x1b[33m${skip} skipped\x1b[0m`);
 console.log(`${"=".repeat(52)}\n`);
 
-process.exit(fail > 0 ? 1 : 0);
+exitOnceDrained(fail > 0 ? 1 : 0);

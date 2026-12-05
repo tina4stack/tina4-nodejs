@@ -601,7 +601,11 @@ export class Mqtt {
         const opts: tls.ConnectionOptions = {
           host: this.host,
           port: this.port,
-          servername: this.host,
+          // SNI carries a host NAME. Node 25 refuses an IP literal here outright
+          // ("Setting the TLS ServerName to an IP address is not permitted"),
+          // so mqtts://127.0.0.1 could not connect at all; certificate checks
+          // still match the IP against the cert's IP SANs via `host`.
+          servername: net.isIP(this.host) ? undefined : this.host,
           rejectUnauthorized: this.tlsVerify,
         };
         if (this.tlsVerify && this.caFile) opts.ca = readFileSync(this.caFile);

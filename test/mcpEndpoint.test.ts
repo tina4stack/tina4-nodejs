@@ -22,6 +22,7 @@ import { mkdirSync, writeFileSync, rmSync, existsSync, readFileSync, mkdtempSync
 import { join } from "node:path";
 import { freePort } from "./freePort.ts";
 import { tmpdir } from "node:os";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 const TEST_DIR = mkdtempSync(join(tmpdir(), "tina4-mcp-endpoint-test-"));
 const PORT = await freePort();
@@ -246,7 +247,8 @@ const writeRes = await callTool("file_write", {
   path: "src/generated/note.txt", content: "hello from mcp endpoint test\n",
 });
 assert("file_write reports the written path + byte count",
-  writeRes.parsed?.written === join("src", "generated", "note.txt") && writeRes.parsed?.bytes === 29,
+  // The project path with "/" on every OS (parity: Python echoes the agent's path).
+  writeRes.parsed?.written === "src/generated/note.txt" && writeRes.parsed?.bytes === 29,
   JSON.stringify(writeRes.parsed).slice(0, 160));
 assert("file_write actually created the file on disk inside TEST_DIR",
   existsSync(join(TEST_DIR, "src/generated/note.txt")) &&
@@ -408,4 +410,4 @@ console.log(`\n${"=".repeat(50)}`);
 console.log(`  Results: \x1b[32m${pass} passed\x1b[0m, \x1b[31m${fail} failed\x1b[0m`);
 console.log(`${"=".repeat(50)}\n`);
 
-process.exit(fail > 0 ? 1 : 0);
+exitOnceDrained(fail > 0 ? 1 : 0);

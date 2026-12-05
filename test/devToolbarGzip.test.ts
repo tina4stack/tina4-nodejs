@@ -43,6 +43,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 import { TSX_CLI, moduleUrl, killProcessTree } from "./_portableSpawn.ts";
+import { removeDirRetrying } from "./_tempDir.ts";
 const HERE = import.meta.dirname;
 const REPO = resolve(HERE, "..");
 
@@ -58,7 +59,9 @@ afterEach(() => {
     }
   }
   spawned.clear();
-  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  // A just-killed child's file handles are released a moment AFTER
+  // taskkill returns on Windows (EPERM meanwhile); removeDirRetrying retries EPERM/EBUSY.
+  for (const dir of dirs.splice(0)) removeDirRetrying(dir);
 });
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));

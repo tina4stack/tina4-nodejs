@@ -300,6 +300,15 @@ try {
 
   let slowest = { name: "none", elapsedMs: 0 };
 
+  // Load every driver BEFORE any clock starts. The bound governs the CONNECT;
+  // the Mongo adapter imports its driver lazily inside connect(), ahead of the
+  // Tina4 clock, and a cold import of "mongodb" alone measured 0.7-0.9s on a
+  // loaded Windows host - which, added to a correct 2s bound, read as a 3.2s
+  // "bound violation". A missing driver is reported by the adapter itself.
+  for (const pkg of ["pg", "mysql2", "tedious", "mongodb"]) {
+    try { await import(pkg); } catch { /* the adapter's own message covers it */ }
+  }
+
   for (const adapter of knobAdapters) {
     setEnv("TINA4_DATABASE_CONNECT_TIMEOUT", String(BOUND_SECONDS));
     const outcome = await raceAgainstDeadline(adapter.connect(), 15000);

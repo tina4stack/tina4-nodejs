@@ -42,6 +42,8 @@ import { getToken, validToken, getPayload } from "../packages/core/src/auth.ts";
 import { expiredToken } from "./_expiredToken.ts";
 import { startServer } from "../packages/core/src/index.ts";
 import { Session, sessionCookieName } from "../packages/core/src/session.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
+import { REDIS } from "./_services.ts";
 
 let passed = 0;
 let failed = 0;
@@ -61,8 +63,8 @@ process.env.TINA4_SECRET = SECRET;
 process.env.TINA4_RATE_LIMIT = "100000";
 process.env.TINA4_NO_BROWSER = "true";
 
-const REDIS_HOST = process.env.TINA4_SESSION_REDIS_HOST ?? "127.0.0.1";
-const REDIS_PORT = Number(process.env.TINA4_SESSION_REDIS_PORT ?? "6379");
+const REDIS_HOST = REDIS.host;
+const REDIS_PORT = REDIS.port;
 
 /** Real TCP reachability probe -- no substitute for the service, just a gate. */
 function reachable(host: string, port: number, timeoutMs = 1500): Promise<boolean> {
@@ -394,4 +396,4 @@ console.log(`\n${"=".repeat(50)}`);
 console.log(`  Results: \x1b[32m${passed} passed\x1b[0m, \x1b[31m${failed} failed\x1b[0m`);
 console.log(`${"=".repeat(50)}\n`);
 
-process.exit(failed > 0 ? 1 : 0);
+exitOnceDrained(failed > 0 ? 1 : 0);

@@ -30,12 +30,14 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
+import { MONGO } from "./_services.ts";
 const CORE = pathToFileURL(
   join(import.meta.dirname, "..", "packages", "core", "src", "index.ts"),
 ).href;
 
-const HOST = process.env.TINA4_TEST_MONGO_HOST ?? "127.0.0.1";
-const PORT = Number(process.env.TINA4_TEST_MONGO_PORT ?? "27017");
+const HOST = MONGO.host;
+const PORT = MONGO.port;
 
 let pass = 0;
 let fail = 0;
@@ -118,7 +120,7 @@ async function run() {
   }
 
   console.log(`\n  Results: \x1b[32m${pass} passed\x1b[0m, \x1b[31m${fail} failed\x1b[0m\n`);
-  process.exit(fail > 0 ? 1 : 0);
+  exitOnceDrained(fail > 0 ? 1 : 0);
 }
 
-run().catch((e) => { console.error("UNEXPECTED ERROR:", e); process.exit(1); });
+run().catch((e) => { console.error("UNEXPECTED ERROR:", e); exitOnceDrained(1); });

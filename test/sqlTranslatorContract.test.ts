@@ -38,6 +38,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 import net from "node:net";
 import { createAdapterFromUrl, SQLTranslator } from "../packages/orm/src/index.js";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 // 127.0.0.1, not "localhost": mysql2 treats the literal host "localhost" as a
 // UNIX-socket request (ignoring the port), so a TCP-only MySQL is unreachable
@@ -240,4 +241,4 @@ if (requireServices && skipped > 0) {
   process.exit(1);
 }
 
-process.exit(fail > 0 ? 1 : 0);
+exitOnceDrained(fail > 0 ? 1 : 0);

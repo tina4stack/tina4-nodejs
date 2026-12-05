@@ -26,6 +26,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 import { readFileSync, existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 const __dirname = import.meta.dirname;
 const JS_DIR = join(__dirname, "..", "packages", "core", "public", "js");
 
@@ -74,4 +75,4 @@ if (existsSync(minified)) {
 console.log(
   `\n  Results: \x1b[32m${pass} passed\x1b[0m, \x1b[31m${fail} failed\x1b[0m`,
 );
-process.exit(fail > 0 ? 1 : 0);
+exitOnceDrained(fail > 0 ? 1 : 0);

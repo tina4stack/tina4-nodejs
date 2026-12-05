@@ -33,6 +33,7 @@ import {
   adapterColumns, adapterCreateTable, adapterExecute, adapterTableExists,
 } from "../packages/orm/src/index.ts";
 import type { FieldDefinition } from "../packages/orm/src/types.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let pass = 0;
 let fail = 0;
@@ -170,10 +171,10 @@ async function run(): Promise<void> {
   }
   rmSync(tmp, { recursive: true, force: true });
   console.log(`\nsyncModelsAddColumn: ${pass} passed, ${fail} failed`);
-  process.exit(fail === 0 ? 0 : 1);
+  exitOnceDrained(fail === 0 ? 0 : 1);
 }
 
 run().catch(() => {
   console.error("syncModelsAddColumn crashed: service operation failed");
-  process.exit(1);
+  exitOnceDrained(1);
 });

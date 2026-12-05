@@ -33,12 +33,14 @@ import * as net from "node:net";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
+import { REDIS } from "./_services.ts";
 
 let pass = 0;
 let fail = 0;
 
 /** True if a redis/valkey server answers PING on localhost:6379 (RESP over TCP). */
-function redisReachable(host = "localhost", port = 6379, timeoutMs = 800): Promise<boolean> {
+function redisReachable(host = REDIS.host, port = REDIS.port, timeoutMs = 800): Promise<boolean> {
   return new Promise((resolve) => {
     const sock = net.createConnection({ host, port });
     let settled = false;
@@ -291,7 +293,7 @@ async function main() {
     const { wrapWithCache } = await import("../packages/orm/src/index.ts");
     const reachable = await redisReachable();
     if (!reachable) {
-      console.log("  \x1b[33mSKIP\x1b[0m redis unreachable on localhost:6379 — skipping cross-instance DB cache test");
+      console.log(`  \x1b[33mSKIP\x1b[0m redis unreachable on ${REDIS.host}:${REDIS.port} — skipping cross-instance DB cache test`);
     } else {
       // Reset the env knobs and pin persistent + redis before wrapping.
       delete process.env.TINA4_AUTO_CACHING;
@@ -302,7 +304,7 @@ async function main() {
       };
       process.env.TINA4_DB_CACHE = "true";
       process.env.TINA4_DB_CACHE_BACKEND = "redis";
-      process.env.TINA4_DB_CACHE_URL = "redis://localhost:6379/3";
+      process.env.TINA4_DB_CACHE_URL = `redis://${REDIS.host}:${REDIS.port}/${REDIS.db}`;
 
       // A shared sqlite FILE so two independent connections see the same data.
       const dbFile = path.join(os.tmpdir(), `tina4_dbcache_${Date.now()}.db`);
@@ -370,10 +372,10 @@ async function main() {
   }
 
   console.log(`\n  Results: \x1b[32m${pass} passed\x1b[0m, \x1b[31m${fail} failed\x1b[0m`);
-  process.exit(fail > 0 ? 1 : 0);
+  exitOnceDrained(fail > 0 ? 1 : 0);
 }
 
 main().catch((e) => {
   console.error("Test harness error:", e);
-  process.exit(1);
+  exitOnceDrained(1);
 });

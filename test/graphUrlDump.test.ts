@@ -16,6 +16,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 import { inspect } from "node:util";
 
 import { GraphUrl } from "../packages/orm/src/index.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 const URL = "neo4j://graphuser:Pq1Rs2-graph@graphhost:7687/movies";
 let passed = 0;
@@ -53,4 +54,4 @@ check("the driver still reads the real password", url.password === "Pq1Rs2-graph
 check("the driver still reads the real user", url.username === "graphuser");
 
 console.log(`\n  Results: ${passed} passed, ${failed} failed\n`);
-process.exit(failed > 0 ? 1 : 0);
+exitOnceDrained(failed > 0 ? 1 : 0);

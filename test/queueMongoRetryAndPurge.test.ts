@@ -42,6 +42,8 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 import { connect } from "node:net";
 import { randomUUID } from "node:crypto";
 import { Queue } from "../packages/core/src/index.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
+import { MONGO } from "./_services.ts";
 
 let pass = 0;
 let fail = 0;
@@ -56,8 +58,8 @@ function assert(name: string, condition: boolean, detail = ""): void {
   }
 }
 
-const HOST = process.env.TINA4_TEST_MONGO_HOST ?? "127.0.0.1";
-const PORT = Number(process.env.TINA4_TEST_MONGO_PORT ?? "27017");
+const HOST = MONGO.host;
+const PORT = MONGO.port;
 
 function reachable(host: string, port: number): Promise<boolean> {
   return new Promise((resolve) => {
@@ -233,10 +235,10 @@ async function run(): Promise<void> {
   }
 
   console.log(`\n=== Total: ${pass} passed, ${fail} failed ===`);
-  process.exit(fail === 0 ? 0 : 1);
+  exitOnceDrained(fail === 0 ? 0 : 1);
 }
 
 run().catch((err) => {
   console.error("UNCAUGHT", err);
-  process.exit(1);
+  exitOnceDrained(1);
 });

@@ -16,7 +16,9 @@ import {
 } from "../packages/core/src/index.ts";
 import { mkdirSync, writeFileSync, rmSync, existsSync, readFileSync, mkdtempSync } from "node:fs";
 import { join, dirname } from "node:path";
-import { tmpdir } from "node:os";
+import { tmpdir, homedir } from "node:os";
+import { isolateHome, snapshotTree } from "./_isolatedHome.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let pass = 0;
 let fail = 0;
@@ -32,6 +34,18 @@ function assert(name: string, condition: boolean, detail = "") {
 }
 
 const TEST_DIR = mkdtempSync(join(tmpdir(), "tina4-ai-test-"));
+
+// installSelected()/installAll() install the claude-code skills into the
+// project AND the user's global ~/.claude/skills. Run with the real home, this
+// file rewrote a developer's own skills on every suite run. Everything below
+// runs against a sandbox home; the real one is snapshotted and checked at the
+// end.
+const { home: SANDBOX_HOME, realHome: REAL_HOME } = isolateHome("tina4-ai-home-");
+const REAL_SKILLS = join(REAL_HOME, ".claude", "skills");
+const realSkillsBefore = snapshotTree(REAL_SKILLS);
+// "all" also runs `pip install --upgrade tina4-ai`. PATH holding only node
+// means no pip is found, so the suite never installs into the user's Python.
+process.env.PATH = dirname(process.execPath);
 
 function cleanup() {
   try { rmSync(TEST_DIR, { recursive: true, force: true }); } catch {}
@@ -237,12 +251,34 @@ mkdirSync(TEST_DIR, { recursive: true });
 const allViaString = installSelected(TEST_DIR, "all");
 assert("'all' string installs for all tools", allViaString.length >= 7);
 
+// --- The installer never touched the real home ---
+console.log("\n--- home isolation ---");
+assert("os.homedir() is the sandbox home", homedir() === SANDBOX_HOME, `got: ${homedir()}`);
+assert(
+  "the real ~/.claude/skills is untouched by the installer",
+  snapshotTree(REAL_SKILLS) === realSkillsBefore,
+  `${REAL_SKILLS} changed during the run`,
+);
+{
+  // When the skills were fetched (network), the "global" copy must be in the
+  // sandbox home - proof the global target followed the isolated home.
+  const projectSkill = join(TEST_DIR, ".claude", "skills");
+  const fetched = existsSync(projectSkill);
+  const globalSkills = join(SANDBOX_HOME, ".claude", "skills");
+  assert(
+    "fetched skills land in the sandbox home, not the real one",
+    !fetched || snapshotTree(globalSkills) !== "",
+    `project has ${projectSkill} but ${globalSkills} is empty`,
+  );
+}
+
 // Cleanup
 cleanup();
+try { rmSync(SANDBOX_HOME, { recursive: true, force: true }); } catch {}
 
 // Summary
 console.log(`\n${"=".repeat(50)}`);
 console.log(`  Results: \x1b[32m${pass} passed\x1b[0m, \x1b[31m${fail} failed\x1b[0m`);
 console.log(`${"=".repeat(50)}\n`);
 
-process.exit(fail > 0 ? 1 : 0);
+exitOnceDrained(fail > 0 ? 1 : 0);

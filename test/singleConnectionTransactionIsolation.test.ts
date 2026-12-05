@@ -39,6 +39,7 @@ import { get, startServer } from "../packages/core/src/index.ts";
 import { initDatabase, type Database } from "../packages/orm/src/database.ts";
 import { BaseModel } from "../packages/orm/src/baseModel.ts";
 import { freePort } from "./freePort.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let passed = 0;
 let failed = 0;
@@ -235,4 +236,4 @@ try {
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);
-process.exit(failed ? 1 : 0);
+exitOnceDrained(failed ? 1 : 0);

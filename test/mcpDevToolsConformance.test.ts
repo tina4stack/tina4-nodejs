@@ -37,6 +37,7 @@ import * as os from "node:os";
 import { McpServer, registerDevTools } from "../packages/core/src/mcp.js";
 import { get, post, defaultRouter } from "../packages/core/src/index.js";
 import { initDatabase, closeDatabase } from "../packages/orm/src/index.js";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let pass = 0;
 let fail = 0;
@@ -330,5 +331,5 @@ console.log(`MCP Dev-Tools Conformance: ${pass} passed, ${fail} failed`);
 console.log(`${"=".repeat(50)}\n`);
 
 if (fail > 0) {
-  process.exit(1);
+  exitOnceDrained(1);
 }

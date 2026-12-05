@@ -49,6 +49,7 @@ import { pathToFileURL } from "node:url";
 import { shutdownTimeoutSeconds, DEFAULT_SHUTDOWN_TIMEOUT_SECONDS, shutdownSignals } from "../packages/core/src/server.ts";
 import { moduleUrl, killProcessTree } from "./_portableSpawn.ts";
 import { spawnBreakable, type BreakableChild } from "./_ctrlBreak.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 const __dirname = import.meta.dirname;
 const REPO = resolve(__dirname, "..");
@@ -146,7 +147,7 @@ function httpGet(port: number, path: string, timeoutMs = 30000): Promise<HttpOut
 
 interface Booted { child: ChildProcess; port: number; logPath: string }
 
-interface AppOptions { withBackgroundTask?: boolean; slowSeconds?: number; env?: Record<string, string>; bootLog?: boolean }
+interface AppOptions { withBackgroundTask?: boolean; slowSeconds?: number; env?: Record<string, string>; bootLog?: boolean; selfFetches?: number }
 
 /** A real Tina4 app on disk, ready to launch: its port, cwd, log and env. */
 interface App { port: number; root: string; logPath: string; env: NodeJS.ProcessEnv }
@@ -195,7 +196,13 @@ async function writeApp(opts: AppOptions = {}): Promise<App> {
     `import { startServer } from ${JSON.stringify(moduleUrl(join(REPO, "packages/core/src/index.ts")))};\n` +
       boot +
       bg +
-      `await startServer({ port: ${port}, routesDir: ${JSON.stringify(routes)} } as never);\n`,
+      `await startServer({ port: ${port}, routesDir: ${JSON.stringify(routes)} } as never);\n` +
+      // Outbound fetch() calls made by the app itself, then a marker the test
+      // waits for: enough requests to get undici's WebAssembly parser hot.
+      (opts.selfFetches
+        ? `for (let i = 0; i < ${opts.selfFetches}; i++) await (await fetch("http://127.0.0.1:${port}/fast")).text();\n` +
+          `console.log("SELF-FETCH-DONE");\n`
+        : ""),
   );
 
   return {
@@ -277,6 +284,49 @@ async function bootBreakableServer(opts: AppOptions = {}): Promise<{ server: Bre
     throw err;
   }
   return { server, port: app.port, logPath: app.logPath };
+}
+
+/**
+ * A booted server plus "its shutdown signal": SIGTERM to the process group on
+ * POSIX, a real CTRL_BREAK_EVENT to its own console group on Windows (where
+ * SIGTERM cannot be caught, and SIGBREAK runs the SAME gracefulShutdown()). The
+ * drain contracts below hold for both, so they run on both.
+ */
+interface Running {
+  port: number;
+  logPath: string;
+  signal(): Promise<void>;
+  exit(timeoutMs: number): Promise<{ code: number | null; signal: string | null; timedOut: boolean }>;
+  stop(): Promise<void>;
+}
+
+async function bootRunning(opts: AppOptions = {}): Promise<Running> {
+  if (process.platform === "win32") {
+    const b = await bootBreakableServer(opts);
+    return {
+      port: b.port,
+      logPath: b.logPath,
+      signal: async () => { await b.server.sendBreak(); },
+      exit: async (ms) => {
+        const code = await Promise.race([b.server.exit, sleep(ms).then(() => null)]);
+        return code === null ? { code: null, signal: null, timedOut: true } : { code, signal: null, timedOut: false };
+      },
+      stop: async () => {
+        b.server.kill();
+        breakables.delete(b.server);
+        await Promise.race([b.server.exit, sleep(5000)]);
+        try { rmSync(dirname(b.logPath), { recursive: true, force: true }); } catch { /* best effort */ }
+      },
+    };
+  }
+  const b = await bootServer(opts);
+  return {
+    port: b.port,
+    logPath: b.logPath,
+    signal: async () => kill(b.child, "SIGTERM"),
+    exit: (ms) => waitForExit(b.child, ms),
+    stop: () => cleanup(b),
+  };
 }
 
 /** Resolves with how the child ended: a clean code, or the signal that killed it. */
@@ -369,8 +419,10 @@ console.log("=== Graceful Shutdown (real process, real signal) ===\n");
 // below, driven by a real CTRL_BREAK_EVENT.
 const SIGNALS_DELIVERABLE = process.platform !== "win32";
 if (!SIGNALS_DELIVERABLE) {
-  for (const section of ["SIGTERM: the core contract", "SIGINT: same contract", "SIGHUP: deliberately NOT trapped", "REGRESSION: the background() hang", "The shutdown budget is real, not decorative", "WebSocket peers are told 1001 \"going away\"", "TINA4_DEFAULT_WEBSERVER is accepted, and is a no-op here", "A teardown THROW during shutdown still exits 0 (exception-safe teardown)"]) {
-    console.log(`  SKIP ${section} - POSIX-only: Windows has no catchable SIGTERM/SIGINT/SIGHUP`);
+  // SIGTERM/SIGINT/SIGHUP as such: the SIGBREAK section runs the same core
+  // contract on Windows, and every drain contract below runs there via Ctrl+Break.
+  for (const section of ["SIGTERM: the core contract", "SIGINT: same contract", "SIGHUP: deliberately NOT trapped"]) {
+    console.log(`  SKIP ${section} - [needs:posix-signals] Windows has no catchable SIGTERM/SIGINT/SIGHUP; CI Linux runs it`);
   }
 }
 
@@ -492,6 +544,54 @@ if (process.platform !== "win32") {
   }
 }
 
+// ── A server that has used fetch() still exits 0 ───────────────────────────
+// The handler used to end with a bare process.exit(0). In a process that had
+// made a few fetch() calls, V8 is tiering up undici's WebAssembly parser on a
+// background thread; process.exit() raced that job and Windows' libuv aborted
+// with "Assertion failed: !(handle->flags & UV_HANDLE_CLOSING)", exit 127, on
+// every handled shutdown. The server now exits once its loop drains
+// (exitOnceDrained). Run on every platform - Ctrl+Break on Windows, SIGTERM
+// elsewhere - since the contract (handled signal -> exit 0) is the same.
+{
+  const SELF_FETCHES = 8;
+  const waitForMarker = async (logPath: string): Promise<boolean> => {
+    const deadline = Date.now() + 30_000;
+    while (Date.now() < deadline) {
+      if (readFileSync(logPath, "utf8").includes("SELF-FETCH-DONE")) return true;
+      await sleep(50);
+    }
+    return false;
+  };
+  if (process.platform === "win32") {
+    const b = await bootBreakableServer({ selfFetches: SELF_FETCHES });
+    try {
+      assert("the app made its own fetch() calls before the signal", await waitForMarker(b.logPath),
+        `(no SELF-FETCH-DONE in ${b.logPath})`);
+      await b.server.sendBreak();
+      const code = await Promise.race([b.server.exit, sleep(40_000).then(() => "timeout" as const)]);
+      assert("a server that used fetch() exits 0 on Ctrl+Break", code === 0,
+        `(exit=${code} - 127 or 3221226505 (0xC0000409) is the libuv UV_HANDLE_CLOSING abort)\n${readFileSync(b.logPath, "utf8").slice(-600)}`);
+    } finally {
+      b.server.kill();
+      breakables.delete(b.server);
+      await Promise.race([b.server.exit, sleep(5000)]);
+      try { rmSync(dirname(b.logPath), { recursive: true, force: true }); } catch { /* best effort */ }
+    }
+  } else {
+    const b = await bootServer({ selfFetches: SELF_FETCHES });
+    try {
+      assert("the app made its own fetch() calls before the signal", await waitForMarker(b.logPath),
+        `(no SELF-FETCH-DONE in ${b.logPath})`);
+      kill(b.child, "SIGTERM");
+      const exit = await waitForExit(b.child, 40_000);
+      assert("a server that used fetch() exits 0 on SIGTERM", exit.code === 0 && exit.signal === null,
+        `(code=${exit.code} signal=${exit.signal} timedOut=${exit.timedOut})`);
+    } finally {
+      await cleanup(b);
+    }
+  }
+}
+
 // ── SIGHUP: deliberately NOT trapped ───────────────────────────────────────
 // Pinned so nobody "fixes" this by accident. The Rust CLI owns file watching
 // and production logs go to stdout, so neither Puma's log-reopen nor
@@ -515,14 +615,14 @@ if (SIGNALS_DELIVERABLE) {
 // Registering a listener REPLACES Node's default disposition, so a server with
 // one background task ignored SIGTERM and ran forever. This is the exact
 // scenario, with a real task registered.
-if (SIGNALS_DELIVERABLE) {
-  const b = await bootServer({ withBackgroundTask: true });
+{
+  const b = await bootRunning({ withBackgroundTask: true });
   try {
     const inFlight = httpGet(b.port, "/slow");
     await sleep(600);
-    kill(b.child, "SIGTERM");
+    await b.signal();
     const slow = await inFlight;
-    const exit = await waitForExit(b.child, 40_000);
+    const exit = await b.exit(40_000);
 
     assert("a registered background task does not block shutdown",
       !exit.timedOut && exit.code === 0,
@@ -531,7 +631,7 @@ if (SIGNALS_DELIVERABLE) {
       slow.status === 200 && slow.body === "SLOW-DONE",
       `(got status=${slow.status} body=${slow.body} error=${slow.error})`);
   } finally {
-    await cleanup(b);
+    await b.stop();
   }
 }
 
@@ -539,14 +639,14 @@ if (SIGNALS_DELIVERABLE) {
 // TINA4_SHUTDOWN_TIMEOUT=1 against a 6s handler: the process must give up and
 // exit well before the handler would have finished. The in-flight request IS
 // expected to be cut short here - that is the whole point of a bound.
-if (SIGNALS_DELIVERABLE) {
-  const b = await bootServer({ slowSeconds: 6, env: { TINA4_SHUTDOWN_TIMEOUT: "1" } });
+{
+  const b = await bootRunning({ slowSeconds: 6, env: { TINA4_SHUTDOWN_TIMEOUT: "1" } });
   try {
     const inFlight = httpGet(b.port, "/slow", 20_000);
     await sleep(400);
     const signalledAt = Date.now();
-    kill(b.child, "SIGTERM");
-    const exit = await waitForExit(b.child, 20_000);
+    await b.signal();
+    const exit = await b.exit(20_000);
     const elapsed = Date.now() - signalledAt;
     void inFlight;
 
@@ -554,7 +654,7 @@ if (SIGNALS_DELIVERABLE) {
       !exit.timedOut && exit.code === 0 && elapsed < 4000,
       `(exited after ${elapsed}ms with code=${exit.code}; the handler needed ~5600ms more, the budget was 1s)`);
   } finally {
-    await cleanup(b);
+    await b.stop();
   }
 }
 
@@ -563,8 +663,8 @@ if (SIGNALS_DELIVERABLE) {
 // reconnects on a schedule; a socket that just vanishes looks like a network
 // fault and surfaces as an error. This uses a REAL raw RFC 6455 client over a
 // REAL socket and reads the REAL close frame off the wire.
-if (SIGNALS_DELIVERABLE) {
-  const b = await bootServer({ env: { TINA4_DEBUG: "true", TINA4_NO_AI_PORT: "true" } });
+{
+  const b = await bootRunning({ env: { TINA4_DEBUG: "true", TINA4_NO_AI_PORT: "true" } });
   try {
     const key = randomBytes(16).toString("base64");
     const closeCode = await new Promise<number | string>((resolveCode) => {
@@ -591,7 +691,7 @@ if (SIGNALS_DELIVERABLE) {
           handshakeDone = true;
           buffered = buffered.subarray(headerEnd + 4);
           // Handshake is up. Now signal the server and wait for its close frame.
-          setTimeout(() => kill(b.child, "SIGTERM"), 300);
+          setTimeout(() => void b.signal(), 300);
         }
         // An unmasked server frame: [FIN|opcode][len][payload]. A close frame
         // carries the status code as a big-endian uint16 in its first 2 bytes.
@@ -615,12 +715,12 @@ if (SIGNALS_DELIVERABLE) {
     assert("shutdown closes live WebSockets with RFC 6455 code 1001",
       closeCode === 1001, `(got ${JSON.stringify(closeCode)})`);
 
-    const exit = await waitForExit(b.child, 40_000);
+    const exit = await b.exit(40_000);
     assert("a live WebSocket does not block shutdown",
       !exit.timedOut && exit.code === 0,
       `(code=${exit.code} signal=${exit.signal} timedOut=${exit.timedOut})`);
   } finally {
-    await cleanup(b);
+    await b.stop();
   }
 }
 
@@ -630,21 +730,21 @@ if (SIGNALS_DELIVERABLE) {
 // switch. It still has to be ACCEPTED, because the env surface is uniform
 // across the four and an operator setting it must not get an error or a dead
 // server. Booting with it set and serving a real request is the whole contract.
-if (SIGNALS_DELIVERABLE) {
-  const b = await bootServer({ env: { TINA4_DEFAULT_WEBSERVER: "TRUE" } });
+{
+  const b = await bootRunning({ env: { TINA4_DEFAULT_WEBSERVER: "TRUE" } });
   try {
     const r = await httpGet(b.port, "/fast");
     assert("TINA4_DEFAULT_WEBSERVER is accepted and the server still serves",
       r.status === 200 && r.body === "FAST",
       `(got ${r.status} ${r.body ?? r.error})`);
 
-    kill(b.child, "SIGTERM");
-    const exit = await waitForExit(b.child, 40_000);
+    await b.signal();
+    const exit = await b.exit(40_000);
     assert("TINA4_DEFAULT_WEBSERVER does not change shutdown behaviour",
       !exit.timedOut && exit.code === 0,
       `(code=${exit.code} signal=${exit.signal} timedOut=${exit.timedOut})`);
   } finally {
-    await cleanup(b);
+    await b.stop();
   }
 }
 
@@ -669,10 +769,10 @@ if (SIGNALS_DELIVERABLE) {
 // holds even when the suite runs as root (a 0o444 file does NOT deny root —
 // CAP_DAC_OVERRIDE — the exact ghost this project's strict-write test had to drop
 // uid to avoid). POSIX-only; verified on Linux CI (as the file header states).
-if (SIGNALS_DELIVERABLE) {
+{
   const strictDir = mkdtempSync(join(tmpdir(), "tina4-strictlog-"));
   const strictLog = join(strictDir, "tina4.log");
-  const b = await bootServer({
+  const b = await bootRunning({
     bootLog: true,
     env: {
       TINA4_LOG_STRICT: "true",
@@ -697,8 +797,8 @@ if (SIGNALS_DELIVERABLE) {
       statSync(strictLog).isDirectory(),
       `(expected a directory at ${strictLog} to force EISDIR on the teardown write)`);
 
-    kill(b.child, "SIGTERM");
-    const exit = await waitForExit(b.child, 40_000);
+    await b.signal();
+    const exit = await b.exit(40_000);
 
     // Post-fix: the guard catches the strict-sink throw, degrades, exits 0.
     // Pre-fix: the throw escapes `void gracefulShutdown()` as an
@@ -707,11 +807,11 @@ if (SIGNALS_DELIVERABLE) {
       !exit.timedOut && exit.code === 0 && exit.signal === null,
       `(code=${exit.code} signal=${exit.signal} timedOut=${exit.timedOut} — 1 here is the un-guarded unhandledRejection)`);
   } finally {
-    await cleanup(b);
+    await b.stop();
     try { rmSync(strictDir, { recursive: true, force: true }); } catch { /* best effort */ }
   }
 }
 
 reapAll();
 console.log(`\n=== ${pass} passed, ${fail} failed ===`);
-process.exit(fail > 0 ? 1 : 0);
+exitOnceDrained(fail > 0 ? 1 : 0);

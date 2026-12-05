@@ -31,6 +31,7 @@ import { GENERATORS, RESOLUTION_FLAGS } from "../packages/cli/src/commands/gener
 import { QUEUE_FLAGS } from "../packages/cli/src/commands/queue.ts";
 
 import { npmCommand } from "./_portableSpawn.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 const repoRoot = resolve(import.meta.dirname, "..");
 const binPath = join(repoRoot, "packages/cli/dist/bin.js");
 
@@ -256,4 +257,4 @@ for (const fieldsArg of [["--fields", "price:float"], ["--fields=price:float"]])
 
 try { rmSync(sandbox, { recursive: true, force: true }); } catch { /* best effort */ }
 console.log(`\nResults: ${pass} passed, ${fail} failed`);
-process.exit(fail > 0 ? 1 : 0);
+exitOnceDrained(fail > 0 ? 1 : 0);

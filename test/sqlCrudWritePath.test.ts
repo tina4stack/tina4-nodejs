@@ -43,6 +43,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
 import { Database, createAdapterFromUrl } from "../packages/orm/src/index.js";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
+import { odbcDriverMissing, odbcDriverSkipReason } from "./_odbcDriver.ts";
 
 let pass = 0;
 let fail = 0;
@@ -235,12 +237,19 @@ async function main(): Promise<void> {
       skipEngine(engine.name, engine.tag);
       continue;
     }
+    if (engine.name === "odbc") {
+      const missing = await odbcDriverMissing(url.replace(/^odbc:\/\/\//, ""));
+      if (missing !== null) {
+        console.log(`  \x1b[33mSKIP\x1b[0m odbc write-path characterization ${odbcDriverSkipReason(missing)}`);
+        continue;
+      }
+    }
     console.log(`  ${engine.name}:`);
     await runMatrix(engine, url);
   }
 
   console.log(`\nsqlCrudWritePath: ${pass} passed, ${fail} failed`);
-  if (fail > 0) process.exit(1);
+  if (fail > 0) exitOnceDrained(1);
 }
 
 await main();

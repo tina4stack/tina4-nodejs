@@ -20,6 +20,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 // Run with: npx tsx test/serviceGateContract.test.ts
 
 import { gateFailures, isExcusedSkip, needsTags } from "./_serviceGate.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let passed = 0;
 let failed = 0;
@@ -95,4 +96,4 @@ assert("gate on: only the unexcused line of a mixed output fails",
 console.log(`\n==================================================`);
 console.log(`  Results: ${passed} passed, ${failed} failed`);
 console.log(`==================================================`);
-process.exit(failed > 0 ? 1 : 0);
+exitOnceDrained(failed > 0 ? 1 : 0);

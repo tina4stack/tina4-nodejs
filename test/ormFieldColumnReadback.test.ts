@@ -37,6 +37,7 @@ import {
   bindDatabase,
   createAdapterFromUrl,
 } from "../packages/orm/src/index.js";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let pass = 0;
 let fail = 0;
@@ -444,4 +445,4 @@ for (const engine of ENGINES) {
 rmSync(tmpDir, { recursive: true, force: true });
 
 console.log(`\nORM field column read-back: ${pass} passed, ${fail} failed`);
-process.exit(fail > 0 ? 1 : 0);
+exitOnceDrained(fail > 0 ? 1 : 0);

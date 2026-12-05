@@ -25,6 +25,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { freePort } from "./freePort.ts";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let pass = 0;
 let fail = 0;
@@ -246,7 +247,7 @@ async function main() {
   }
 
   console.log(`\n${pass} passed, ${fail} failed`);
-  if (fail > 0) process.exit(1);
+  if (fail > 0) exitOnceDrained(1);
 }
 
 main();

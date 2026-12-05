@@ -34,6 +34,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Frond } from "../packages/frond/src/index.js";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let passed = 0;
 let failed = 0;
@@ -139,4 +140,4 @@ try {
 
 // eslint-disable-next-line no-console
 console.log(`\nFrond macro default params: ${passed} passed, ${failed} failed\n`);
-if (failed > 0) process.exit(1);
+if (failed > 0) exitOnceDrained(1);

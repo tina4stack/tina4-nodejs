@@ -14,7 +14,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  * doesn't kill the runner. Pass/fail counts are parsed from each
  * file's summary line and aggregated into a grand total.
  */
-import { execSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { readdirSync, readFileSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -25,7 +25,7 @@ import {
 } from "./_serviceGate.ts";
 import { summarizeTestOutput } from "./_testSummary.ts";
 
-import { VITEST_CLI } from "./_portableSpawn.ts";
+import { TSX_CLI, VITEST_CLI } from "./_portableSpawn.ts";
 const __dirname = import.meta.dirname;
 const rootDir = join(__dirname, "..");
 
@@ -70,6 +70,23 @@ if (Buffer.byteLength(process.env.TINA4_SECRET ?? "", "utf8") < 32) {
 const tmpSandbox = join(tmpdir(), `tina4-node-tests-${process.pid}`);
 mkdirSync(tmpSandbox, { recursive: true });
 process.env.TMPDIR = tmpSandbox;
+// os.tmpdir() reads TMPDIR on POSIX but TEMP/TMP on Windows, so TMPDIR alone
+// left every Windows run writing into the real %TEMP%.
+process.env.TEMP = tmpSandbox;
+process.env.TMP = tmpSandbox;
+
+// ── Home sandbox ────────────────────────────────────────────────────────────
+//
+// No test may write into the developer's real home. The AI installer writes the
+// Tina4 skills into ~/.claude/skills as well as the project, and a full run
+// rewrote 38 files in a developer's own skills directory. os.homedir() reads
+// HOME (POSIX) / USERPROFILE (Windows) at call time, so one sandbox home here
+// covers every child. Files that write to the home also isolate it themselves
+// (test/_isolatedHome.ts), so a file run on its own is safe too.
+const homeSandbox = join(tmpSandbox, "home");
+mkdirSync(homeSandbox, { recursive: true });
+process.env.HOME = homeSandbox;
+process.env.USERPROFILE = homeSandbox;
 
 // Guarded on the OWNING pid. A child that re-imports this module, or any forked
 // helper, must never remove the sandbox its parent and siblings are still
@@ -149,20 +166,41 @@ function collectServiceSkips(label: string, output: string): void {
   }
 }
 
+// Per-file wall-clock bound: catches a hung file, nothing else. Measured on a
+// loaded Windows host, cliLint (a real `npm install` of eslint) takes 73s on its
+// own, so the old 60s bound failed a passing file there.
+const FILE_TIMEOUT_MS = 180_000;
+
 console.log(`\n\x1b[1m=== Tina4 Test Suite — ${allFiles.length} test files ===\x1b[0m\n`);
 
 for (const file of allFiles) {
   const filePath = join(__dirname, file);
   const label = file.replace(/\.ts$/, "");
 
+  // node + tsx's own CLI, not `npx tsx` through a shell. On Windows the shell
+  // form is cmd.exe -> npx.cmd -> node (npx) -> node (tsx) -> node (the test):
+  // four process launches per file before a line of the test runs, which on a
+  // loaded Windows host cost more than most files' own run time (a full run
+  // measured ~1 file/minute that way). The timeout also killed only cmd.exe.
+  // spawnSync never throws for a non-zero exit, so a failure is re-raised in the
+  // shape the catch below has always read (status/stdout/stderr).
   try {
-    const output = execSync(`npx tsx "${filePath}"`, {
+    const run = spawnSync(process.execPath, [TSX_CLI, filePath], {
       cwd: rootDir,
       encoding: "utf-8",
       stdio: ["pipe", "pipe", "pipe"],
-      timeout: 60_000,
+      timeout: FILE_TIMEOUT_MS,
       env: { ...process.env },
+      maxBuffer: 64 * 1024 * 1024,
     });
+    if (run.error || run.status !== 0) {
+      throw Object.assign(new Error(run.error?.message ?? `exit ${run.status}`), {
+        stdout: run.stdout,
+        stderr: run.stderr,
+        status: run.status,
+      });
+    }
+    const output = run.stdout;
 
     // Parse "Results: N passed, M failed" from output
     const { passed, failed, reported } = summarizeTestOutput(output);
@@ -338,13 +376,13 @@ const gateFailed = gateOn && serviceSkips.length > 0;
 // DISCARDS anything still sitting in an asynchronously-buffered stdout, and this
 // runner's stdout IS async-buffered whenever it is not a TTY: a backgrounded
 // run, a pipe (`npm test | tee`), or a CI log capture. The loop above is ~260
-// back-to-back execSync() calls, each of which blocks the event loop, so the
+// back-to-back spawnSync() calls, each of which blocks the event loop, so the
 // per-file PASS lines queue up faster than libuv can flush them to a pipe and a
 // large backlog builds by the tail of the run. process.exit() then threw that
 // backlog away — INCLUDING this Grand Total summary — so a piped/backgrounded
 // run stopped mid-list with no summary and exit 1, while the identical run in a
 // terminal (synchronous stdout) looked fine. Assigning process.exitCode lets the
 // event loop drain the buffered writes and exit with the right code on its own;
-// the runner holds no open handles (every child is reaped by execSync/spawnSync),
+// the runner holds no open handles (every child is reaped by spawnSync),
 // so it exits promptly once stdout has drained.
 process.exitCode = totalFail > 0 || filesFailed > 0 || gateFailed ? 1 : 0;

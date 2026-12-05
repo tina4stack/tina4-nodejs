@@ -20,6 +20,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 import { Router, defaultRouter } from "../packages/core/src/index.ts";
 import { realtime } from "../packages/orm/src/realtime/index.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let pass = 0;
 let fail = 0;
@@ -68,4 +69,4 @@ check("only explicit falsey opens the route", (await configAuth("yes-please")) =
 defaultRouter.clear();
 delete process.env.TINA4_RTC_REQUIRE_AUTH;
 console.log(`\n=== Results: ${pass} passed, ${fail} failed ===`);
-process.exit(fail > 0 ? 1 : 0);
+exitOnceDrained(fail > 0 ? 1 : 0);

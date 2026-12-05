@@ -33,6 +33,7 @@ import { tmpdir } from "node:os";
 
 import { DevAdmin, Router } from "../packages/core/src/index.ts";
 import { initDatabase } from "../packages/orm/src/index.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let passed = 0;
 let failed = 0;
@@ -139,11 +140,11 @@ async function main(): Promise<void> {
   }
 
   console.log(`\nResults: ${passed} passed, ${failed} failed`);
-  if (failed > 0) process.exit(1);
+  if (failed > 0) exitOnceDrained(1);
 }
 
 main().catch((e) => {
   console.error(e);
   console.log(`\nResults: ${passed} passed, ${failed + 1} failed`);
-  process.exit(1);
+  exitOnceDrained(1);
 });

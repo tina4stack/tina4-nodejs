@@ -55,6 +55,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 import { connect } from "node:net";
 import { MongoSessionHandler } from "../packages/core/src/sessionHandlers/mongoHandler.js";
 import { closeBridges } from "../packages/core/src/sessionHandlers/syncBridge.js";
+import { MONGO } from "./_services.ts";
 
 let pass = 0;
 let fail = 0;
@@ -69,8 +70,8 @@ function assert(name: string, condition: boolean, detail = ""): void {
   }
 }
 
-const LIVE_HOST = process.env.TINA4_TEST_MONGO_HOST ?? "127.0.0.1";
-const LIVE_PORT = parseInt(process.env.TINA4_TEST_MONGO_PORT ?? "27017", 10);
+const LIVE_HOST = MONGO.host;
+const LIVE_PORT = MONGO.port;
 /** Nothing listens here. The refusal comes from the kernel, not from us. */
 const DEAD_PORT = 59999;
 

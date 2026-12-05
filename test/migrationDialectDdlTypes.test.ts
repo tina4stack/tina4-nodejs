@@ -43,6 +43,7 @@ import {
 } from "../packages/orm/src/index.ts";
 
 import { TSX_CLI } from "./_portableSpawn.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 const repoRoot = resolve(import.meta.dirname, "..");
 const cliBin = join(repoRoot, "packages/cli/src/bin.ts");
 const FIREBIRD_URL = process.env.TINA4_TEST_FIREBIRD_URL;
@@ -270,4 +271,4 @@ if (generated) {
 console.log(`\n  Results: ${passed} passed, ${failed} failed, ${skipped} skipped\n`);
 // node-firebird can leave a handle open after close(); exit explicitly so the
 // runner does not time out on a 100%-pass run (mirrors firebirdProviderContract).
-process.exit(failed > 0 ? 1 : 0);
+exitOnceDrained(failed > 0 ? 1 : 0);

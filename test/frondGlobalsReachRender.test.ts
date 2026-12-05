@@ -32,6 +32,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startServer, get, getFrond, TestClient } from "../packages/core/src/index.ts";
 import { Frond } from "../packages/frond/src/index.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let passed = 0;
 let failed = 0;
@@ -242,10 +243,10 @@ async function main() {
   console.log(`\n==================================================`);
   console.log(`  Results: ${passed} passed, ${failed} failed`);
   console.log(`==================================================`);
-  process.exit(failed > 0 ? 1 : 0);
+  exitOnceDrained(failed > 0 ? 1 : 0);
 }
 
 main().catch((err) => {
   console.error(err);
-  process.exit(1);
+  exitOnceDrained(1);
 });

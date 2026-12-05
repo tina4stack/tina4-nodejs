@@ -42,13 +42,16 @@ import { startServer } from "../packages/core/src/index.ts";
 import { closeBridges } from "../packages/core/src/sessionHandlers/syncBridge.js";
 import http from "node:http";
 import { connect } from "node:net";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { freePort } from "./freePort.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
+import { MONGO } from "./_services.ts";
 
-const MONGO_HOST = process.env.TINA4_TEST_MONGO_HOST ?? "127.0.0.1";
-const MONGO_PORT = parseInt(process.env.TINA4_TEST_MONGO_PORT ?? "27017", 10);
+const MONGO_HOST = MONGO.host;
+const MONGO_PORT = MONGO.port;
 const DATABASE = "tina4_issue136_node";
 const COLLECTION = `sessions_${process.pid}`;
 const REQUESTS = 40;
@@ -77,8 +80,27 @@ function reachable(host: string, port: number): Promise<boolean> {
   });
 }
 
+/**
+ * ESTABLISHED connections from THIS process to the Mongo port, per Windows'
+ * own TCP table: `netstat -ano -p TCP` rows are `TCP local foreign state pid`.
+ * The same question the /proc walk below answers on Linux.
+ */
+function mongoConnectionsWindows(): number {
+  const out = execFileSync("netstat", ["-ano", "-p", "TCP"], { encoding: "utf8", timeout: 10_000 });
+  let count = 0;
+  for (const line of out.split(/\r?\n/)) {
+    const cols = line.trim().split(/\s+/);
+    if (cols.length < 5 || cols[0] !== "TCP") continue;
+    const foreign = cols[2];
+    const foreignPort = foreign.slice(foreign.lastIndexOf(":") + 1);
+    if (foreignPort === String(MONGO_PORT) && cols[3] === "ESTABLISHED" && cols[4] === String(process.pid)) count++;
+  }
+  return count;
+}
+
 /** ESTABLISHED connections from THIS process to the Mongo port, per the kernel. */
 function mongoConnections(): number {
+  if (process.platform === "win32") return mongoConnectionsWindows();
   const inodes = new Set<string>();
   for (const fd of readdirSync("/proc/self/fd")) {
     try {
@@ -104,8 +126,8 @@ function mongoConnections(): number {
 
 console.log("=== MongoDB session backend reuses one client (tina4-python#136 parity) ===\n");
 
-if (!existsSync("/proc/self/net/tcp")) {
-  console.log("  \x1b[33mSKIP\x1b[0m connection count needs the Linux /proc filesystem (runs on the lab and CI)");
+if (process.platform !== "win32" && !existsSync("/proc/self/net/tcp")) {
+  console.log("  \x1b[33mSKIP\x1b[0m connection count [needs:linux-proc] needs the Linux /proc filesystem or Windows netstat (runs on the lab and CI)");
   console.log(`\n  Results: 0 passed, 0 failed, 1 skipped\n`);
   process.exit(0);
 }
@@ -214,4 +236,4 @@ console.log(`\n${"=".repeat(50)}`);
 console.log(`  Results: \x1b[32m${pass} passed\x1b[0m, \x1b[31m${fail} failed\x1b[0m`);
 console.log(`${"=".repeat(50)}\n`);
 
-process.exit(fail > 0 ? 1 : 0);
+exitOnceDrained(fail > 0 ? 1 : 0);

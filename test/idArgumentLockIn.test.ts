@@ -34,6 +34,7 @@ import { GraphQL } from "../packages/core/src/graphql.ts";
 import { SQLiteAdapter } from "../packages/orm/src/adapters/sqlite.ts";
 import { closeDatabase } from "../packages/orm/src/index.ts";
 import { safeErrorText } from "./_safeError.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 process.env.TINA4_SECRET = "id-argument-lock-in-secret-01234567";
 
@@ -250,10 +251,10 @@ async function main(): Promise<void> {
   console.log(`\n==================================================`);
   console.log(`  Results: ${passed} passed, ${failed} failed`);
   console.log(`==================================================`);
-  process.exit(failed > 0 ? 1 : 0);
+  exitOnceDrained(failed > 0 ? 1 : 0);
 }
 
 main().catch((err) => {
   console.error(safeErrorText(err));
-  process.exit(1);
+  exitOnceDrained(1);
 });

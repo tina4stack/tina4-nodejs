@@ -77,6 +77,8 @@ import { DatabaseSync } from "node:sqlite";
 import { appendFileSync, chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
+import { REDIS } from "./_services.ts";
 
 // The real logger must be configured BEFORE it is imported anywhere, because
 // every Log call re-reads the environment (logger.ts readEnv) -- but the file
@@ -219,8 +221,8 @@ function skip(label: string, reason: string) {
 }
 
 const LOG_FILE = join(LOG_DIR, "tina4.log");
-const REDIS_HOST = process.env.TINA4_SESSION_REDIS_HOST ?? "127.0.0.1";
-const REDIS_PORT = Number(process.env.TINA4_SESSION_REDIS_PORT ?? "6379");
+const REDIS_HOST = REDIS.host;
+const REDIS_PORT = REDIS.port;
 
 /**
  * Read the bytes the REAL logger appended to the REAL log file since `from`.
@@ -688,4 +690,4 @@ console.log(`${"=".repeat(50)}\n`);
 // Removing it any earlier deletes the evidence the tests are reading.
 dropTempDir(LOG_DIR);
 
-process.exit(failed > 0 ? 1 : 0);
+exitOnceDrained(failed > 0 ? 1 : 0);

@@ -40,6 +40,7 @@ import {
 } from "../packages/orm/src/index.ts";
 import { ENGINE_ADAPTERS } from "../packages/orm/src/graph/graphDatabase.ts";
 import type { GraphAdapter } from "../packages/orm/src/index.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 // Unique per run so concurrent runs never collide; cleaned before AND after.
 const LABEL = `T4GraphContractTest_${Date.now().toString(36)}`;
@@ -455,5 +456,5 @@ async function runLive(engine: string, cfg: EngineConfig, graph: GraphAdapter): 
   }
 
   console.log(`\n  Results: ${passed} passed, ${failed} failed, ${skipped} skipped\n`);
-  process.exit(failed > 0 ? 1 : 0);
+  exitOnceDrained(failed > 0 ? 1 : 0);
 })();

@@ -33,6 +33,8 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  * TINA4_TEST_ODBC_USERNAME/_PASSWORD drive the credentials case.
  */
 import { Database, initDatabase } from "../packages/orm/src/index.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
+import { odbcDriverMissing, odbcDriverSkipReason } from "./_odbcDriver.ts";
 
 const ODBC_DSN = process.env.TINA4_TEST_ODBC_DSN;
 const ODBC_AUTH_DSN = process.env.TINA4_TEST_ODBC_AUTH_DSN;
@@ -191,9 +193,19 @@ const CRED_CASES: Array<[string, () => Promise<void>]> = [
   }],
 ];
 
+// The ODBC driver itself is a HOST install, not a lab service: with the DSN's
+// driver missing (IM002) every case is tagged [needs:odbc-driver] and CI, which
+// installs it, runs them all (test/_odbcDriver.ts). Any OTHER connect error
+// still fails every case loud.
+const driverMissing = ODBC_DSN ? await odbcDriverMissing(ODBC_DSN) : null;
+
 if (!ODBC_DSN) {
   for (const [name] of CASES) skip(name, "TINA4_TEST_ODBC_DSN not set (needs a live ODBC source)");
   for (const [name] of CRED_CASES) skip(name, "TINA4_TEST_ODBC_DSN not set");
+} else if (driverMissing !== null) {
+  for (const [name] of [...CASES, ...CRED_CASES]) {
+    skip(name, odbcDriverSkipReason(driverMissing));
+  }
 } else {
   for (const [name, run] of CASES) {
     const db = await makeDb();
@@ -219,4 +231,4 @@ if (!ODBC_DSN) {
 }
 
 console.log(`\n  Results: ${passed} passed, ${failed} failed, ${skipped} skipped\n`);
-process.exit(failed > 0 ? 1 : 0);
+exitOnceDrained(failed > 0 ? 1 : 0);

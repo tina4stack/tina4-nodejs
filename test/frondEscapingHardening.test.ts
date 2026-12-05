@@ -12,6 +12,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  * Run with: npx tsx test/frondEscapingHardening.test.ts
  */
 import { Frond } from "../packages/frond/src/index.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let passed = 0;
 let failed = 0;
@@ -61,4 +62,4 @@ assert("F6 constructor call blocked", !f.renderString("{{ d.constructor('return 
 }
 
 console.log(`\nFrond escaping hardening: ${passed} passed, ${failed} failed`);
-if (failed > 0) process.exit(1);
+if (failed > 0) exitOnceDrained(1);

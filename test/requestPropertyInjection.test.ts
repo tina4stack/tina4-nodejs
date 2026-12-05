@@ -29,6 +29,7 @@ import { createRequest } from "../packages/core/src/index.ts";
 import type { Tina4Request } from "../packages/core/src/index.ts";
 import { IncomingMessage } from "node:http";
 import { Socket } from "node:net";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let pass = 0;
 let fail = 0;
@@ -104,4 +105,4 @@ const protoClean = () => (Object.prototype as any).polluted === undefined
 console.log(`\n${"=".repeat(50)}`);
 console.log(`  Results: \x1b[32m${pass} passed\x1b[0m, \x1b[31m${fail} failed\x1b[0m`);
 console.log(`${"=".repeat(50)}\n`);
-process.exit(fail > 0 ? 1 : 0);
+exitOnceDrained(fail > 0 ? 1 : 0);

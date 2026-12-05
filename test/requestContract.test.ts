@@ -38,6 +38,7 @@ import { createResponse } from "../packages/core/src/response.ts";
 import { resetTrustedProxyCache } from "../packages/core/src/trustedProxy.ts";
 import { freePort } from "./freePort.ts";
 import type { Tina4Request, Tina4Response } from "@tina4/core";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let passed = 0;
 let failed = 0;
@@ -161,11 +162,11 @@ async function run(): Promise<void> {
 
   // eslint-disable-next-line no-console
   console.log(`\nResults: ${passed} passed, ${failed} failed\n`);
-  if (failed > 0) process.exit(1);
+  if (failed > 0) exitOnceDrained(1);
 }
 
 run().catch((err) => {
   // eslint-disable-next-line no-console
   console.error(err);
-  process.exit(1);
+  exitOnceDrained(1);
 });

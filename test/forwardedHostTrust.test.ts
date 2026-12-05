@@ -26,6 +26,7 @@ import http from "node:http";
 import { createRequest } from "../packages/core/src/request.ts";
 import { resetTrustedProxyCache } from "../packages/core/src/trustedProxy.ts";
 import { freePort } from "./freePort.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let pass = 0;
 let fail = 0;
@@ -112,4 +113,4 @@ await withEchoServer(async (hit) => {
 setTrusted(undefined);
 
 console.log(`\n  ${pass} passed, ${fail} failed\n`);
-if (fail > 0) process.exit(1);
+if (fail > 0) exitOnceDrained(1);

@@ -13,6 +13,7 @@
  * Run with: npx tsx test/graphqlFanoutLimits.test.ts
  */
 import { GraphQL } from "../packages/core/src/index.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let pass = 0;
 let fail = 0;
@@ -69,4 +70,4 @@ console.log("\n  GraphQL fan-out limits (F2)\n");
 }
 
 console.log(`\n  ${pass} passed, ${fail} failed\n`);
-if (fail > 0) process.exit(1);
+if (fail > 0) exitOnceDrained(1);

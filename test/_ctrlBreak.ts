@@ -43,6 +43,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 import { spawn, type ChildProcess } from "node:child_process";
 import { killProcessTree } from "./_portableSpawn.ts";
+import { join } from "node:path";
 
 const HELPER_CS = String.raw`
 using System;
@@ -203,8 +204,15 @@ export function spawnBreakable(
     {
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
+      // PowerShell writes a ModuleAnalysisCache under LocalApplicationData. With
+      // USERPROFILE pointed at a sandbox home (run-all.ts) that folder resolves
+      // to "", and the cache landed RELATIVE to the cwd - a stray Microsoft/
+      // tree in the repo root. Run the helper in the app's own temp dir and
+      // give the cache an explicit home there.
+      cwd: opts.cwd,
       env: {
         ...opts.env,
+        PSModuleAnalysisCachePath: join(opts.cwd, ".ps-module-analysis-cache"),
         TINA4_CTRLBREAK_CS: HELPER_CS,
         TINA4_CTRLBREAK_CMD: argv.map(quoteArg).join(" "),
         TINA4_CTRLBREAK_CWD: opts.cwd,

@@ -36,6 +36,7 @@ import {
 } from "../packages/core/src/index.ts";
 import { Frond } from "../packages/frond/src/index.ts";
 import { expiredToken } from "./_expiredToken.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 const SECRET = "token-handling-secret-0123456789abcdef";
 const API_KEY = "A".repeat(40);
@@ -218,10 +219,10 @@ async function run(): Promise<void> {
 
   console.log(`\nToken handling: ${passed} passed, ${failed} failed\n`);
   defaultRouter.clear();
-  process.exit(failed > 0 ? 1 : 0);
+  exitOnceDrained(failed > 0 ? 1 : 0);
 }
 
 run().catch((err) => {
   console.error(err);
-  process.exit(1);
+  exitOnceDrained(1);
 });

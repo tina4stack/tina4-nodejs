@@ -16,6 +16,7 @@ import { mkdirSync, writeFileSync, rmSync, mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { freePort } from "./freePort.ts";
 import { tmpdir } from "node:os";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 const TEST_DIR = mkdtempSync(join(tmpdir(), "tina4-integration-test-"));
 const PORT = await freePort();
@@ -259,4 +260,4 @@ delete process.env.TINA4_DEBUG;
 delete process.env.TINA4_SECRET;
 rmSync(TEST_DIR, { recursive: true, force: true });
 
-process.exit(fail > 0 ? 1 : 0);
+exitOnceDrained(fail > 0 ? 1 : 0);

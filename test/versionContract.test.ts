@@ -51,6 +51,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { TSX_CLI, npmCommand } from "./_portableSpawn.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 process.env.TINA4_NO_BROWSER = "true";
 process.env.TINA4_OVERRIDE_CLIENT = "true";
 
@@ -316,4 +317,4 @@ console.log("=== Dynamic framework version (feature 130) ===\n");
 }
 
 console.log(`\n  Results: \x1b[32m${pass} passed\x1b[0m, \x1b[31m${fail} failed\x1b[0m`);
-process.exit(fail > 0 ? 1 : 0);
+exitOnceDrained(fail > 0 ? 1 : 0);
