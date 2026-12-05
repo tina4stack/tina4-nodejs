@@ -9,6 +9,10 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 /**
  * Unit tests for Auth module (JWT, password hashing, middleware).
  * Run with: npx tsx test/auth.test.ts
+ *
+ * No test doubles: the middleware cases send a real request through the real
+ * front controller (TestClient over a real Router), with the middleware as the
+ * route's own middleware. Every env var the file changes is put back at the end.
  */
 import {
   getToken, validToken, getPayload,
@@ -19,7 +23,8 @@ import {
 import { expiredToken } from "./_expiredToken.ts";
 import { generateKeyPairSync } from "node:crypto";
 import type { Tina4Request, Tina4Response, Middleware } from "../packages/core/src/types.ts";
-import type { IncomingMessage, ServerResponse } from "node:http";
+import { Router } from "../packages/core/src/router.ts";
+import { TestClient } from "../packages/core/src/testClient.ts";
 import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let passed = 0;
@@ -36,6 +41,8 @@ function assert(label: string, condition: boolean) {
 }
 
 const SECRET = "test-secret-key-for-jwt-01234567";
+const ENV_KEYS = ["TINA4_SECRET", "TINA4_JWT_ALGORITHM", "TINA4_API_KEY"] as const;
+const savedEnv = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
 process.env.TINA4_SECRET = SECRET;
 
 console.log("=== Auth Tests ===\n");
@@ -192,72 +199,52 @@ console.log("\n-- Auth Middleware --");
 // authMiddleware reads secret from env (process.env.TINA4_SECRET already set to SECRET)
 const mw = authMiddleware();
 
-// Helper to create mock request/response
-function mockRequest(authHeader?: string): Tina4Request {
-  const req = {
-    headers: {} as Record<string, string>,
-    params: {},
-    query: {},
-    body: null,
-    ip: "127.0.0.1",
-    files: [],
-  } as unknown as Tina4Request;
-  if (authHeader) {
-    req.headers.authorization = authHeader;
-  }
-  return req;
-}
-
-function mockResponse(): { response: Tina4Response; lastCall: { data: unknown; status: number } | null } {
-  const state = { lastCall: null as { data: unknown; status: number } | null };
-  const response = function (data?: unknown, statusCode?: number) {
-    state.lastCall = { data, status: statusCode ?? 200 };
-    return response;
-  } as Tina4Response;
-  return { response, get lastCall() { return state.lastCall; } };
+/**
+ * Send one real POST through the front controller to a route whose own
+ * middleware is `middleware`. The route is .noAuth() so the built-in gate
+ * stands aside and the middleware alone decides. `ran` says whether it called
+ * next() (the handler only runs then); `auth` is what the handler saw on
+ * req.auth.
+ */
+async function throughMiddleware(middleware: Middleware, authHeader?: string) {
+  const app = new Router();
+  let ran = false;
+  app.post("/guarded", async (req: Tina4Request, res: Tina4Response) => {
+    ran = true;
+    return res.json({ auth: (req as any).auth ?? null });
+  }, [middleware]).noAuth();
+  const response = await new TestClient(app).post("/guarded", authHeader ? { headers: { authorization: authHeader } } : undefined);
+  const body = (response.json() ?? {}) as Record<string, any>;
+  return { ran, status: response.status, body, auth: body.auth as Record<string, any> | null | undefined };
 }
 
 // Valid token
 {
-  const validToken = getToken({ userId: 7 });
-  const req = mockRequest(`Bearer ${validToken}`);
-  const { response, lastCall } = mockResponse() as any;
-  let nextCalled = false;
-  mw(req, response, () => { nextCalled = true; });
-  assert("Valid token calls next()", nextCalled === true);
-  assert("Valid token attaches auth to request", (req as any).auth?.userId === 7);
-  assert("Valid token does not send response", lastCall === null);
+  const r = await throughMiddleware(mw, `Bearer ${getToken({ userId: 7 })}`);
+  assert("Valid token calls next()", r.ran === true);
+  assert("Valid token attaches auth to request", r.auth?.userId === 7);
+  assert("Valid token does not send response", r.status === 200 && r.body.error === undefined);
 }
 
 // Expired token
 {
-  const expToken = expiredToken({ userId: 1 });
-  const req = mockRequest(`Bearer ${expToken}`);
-  const mock = mockResponse();
-  let nextCalled = false;
-  mw(req, mock.response, () => { nextCalled = true; });
-  assert("Expired token does not call next()", nextCalled === false);
-  assert("Expired token sends 401", mock.lastCall?.status === 401);
+  const r = await throughMiddleware(mw, `Bearer ${expiredToken({ userId: 1 })}`);
+  assert("Expired token does not call next()", r.ran === false);
+  assert("Expired token sends 401", r.status === 401 && r.body.error === "Unauthorized");
 }
 
 // Missing token
 {
-  const req = mockRequest();
-  const mock = mockResponse();
-  let nextCalled = false;
-  mw(req, mock.response, () => { nextCalled = true; });
-  assert("Missing token does not call next()", nextCalled === false);
-  assert("Missing token sends 401", mock.lastCall?.status === 401);
+  const r = await throughMiddleware(mw);
+  assert("Missing token does not call next()", r.ran === false);
+  assert("Missing token sends 401", r.status === 401 && r.body.error === "Unauthorized");
 }
 
 // Invalid Bearer value
 {
-  const req = mockRequest("Bearer garbage.token.here");
-  const mock = mockResponse();
-  let nextCalled = false;
-  mw(req, mock.response, () => { nextCalled = true; });
-  assert("Invalid token does not call next()", nextCalled === false);
-  assert("Invalid token sends 401", mock.lastCall?.status === 401);
+  const r = await throughMiddleware(mw, "Bearer garbage.token.here");
+  assert("Invalid token does not call next()", r.ran === false);
+  assert("Invalid token sends 401", r.status === 401 && r.body.error === "Unauthorized");
 }
 
 // ── Token Refresh ────────────────────────────────────────────────
@@ -372,8 +359,10 @@ console.log("\n-- validateApiKey --");
 }
 
 {
+  const origKey = process.env.TINA4_API_KEY;
   delete process.env.TINA4_API_KEY;
   assert("validateApiKey returns false when no env and no expected", validateApiKey("some-key") === false);
+  if (origKey !== undefined) process.env.TINA4_API_KEY = origKey;
 }
 
 // ── Auth Class Wrapper ───────────────────────────────────────────
@@ -416,14 +405,10 @@ console.log("\n-- Auth Class Wrapper --");
   // 6: authMiddleware actually authorises — a valid Bearer token calls next()
   //    and attaches the decoded payload to req.auth.
   {
-    const mwAuth = Auth.authMiddleware();
-    const req = mockRequest(`Bearer ${Auth.getToken({ userId: 3 })}`);
-    const mock = mockResponse();
-    let nextCalled = false;
-    mwAuth(req, mock.response, () => { nextCalled = true; });
-    assert("Auth.authMiddleware calls next() for a valid token", nextCalled === true);
-    assert("Auth.authMiddleware attaches decoded auth (userId === 3)", (req as any).auth?.userId === 3);
-    assert("Auth.authMiddleware does not send a response on success", mock.lastCall === null);
+    const r = await throughMiddleware(Auth.authMiddleware(), `Bearer ${Auth.getToken({ userId: 3 })}`);
+    assert("Auth.authMiddleware calls next() for a valid token", r.ran === true);
+    assert("Auth.authMiddleware attaches decoded auth (userId === 3)", r.auth?.userId === 3);
+    assert("Auth.authMiddleware does not send a response on success", r.status === 200 && r.body.error === undefined);
   }
 
   // 7: refreshToken re-issues a valid token preserving claims; rejects garbage.
@@ -517,12 +502,9 @@ console.log("\n-- Auth Middleware RS256 --");
 {
   const mwRsa = authMiddleware(publicKey, "RS256");
   const rsaToken = getToken({ userId: 88 }, privateKey, 3600, "RS256");
-  const req = mockRequest(`Bearer ${rsaToken}`);
-  const mock = mockResponse();
-  let nextCalled = false;
-  mwRsa(req, mock.response, () => { nextCalled = true; });
-  assert("RS256 middleware calls next() for valid token", nextCalled === true);
-  assert("RS256 middleware attaches auth", (req as any).auth?.userId === 88);
+  const r = await throughMiddleware(mwRsa, `Bearer ${rsaToken}`);
+  assert("RS256 middleware calls next() for valid token", r.ran === true);
+  assert("RS256 middleware attaches auth", r.auth?.userId === 88);
 }
 
 // ── getToken with explicit secret ───────────────────────────────
@@ -593,6 +575,12 @@ console.log("\n-- authenticateRequest with explicit secret --");
     if (origAlg === undefined) delete process.env.TINA4_JWT_ALGORITHM;
     else process.env.TINA4_JWT_ALGORITHM = origAlg;
   }
+}
+
+// ── Restore the environment this file changed ───────────────────
+
+for (const [k, v] of Object.entries(savedEnv)) {
+  if (v === undefined) delete process.env[k]; else process.env[k] = v;
 }
 
 // ── Summary ───────────────────────────────────────────────────────
