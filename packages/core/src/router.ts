@@ -24,6 +24,15 @@ export function isTrailingSlashRedirectEnabled(): boolean {
 }
 
 /**
+ * Whether a captured parameter, once decoded, has a ".." segment. Such a match
+ * is refused (404), as in Python, PHP and Ruby: a parameter never carries a
+ * step up the directory tree ("/files/..", "/files/%2e%2e", "/files/a%2F..").
+ */
+function capturesParentSegment(match: RegExpExecArray): boolean {
+  return match.slice(1).some((group) => group !== undefined && decodePercent(group).split("/").includes(".."));
+}
+
+/**
  * Coerce a matched path param to its declared type. Mirrors Python/PHP/Ruby:
  * `{id:int}`/`{id:integer}` arrive as a JS integer `number`, `{p:float}`/
  * `{p:number}` as a float `number`, and every other type (string/alpha/alnum/
@@ -478,7 +487,7 @@ export class Router {
   private matchRoute(routes: CompiledRoute[], path: string): MatchResult | null {
     for (const route of routes) {
       const match = route.regex.exec(path);
-      if (match) {
+      if (match && !capturesParentSegment(match)) {
         const params: Record<string, string | number> = {};
         for (let i = 0; i < route.paramNames.length; i++) {
           params[route.paramNames[i]] = coerceParam(decodePercent(match[i + 1]), route.paramTypes[i]);
@@ -621,7 +630,7 @@ export class Router {
       if (route.pattern === pathname) return { route, params: {} };
       const { regex, paramNames } = this.compilePattern(route.pattern);
       const match = regex.exec(pathname);
-      if (match) {
+      if (match && !capturesParentSegment(match)) {
         const params: Record<string, string> = {};
         paramNames.forEach((name, i) => {
           params[name] = decodePercent(match[i + 1]);
@@ -824,7 +833,9 @@ export class Router {
       .join("/");
 
     return {
-      regex: new RegExp(`^${regexStr}$`),
+      // One optional trailing slash, as in Python, PHP and Ruby: /users/ reaches
+      // /users, /users// reaches nothing.
+      regex: new RegExp(`^${regexStr}/?$`),
       paramNames,
       paramTypes,
     };

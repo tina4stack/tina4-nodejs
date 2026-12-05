@@ -34,6 +34,11 @@ const makeOrigin = async () => {
 const a = await makeOrigin(), b = await makeOrigin();
 const dir = mkdtempSync(join(tmpdir(), 'tina4-api-origin-'));
 try {
+  {
+    // Only http:// or https:// makes a URL absolute: "httpbin/echo" is a path on the base.
+    const relative = (await new Api(a.url).get('httpbin/echo')).body as any;
+    check('a path starting with http is relative to the base url', relative?.path === '/httpbin/echo');
+  }
   for (const credentials of ['token', 'headers', 'jar']) {
     const api = new Api(a.url, {
       authHeader: credentials === 'token' ? 'Bearer synthetic-origin-token' : '',

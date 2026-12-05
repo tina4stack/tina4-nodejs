@@ -2115,7 +2115,7 @@ export default async function (req: Tina4Request, res: Tina4Response) {
   writeFileSafe(
     join(loginDir, "post.ts"),
     `import type { Tina4Request, Tina4Response } from "tina4-nodejs";
-import { checkPassword, getToken } from "tina4-nodejs";
+import { checkPassword, getToken, hashPassword, needsRehash } from "tina4-nodejs";
 import User from "../../../../models/User.js";
 
 // Public: login authenticates by password and mints the token.
@@ -2133,9 +2133,17 @@ export default async function (req: Tina4Request, res: Tina4Response) {
   }
 
   const user = await User.selectOne("SELECT * FROM users WHERE email = ?", [email]);
-  if (!user || !checkPassword(password, user.toObject().password as string)) {
+  const stored = user ? (user.toObject().password as string) : "";
+  if (!user || !checkPassword(password, stored)) {
     res.json({ error: "Invalid credentials" }, 401);
     return;
+  }
+
+  // An older hash (a ":" hash from tina4-nodejs 3.0.0-3.10.67, or fewer
+  // iterations) is replaced in the "$" form now the password is known.
+  if (needsRehash(stored)) {
+    (user as unknown as { password: string }).password = hashPassword(password);
+    await user.save();
   }
 
   const data = user.toObject();

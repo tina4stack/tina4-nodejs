@@ -11,6 +11,10 @@ https://tina4.com/nodejs/36-releases
 ### Changed
 
 - The database connect-timeout decision (already monotonic only) is the pure `connectTimeoutError(host, port, elapsedMs, budgetMs, cause)`, the same rule and clock as Python, PHP and Ruby. No behaviour change.
+- A route parameter never carries a `..` segment: `/files/..`, `/files/%2e%2e` and `/files/a%2F..` now get 404 instead of reaching a `/files/{name}` route with `..` in the parameter (same in all four frameworks).
+- A route matches through one trailing slash, as in Python, PHP and Ruby: `/users/` reaches a `/users` route (it got 404). Two or more trailing slashes still get 404.
+- The request path is the path as sent: dot segments are no longer resolved, so `/x/../users` gets 404 (it reached `/users`).
+- Passwords hashed by tina4-nodejs 3.0.0 to 3.10.67 (`pbkdf2_sha256:iterations:salt:hash`) still verify. New `needsRehash(hash)` is true for them (and for hashes with fewer iterations), so after `checkPassword` passes the app stores `hashPassword(password)` in the `$` form; the generated `/api/auth/login` route now does this. `hashPassword` only ever writes the `$` form.
 - **The gallery has moved to [tina4stack/tina4-demos](https://github.com/tina4stack/tina4-demos)** (ADR-0120) (the `nodejs/` folder). If you deployed a gallery demo into `src/`, delete it; [`demos/README.md`](demos/README.md) lists the files. The package no longer ships `packages/core/gallery/`, the dev admin no longer serves `/__dev/api/gallery` or `/__dev/api/gallery/deploy`, and the welcome page shows a short Demos section with links to the demos repository instead of the gallery cards and **Deploy** buttons. The welcome page makes no request of its own.
 
 ## 3.13.170 - 2026-12-05
