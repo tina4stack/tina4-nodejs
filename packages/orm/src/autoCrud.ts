@@ -68,23 +68,32 @@ function allowListedBody(
  * `public` is the cross-backend escape hatch (parity with python's `public=True`
  * and php's `bool $public`). Write routes (POST/PUT/DELETE) are secure-by-default
  * — the router gates them unless a def sets `secure: false`. Set `public: true`
- * to open the generated write routes explicitly. Reads (GET) are always public.
+ * to open the generated write routes explicitly. Reads (GET) are public by
+ * default (ADR-0094); `secureReads: true` makes the list and get-by-id routes
+ * require a token as well, as a `secure: true` route does, and route lists and
+ * Swagger then show them secured.
  */
 export interface AutoCrudOptions {
   /** When true, the generated write routes (POST/PUT/DELETE) are OPEN (secure:false). Default false → secure. */
   public?: boolean;
+  /** When true, the read routes (GET list, GET by id) require a token (secure:true). Default false → public reads. */
+  secureReads?: boolean;
 }
 
 export class AutoCrud {
   private static registered: Map<string, DiscoveredModel> = new Map();
   /** tableName -> public-writes flag (default secure); mirrors php's `$this->public`. */
   private static publicWrites: Map<string, boolean> = new Map();
+  /** tableName -> secure-reads flag (default public reads); mirrors php's `$this->secureReads`. */
+  private static secureReads: Map<string, boolean> = new Map();
 
   /**
    * Register a model for auto-CRUD.
    *
    * @param options.public If true, the generated write routes are OPEN (no auth).
    *   Default (false) keeps them secure-by-default, matching the framework's write gate.
+   * @param options.secureReads If true, the read routes (GET list, GET by id) require a
+   *   token too. Default (false) keeps reads public (ADR-0094).
    */
   static register(model: DiscoveredModel, prefix: string = "/api", options: AutoCrudOptions = {}): void {
     const tableName = model.definition.tableName;
@@ -93,6 +102,7 @@ export class AutoCrud {
     }
     AutoCrud.registered.set(tableName, model);
     AutoCrud.publicWrites.set(tableName, options.public === true);
+    AutoCrud.secureReads.set(tableName, options.secureReads === true);
   }
 
   /**
@@ -121,17 +131,19 @@ export class AutoCrud {
   static clear(): void {
     AutoCrud.registered.clear();
     AutoCrud.publicWrites.clear();
+    AutoCrud.secureReads.clear();
   }
 
   /**
    * Generate route definitions for all registered models, honouring each
-   * model's per-table `public` flag (set at register/discover time).
+   * model's per-table `public` and `secureReads` flags (set at register/discover time).
    */
   static generateRoutes(): RouteDefinition[] {
     const routes: RouteDefinition[] = [];
     for (const [tableName, model] of AutoCrud.registered) {
       const isPublic = AutoCrud.publicWrites.get(tableName) === true;
-      routes.push(...generateCrudRoutes([model], { public: isPublic }));
+      const readsSecure = AutoCrud.secureReads.get(tableName) === true;
+      routes.push(...generateCrudRoutes([model], { public: isPublic, secureReads: readsSecure }));
     }
     return routes;
   }
@@ -159,12 +171,16 @@ export function crudEligibleModels(models: DiscoveredModel[]): DiscoveredModel[]
  *   cross-backend escape hatch (parity with python `public=True` / php `$public`).
  *   Default (false) leaves `secure` unset so the router gates writes (secure:true).
  *   GET routes are unaffected (reads are already public).
+ * @param options.secureReads When true, the GET list and GET-by-id routes are
+ *   `secure: true` (a token is required). Default (false) leaves reads public.
  */
 export function generateCrudRoutes(models: DiscoveredModel[], options: AutoCrudOptions = {}): RouteDefinition[] {
   const routes: RouteDefinition[] = [];
   // Only writes are gated; `public` flips them open. Spread this into POST/PUT/
   // DELETE defs so the default path leaves `secure` unset (router → secure:true).
   const writeSecurity = options.public === true ? { secure: false as const } : {};
+  // Reads are public unless `secureReads` opts them in to the token gate.
+  const readSecurity = options.secureReads === true ? { secure: true as const } : {};
 
   for (const { definition } of models) {
     const { tableName, fields, softDelete, tableFilter, fieldMapping, dbName } = definition;
@@ -197,6 +213,7 @@ export function generateCrudRoutes(models: DiscoveredModel[], options: AutoCrudO
     routes.push({
       method: "GET",
       pattern: basePath,
+      ...readSecurity,
       meta: {
         summary: `List ${tableName}`,
         tags: [tableName],
@@ -262,6 +279,7 @@ export function generateCrudRoutes(models: DiscoveredModel[], options: AutoCrudO
     routes.push({
       method: "GET",
       pattern: `${basePath}/{id}`,
+      ...readSecurity,
       meta: {
         summary: `Get ${tableName} by ID`,
         tags: [tableName],
