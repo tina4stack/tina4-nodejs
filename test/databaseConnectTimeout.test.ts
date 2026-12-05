@@ -182,6 +182,15 @@ try {
       `(got ${expired?.message})`);
     assert("an unbounded connect is never reported as a timeout",
       connectTimeoutError("db.internal", 5432, 9_999_000, null) === null);
+    const driverSaid = connectTimeoutError("db.internal", 5432, 1560, 2000,
+      new Error("connection to server failed: timeout expired"));
+    assert("the driver's own timeout is a timeout inside the bound",
+      driverSaid !== null && driverSaid.message.includes("db.internal:5432 timed out after 1.6s")
+        && driverSaid.message.includes("TINA4_DATABASE_CONNECT_TIMEOUT")
+        && connectTimeoutError("db.internal", 5432, 400, 2000, new Error("server closed: timed out")) !== null
+        && connectTimeoutError("db.internal", 5432, 400, 2000, new Error("Connection refused")) === null
+        && connectTimeoutError("db.internal", 5432, 400, null, new Error("timeout expired")) === null,
+      `(got ${driverSaid?.message})`);
   }
 
   // -- 5. resolution: garbage, valid, and the documented opt-out -------------
