@@ -6,6 +6,70 @@ number means the same thing everywhere.
 **The authoritative release notes for every shipped version live in the documentation:**
 https://tina4.com/nodejs/36-releases
 
+## 3.13.170 - 2026-12-05
+
+### Hardening and behaviour changes
+
+- **A token always expires.** `getToken(p, secret, 0)` / `getToken(p, 0)` now uses the default lifetime (`TINA4_TOKEN_EXPIRES_IN`, then `TINA4_TOKEN_LIMIT`, then 60 minutes); a lifetime of 0 used to mint a token with no `exp`. A negative lifetime also uses the default, with one warning (it gave a token that had already expired) (#261).
+- **A failed Bearer token is a 401.** When the Bearer token fails verification, the gate answers 401 even if the body token, the session token or a live SSO session would authenticate the request (all three let it through before) (#261).
+- **`FreshToken` keeps the expiry it arrived with.** For a body `formToken` the gate returns the same token instead of re-signing it with a new full lifetime (#261).
+- `validToken` returns null for a signed token whose payload is not a JSON object (the gate used to set `req.user` to it) (#261).
+- **Password hashes:** `checkPassword` refuses a stored iteration count that is not a plain whole number from 1 to 5,000,000 (`1000x` was read as 1000), or an empty salt or hash, before any hashing; `hashPassword` throws `RangeError` outside that range. `MAX_PASSWORD_ITERATIONS` is exported. The default stays 260000 (#261, #265).
+- A JSON body with an unpaired surrogate escape (`\ud800` alone) is read as malformed JSON: `req.body` is the raw string. Such values used to turn into U+FFFD, so two different ones compared equal (#265).
+- A route with `.role()`/`.can()` that is also `.noAuth()` keeps its guard in either order (no token is 401, the wrong role is 403); it used to answer anonymous callers in both orders. `listRoutes()` gains a `guarded` flag, and the MCP route list and Swagger report such a route as needing a token (#257).
+- With `TINA4_CSRF` on, a Bearer value with whitespace around it no longer exempts a write from the form-token check. The scheme is read in any case (`bearer`, `BEARER`) by the gate, `authMiddleware`, `authenticateRequest` and the form-token check (#257, #261).
+- **Proxy headers:** the session cookie's `Secure` flag, HSTS, the CORS same-origin check (including `X-Forwarded-Host`) and the WSDL endpoint address honour forwarded headers only from a peer listed in `TINA4_TRUSTED_PROXIES` (#260).
+- **Sessions:** a failed store read keeps the cookie's id but marks it unconfirmed, so for the rest of that request nothing is written under that id and no cookie is sent (#260).
+- **Sign-in:** the README and skill references now call `req.session.regenerate()` at sign-in, so the id the browser had before signing in does not open the signed-in session. Do the same in your own sign-in routes (#264).
+- **SSO:** introspection mode (the default) now checks the ID token's `iss`, `aud`/`azp`, `exp`, `iat`, `sub` and `nonce`, as `TINA4_SSO_VERIFY=jwks` does; its `sub` must match the introspected subject, and a refresh that returns an ID token is checked the same way. `iat` is required in both modes. A wrong `state` gets a 400 without cancelling the sign-in in progress (#258).
+- **SSO settings have ceilings:** `TINA4_SSO_CLOCK_SKEW` at most 300 and `TINA4_SSO_JWKS_MAX_AGE` at most 86400, plain ASCII digits only; anything else fails configuration with an error naming the setting (#265).
+- **`req.path` is the path the router matches:** percent-escapes decoded once, except `%2F` and `%25`. The new `req.rawPath` is the path as sent (#262).
+- **Response cache:** an entry never outlives the response's own `s-maxage`/`max-age`/`Expires`, and a response that is stale on arrival is not stored (#262).
+- The dev dashboard's `scaffold/run` validates the generator kind before it reaches a child process (#263).
+- `tina4 generate` creates files with an exclusive write, so a file created between the existence check and the write is never overwritten (#266).
+
+### Fixes
+
+- **The API key works as documented.** `Authorization: Bearer <TINA4_API_KEY>` opens secured routes (it answered 401). No user is attached, so `.role()`/`.can()` routes still answer 403. With `TINA4_CSRF` on, a write authenticated by the key is not asked for a form token (#257, #261).
+- `getToken` and `refreshToken` honour `TINA4_TOKEN_EXPIRES_IN`/`TINA4_TOKEN_LIMIT` (both were a fixed 60), as do Frond form tokens (`abc` gave tokens that had already expired). New exports: `bearerFromHeader`, `tokenLifetimeMinutes`, `isIdentityPayload` (#261).
+- The dev MCP `route_list` reports `.noAuth()` routes as public (#256).
+- `syncModels()` adds missing columns on PostgreSQL and MySQL (it logged "Added column" and created nothing), and an old `tina4_migration` table is upgraded, so `migrate()` no longer re-runs applied migrations. A bad field definition now makes the sync throw (#254).
+- The route helpers (`Router.get/post/put/patch/delete/any`, the instance methods, the top-level route functions and `RouteGroup`) pass the `template` argument on, so the template is rendered instead of the handler's object being sent as JSON (#255).
+- **Sign-out always works.** `POST /auth/logout` is public and ends the local session even after the provider's token lifetime has passed, or with no session. `post_logout_redirect_uri` defaults to the local path on the origin of `TINA4_SSO_REDIRECT_URI` (#258).
+- **Session cookie:** it is re-sent on every response for a stored session; `destroy()` sends an expired cookie; `gc()` sweeps the MongoDB store (#260, #264).
+- **Concurrent session saves:** the file store writes to a temporary file and renames it into place, so a reader never sees a half-written record, and resuming a session no longer writes the record back at the start of the request. Across processes the later save wins (documented in CLAUDE.md) (#260).
+- MongoDB session store credentials (in `TINA4_SESSION_MONGO_URI` or `TINA4_SESSION_MONGO_USERNAME`/`TINA4_SESSION_MONGO_PASSWORD`) are passed to the driver; they were read and then dropped (#264).
+- `res.render(...)` with no status keeps a status set with `res.status()` (#262).
+- `new Api("")` sends its Authorization header, and per-call Authorization/Cookie headers, to the URL each call names. A redirect to another origin still drops them (#262).
+- `WSDLService.register(router)` works with Tina4's Router (the service's routes never answered), and the replies go out as `text/xml` (#262).
+- A Kafka broker socket that drops while idle no longer crashes the app, and MQTT and Kafka never send an IP address as the TLS server name (Node 25 refuses one) (#263).
+- The rate limiter sweeps idle addresses once a window, and the `RateLimiter` class sweeps too (#259).
+
+### Windows
+
+- A server that had used `fetch()` no longer crashes with a libuv assertion when it exits: a handled shutdown lets Node exit once the event loop drains (#263).
+- The boot port check probes the server's own host and reads the listening table; the port-takeover lookup matches the exact local port (#263).
+- The MCP `file_write` tool syntax-checks the files it writes, using the project's own TypeScript; tina4-ai installs without `which`; the `cd` hint printed by `init` changes drive and handles spaces; an MSSQL URL's `?options` are no longer read as part of the database name (#263).
+- The full Node suite runs on Windows against the lab services (#263).
+
+### Behaviour changes users will notice
+
+- **Rate-limit settings are checked at startup.** A `TINA4_RATE_LIMIT` or `TINA4_RATE_WINDOW` that is not a positive whole number makes `startServer()` reject with `RateLimitConfigError` (exported) naming the setting. `false`, `0`, `no` or `off` switches the built-in limiter and `RateLimiterMiddleware` off (logged once); `off` was read as no limit and `0` refused every request. The policy is read once, before cluster workers fork. Health and readiness probes are never counted. The limiter stays on by default (100 requests a minute) (#259).
+- **SSO starts while the provider is unreachable.** One warning is logged and the app serves; the SSO routes answer `503 SSO_PROVIDER_UNAVAILABLE` and retry discovery at most once every 60 seconds (#265).
+- **`TINA4_SESSION_TTL=0` never expires,** and the cookie lasts for the browser session (it went out with `Max-Age=0`). Negative, decimal and text values use 3600 with one warning (#260).
+- An invalid `TINA4_SESSION_NAME` (not an HTTP token) is replaced by `tina4_session` with one logged error; a line break in it used to fail every request (#264).
+- A MongoDB session store with credentials needs the `mongodb` package; without it (or with `TINA4_MONGO_FORCE_RAW`) each operation fails with an error naming it (#264).
+- A body `formToken` that fails verification is skipped, so a signed-in user posting a stale form is authenticated by the session (#261).
+- On a request the auth gate refuses, the app-wide after-hooks now run and the route's own do not (#262).
+- The publish workflow uses npm trusted publishing only; the unused token variable is gone.
+
+### Upgrade notes
+
+- If your app ever minted tokens with a lifetime of 0, those tokens never expire: rotate `TINA4_SECRET`.
+- Behind a TLS-terminating proxy, list it in `TINA4_TRUSTED_PROXIES` (or set `TINA4_SESSION_SECURE=true`). Only a listed proxy's forwarded headers count for the session cookie's `Secure` flag, HSTS, the CORS same-origin check and the WSDL address, and the rate limiter tells clients apart only through a listed proxy.
+- A MongoDB session store with credentials needs the official driver: `npm install mongodb`.
+- An invalid rate-limit setting now stops startup: check `TINA4_RATE_LIMIT` and `TINA4_RATE_WINDOW` before you deploy.
+
 ## 3.13.169 - 2026-12-02
 
 ### Changed (behaviour changes, read before upgrading)
