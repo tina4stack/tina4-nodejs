@@ -36,6 +36,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 import { TSX_CLI, moduleUrl, killProcessTree } from "./_portableSpawn.ts";
+import { removeDirRetrying } from "./_tempDir.ts";
 const HERE = import.meta.dirname;
 const REPO = resolve(HERE, "..");
 
@@ -53,7 +54,7 @@ afterEach(() => {
     }
   }
   spawned.clear();
-  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  for (const dir of dirs.splice(0)) removeDirRetrying(dir);
 });
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
@@ -188,6 +189,9 @@ async function startProbe(port: number, env: Record<string, string> = {}): Promi
 const blockedLines = (log: string): string[] =>
   log.split("\n").filter((line) => line.includes("Event loop blocked"));
 
+/** The reported stall of a "blocked" line, in ms. */
+const blockedMs = (line: string): number => Number(/blocked for (\d+)ms/.exec(line)?.[1] ?? 0);
+
 describe("event loop block watchdog", () => {
   it("warns, and names the duration, when a handler occupies the loop", async () => {
     const probe = await startProbe(7841, { TINA4_LOOP_LAG_WARN_MS: "250" });
@@ -198,19 +202,29 @@ describe("event loop block watchdog", () => {
     const lines = blockedLines(probe.log());
     expect(lines.length).toBeGreaterThan(0);
     // The number has to be real: a warning that says "blocked" without saying
-    // for how long cannot tell a 300ms hiccup from a 12s stall.
-    const reported = Number(/blocked for (\d+)ms/.exec(lines[0])?.[1] ?? 0);
-    expect(reported).toBeGreaterThan(900);
-    expect(lines[0]).toContain("queue");
+    // for how long cannot tell a 300ms hiccup from a 12s stall. Judged on the
+    // LONGEST stall reported, not the first line: on a loaded host the first
+    // request's one-off route compile can stall past the 250ms threshold too
+    // (measured 270-334ms on Windows, on plain v3 as well), and lands first.
+    const busiest = lines.reduce((a, b) => (blockedMs(b) > blockedMs(a) ? b : a));
+    expect(blockedMs(busiest)).toBeGreaterThan(900);
+    expect(busiest).toContain("queue");
   }, 90_000);
 
   it("stays silent for a handler that awaits for just as long", async () => {
     const probe = await startProbe(7842, { TINA4_LOOP_LAG_WARN_MS: "250" });
 
+    // Warm the route once: its first request compiles the handler module,
+    // a one-off that can itself stall past 250ms on a loaded host. The
+    // contract is about the HANDLER awaiting, so judge the second request.
+    await resilientGet(probe.port, "/awaited");
+    await sleep(400);
+    const before = blockedLines(probe.log()).length;
+
     await resilientGet(probe.port, "/awaited");
     await sleep(400);
 
-    expect(blockedLines(probe.log())).toEqual([]);
+    expect(blockedLines(probe.log()).slice(before)).toEqual([]);
   }, 90_000);
 
   it("blocks other requests only in the busy case, and that is what it reports", async () => {

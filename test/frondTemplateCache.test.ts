@@ -27,6 +27,7 @@ import { mkdirSync, writeFileSync, rmSync, mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let passed = 0;
 let failed = 0;
@@ -191,4 +192,4 @@ console.log(`\n=== Results: ${passed} passed, ${failed} failed ===`);
 
 try { rmSync(tmpDir, { recursive: true, force: true }); } catch {}
 
-process.exit(failed > 0 ? 1 : 0);
+exitOnceDrained(failed > 0 ? 1 : 0);

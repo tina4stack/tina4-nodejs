@@ -40,6 +40,7 @@ import {
   computeAcceptKey,
 } from "../packages/core/src/index.ts";
 import type { WebSocketRouteHandler, WebSocketConnection } from "../packages/core/src/index.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let pass = 0;
 let fail = 0;
@@ -296,4 +297,4 @@ function handshake(
 srv.close();
 
 console.log(`\nResults: ${pass} passed, ${fail} failed`);
-process.exit(fail > 0 ? 1 : 0);
+exitOnceDrained(fail > 0 ? 1 : 0);

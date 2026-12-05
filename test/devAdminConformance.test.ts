@@ -42,6 +42,7 @@ import { mkdirSync, writeFileSync, existsSync, readFileSync, rmSync, mkdtempSync
 import { join } from "node:path";
 import { freePort } from "./freePort.ts";
 import { tmpdir } from "node:os";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 const TEST_DIR = mkdtempSync(join(tmpdir(), "tina4-devadmin-conformance-test-"));
 const SECRET = "sup3r-sekret-do-not-leak-127-32bytes";
@@ -454,4 +455,4 @@ console.log(`\n${"=".repeat(60)}`);
 console.log(`  Results: \x1b[32m${pass} passed\x1b[0m, \x1b[31m${fail} failed\x1b[0m`);
 console.log(`${"=".repeat(60)}\n`);
 
-process.exit(fail > 0 ? 1 : 0);
+exitOnceDrained(fail > 0 ? 1 : 0);

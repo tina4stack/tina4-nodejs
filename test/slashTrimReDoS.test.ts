@@ -19,6 +19,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  * Run with: npx tsx test/slashTrimReDoS.test.ts
  */
 import { rtrimSlashes, trimSlashes } from "../packages/core/src/slashTrim.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let passed = 0;
 let failed = 0;
@@ -50,4 +51,4 @@ assert("trimSlashes stays linear on 400k slashes", underBound(() => trimSlashes(
 console.log("\n==================================================");
 console.log(`  Results: \x1b[32m${passed} passed\x1b[0m, \x1b[31m${failed} failed\x1b[0m`);
 console.log("==================================================");
-if (failed > 0) process.exit(1);
+if (failed > 0) exitOnceDrained(1);

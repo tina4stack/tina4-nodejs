@@ -31,6 +31,7 @@ console.log("=== basePath Route Discovery Tests ===\n");
 
 // Create a temporary directory structure simulating basePath usage
 import { tmpdir } from "node:os";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 const tmpBase = mkdtempSync(join(tmpdir(), "tina4-basepath-test-"));
 const routesDir = join(tmpBase, "src", "routes");
 const apiUsersDir = join(routesDir, "api", "users");
@@ -122,4 +123,4 @@ try {
 }
 
 console.log(`\n=== Results: ${pass} passed, ${fail} failed ===`);
-if (fail > 0) process.exit(1);
+if (fail > 0) exitOnceDrained(1);

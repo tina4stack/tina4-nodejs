@@ -23,6 +23,7 @@ import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isTruthy, loadEnv } from "../packages/core/src/dotenv.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 const here = import.meta.dirname;
 const corpus = JSON.parse(readFileSync(join(here, "fixtures", "dotenv_corpus.json"), "utf-8"));
@@ -199,4 +200,4 @@ console.log(`\n${"=".repeat(50)}`);
 console.log(`  Results: \x1b[32m${pass} passed\x1b[0m, \x1b[31m${fail} failed\x1b[0m`);
 console.log(`${"=".repeat(50)}\n`);
 
-process.exit(fail > 0 ? 1 : 0);
+exitOnceDrained(fail > 0 ? 1 : 0);

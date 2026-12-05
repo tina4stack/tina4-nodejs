@@ -28,6 +28,7 @@ import { connect } from "node:net";
 import { handle, start, stop, startServer } from "../packages/core/src/server.js";
 import { get, defaultRouter } from "../packages/core/src/router.js";
 import { freePort } from "./freePort.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 // ── Real-IO helpers (no mocks) ───────────────────────────────────────────
 
@@ -200,10 +201,10 @@ async function main() {
   void startServer;
   void defaultRouter;
   console.log(`\nResults: ${passed} passed, ${failed} failed`);
-  if (failed > 0) process.exit(1);
+  if (failed > 0) exitOnceDrained(1);
 }
 
 main().catch((err) => {
   console.error(err);
-  process.exit(1);
+  exitOnceDrained(1);
 });

@@ -14,6 +14,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 import { Router, defaultRouter } from "../packages/core/src/index.ts";
 import type { Tina4Request, Tina4Response, WebSocketRouteHandler } from "../packages/core/src/index.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let pass = 0;
 let fail = 0;
@@ -278,4 +279,4 @@ assert("Second WS route matches", wsNotify?.handler === wsHandler2);
 
 // --- Summary ---
 console.log(`\n=== Results: ${pass} passed, ${fail} failed ===`);
-process.exit(fail > 0 ? 1 : 0);
+exitOnceDrained(fail > 0 ? 1 : 0);

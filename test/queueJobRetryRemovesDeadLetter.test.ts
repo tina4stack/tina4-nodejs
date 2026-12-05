@@ -31,6 +31,7 @@ import { mkdtempSync, rmSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Queue } from "../packages/core/src/index.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let pass = 0;
 let fail = 0;
@@ -113,4 +114,4 @@ try { rmSync(sandbox, { recursive: true, force: true }); } catch { /* ignore */ 
 delete process.env.TINA4_QUEUE_PATH;
 
 console.log(`\n=== Total: ${pass} passed, ${fail} failed ===`);
-process.exit(fail === 0 ? 0 : 1);
+exitOnceDrained(fail === 0 ? 0 : 1);

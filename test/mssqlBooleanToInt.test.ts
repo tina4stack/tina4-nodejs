@@ -18,6 +18,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  * tina4-python/tests/test_mssql_boolean_to_int_wiring.py.
  */
 import { MssqlAdapter, FirebirdAdapter } from "../packages/orm/src/index.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let passed = 0;
 let failed = 0;
@@ -56,4 +57,4 @@ console.log("--- firebird booleanToInt wiring (parity guard) ---");
 }
 
 console.log(`\n  Results: ${passed} passed, ${failed} failed\n`);
-process.exit(failed > 0 ? 1 : 0);
+exitOnceDrained(failed > 0 ? 1 : 0);

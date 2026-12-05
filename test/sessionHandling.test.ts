@@ -43,6 +43,7 @@ import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 import { TSX_CLI } from "./_portableSpawn.ts";
 import { sessionTtl } from "../packages/core/src/session.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let pass = 0;
 let fail = 0;
@@ -390,4 +391,4 @@ try {
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);
-if (fail > 0) process.exit(1);
+if (fail > 0) exitOnceDrained(1);

@@ -31,6 +31,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 import process from "node:process";
 import net from "node:net";
 import { Database, createAdapterFromUrl } from "@tina4/orm";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 const PG_HOST = process.env.TINA4_TEST_PG_HOST ?? "127.0.0.1";
 const PG_PORT = parseInt(process.env.TINA4_TEST_PG_PORT ?? "55432", 10);
@@ -259,10 +260,10 @@ async function run(): Promise<void> {
   });
 
   console.log(`\npgProviderContract: ${pass} passed, ${fail} failed`);
-  process.exit(fail === 0 ? 0 : 1);
+  exitOnceDrained(fail === 0 ? 0 : 1);
 }
 
 run().catch((e) => {
   console.error("Integration test failed:", "service operation failed");
-  process.exit(1);
+  exitOnceDrained(1);
 });

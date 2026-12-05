@@ -34,6 +34,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import http from "node:http";
 import { freePort } from "./freePort.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let passed = 0;
 let failed = 0;
@@ -155,5 +156,5 @@ main().catch((e) => {
   console.error("FATAL", e);
   process.chdir(originalCwd);
   rmSync(scaffold, { recursive: true, force: true });
-  process.exit(1);
+  exitOnceDrained(1);
 });

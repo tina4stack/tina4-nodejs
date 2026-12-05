@@ -19,6 +19,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import { GraphQL } from "../packages/core/src/index.ts";
 import { safeErrorText } from "./_safeError.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let passed = 0;
 let failed = 0;
@@ -66,10 +67,10 @@ async function run(): Promise<void> {
   console.log(`\n==================================================`);
   console.log(`  Results: ${passed} passed, ${failed} failed`);
   console.log(`==================================================`);
-  process.exit(failed > 0 ? 1 : 0);
+  exitOnceDrained(failed > 0 ? 1 : 0);
 }
 
 run().catch((err) => {
   console.error(safeErrorText(err));
-  process.exit(1);
+  exitOnceDrained(1);
 });

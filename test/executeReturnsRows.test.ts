@@ -41,6 +41,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Database, DatabaseResult } from "../packages/orm/src/index.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
+import { odbcDriverMissing, odbcDriverSkipReason } from "./_odbcDriver.ts";
 
 let pass = 0;
 let fail = 0;
@@ -157,6 +159,13 @@ async function runDialect(d: Dialect): Promise<void> {
     skip(`${d.label}: execute returns rows`, `${d.label === "odbc" ? "" : `[needs:${d.label}] `}${d.urlEnv} not set, ${d.label} not reachable`);
     return;
   }
+  if (d.label === "odbc") {
+    const missing = await odbcDriverMissing(d.url.replace(/^odbc:\/\/\//, ""));
+    if (missing !== null) {
+      skip(`${d.label}: execute returns rows`, odbcDriverSkipReason(missing));
+      return;
+    }
+  }
   const L = d.label;
   const db = await Database.create(d.url);
   const reader = await Database.create(d.url);
@@ -248,4 +257,4 @@ console.log(`\n${"=".repeat(50)}`);
 console.log(`  Results: \x1b[32m${pass} passed\x1b[0m, \x1b[31m${fail} failed\x1b[0m, \x1b[33m${skipped} skipped\x1b[0m`);
 console.log(`${"=".repeat(50)}\n`);
 
-process.exit(fail > 0 ? 1 : 0);
+exitOnceDrained(fail > 0 ? 1 : 0);

@@ -34,6 +34,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { initDatabase, bindDatabase, getAdapter } from "../packages/orm/src/database.js";
 import { BaseModel } from "../packages/orm/src/baseModel.js";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let pass = 0;
 let fail = 0;
@@ -161,4 +162,4 @@ console.log(`${"=".repeat(50)}\n`);
 
 db.close();
 rmSync(scratchDir, { recursive: true, force: true });
-process.exit(fail > 0 ? 1 : 0);
+exitOnceDrained(fail > 0 ? 1 : 0);

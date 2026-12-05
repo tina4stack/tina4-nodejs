@@ -23,6 +23,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  * 0.0.0.0 as local, which is exactly what exposed the dev tools).
  */
 import { mcpEnabled } from "@tina4/core";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let pass = 0;
 let fail = 0;
@@ -86,5 +87,5 @@ for (const k of KEYS) {
 
 console.log(`\nMCP Gate Tests: ${pass} passed, ${fail} failed`);
 if (fail > 0) {
-  process.exit(1);
+  exitOnceDrained(1);
 }

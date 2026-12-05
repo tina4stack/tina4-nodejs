@@ -39,6 +39,7 @@ import {
   resolveAlgorithm,
   validToken,
 } from "../packages/core/src/auth.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 const __dirname = import.meta.dirname;
 const repoRoot = join(__dirname, "..");
@@ -586,4 +587,4 @@ console.log(`\n${"=".repeat(50)}`);
 console.log(`  Results: \x1b[32m${passed} passed\x1b[0m, \x1b[31m${failed} failed\x1b[0m`);
 console.log(`${"=".repeat(50)}\n`);
 
-process.exit(failed > 0 ? 1 : 0);
+exitOnceDrained(failed > 0 ? 1 : 0);

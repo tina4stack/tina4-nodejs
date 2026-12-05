@@ -47,6 +47,7 @@ import { runLint } from "../packages/cli/src/commands/lint.ts";
 import { parseCliManifest } from "./_parseCliManifest.ts";
 
 import { TSX_CLI, npmCommand } from "./_portableSpawn.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 let pass = 0;
 let fail = 0;
 function ok(name: string, cond: boolean, detail = ""): void {
@@ -296,4 +297,4 @@ try {
 }
 
 console.log(`\nResults: ${pass} passed, ${fail} failed`);
-process.exit(fail > 0 ? 1 : 0);
+exitOnceDrained(fail > 0 ? 1 : 0);

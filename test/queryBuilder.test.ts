@@ -12,6 +12,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 import { QueryBuilder, SQLiteAdapter } from "../packages/orm/src/index.ts";
 import type { DatabaseAdapter } from "../packages/orm/src/types.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let pass = 0;
 let fail = 0;
@@ -436,4 +437,4 @@ console.log("\n--- Bonus: where() with no params ---");
 
 // --- Summary ---
 console.log(`\n=== QueryBuilder Results: ${pass} passed, ${fail} failed ===`);
-if (fail > 0) process.exit(1);
+if (fail > 0) exitOnceDrained(1);

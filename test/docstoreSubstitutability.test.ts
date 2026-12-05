@@ -46,6 +46,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 const MONGO_URI = process.env.TINA4_TEST_MONGO_URI ?? "mongodb://192.168.88.99:27017";
 
 /**
@@ -551,10 +552,10 @@ async function run() {
   console.log(`${"=".repeat(60)}\n`);
   // A real Mongo client keeps the event loop alive - itself the measured
   // "client lifecycle is unbounded" defect - so exit explicitly.
-  process.exit(fail > 0 ? 1 : 0);
+  exitOnceDrained(fail > 0 ? 1 : 0);
 }
 
 run().catch((e) => {
   console.error("UNEXPECTED ERROR:", e);
-  process.exit(1);
+  exitOnceDrained(1);
 });

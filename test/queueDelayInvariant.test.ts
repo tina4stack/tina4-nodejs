@@ -47,18 +47,23 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
+import { MONGO } from "./_services.ts";
 // Resolved from THIS file, never hardcoded - an absolute developer-machine path
 // passes locally and dies with ERR_MODULE_NOT_FOUND on every other host.
 const CORE = pathToFileURL(
   join(import.meta.dirname, "..", "packages", "core", "src", "index.ts"),
 ).href;
 
-const HOST = process.env.TINA4_TEST_MONGO_HOST ?? "127.0.0.1";
-const PORT = Number(process.env.TINA4_TEST_MONGO_PORT ?? "27017");
+const HOST = MONGO.host;
+const PORT = MONGO.port;
 
 // Long enough that a dropped delay is unambiguous, short enough to keep the
-// suite quick. A dropped delay shows up instantly, so this is no race.
-const DELAY = 3;
+// suite quick. It must also outlast the push+pop round trip itself: every
+// Mongo queue call runs a child node process, and on a loaded Windows host the
+// push and the pop measured ~1s and ~2.4s, so with 3s the delay had already
+// elapsed by the time the pop looked - a correct delay read as "ignored".
+const DELAY = 10;
 
 let pass = 0;
 let fail = 0;
@@ -172,10 +177,10 @@ async function run() {
   console.log(`\n${"=".repeat(60)}`);
   console.log(`  Results: \x1b[32m${pass} passed\x1b[0m, \x1b[31m${fail} failed\x1b[0m`);
   console.log(`${"=".repeat(60)}\n`);
-  process.exit(fail > 0 ? 1 : 0);
+  exitOnceDrained(fail > 0 ? 1 : 0);
 }
 
 run().catch((e) => {
   console.error("UNEXPECTED ERROR:", e);
-  process.exit(1);
+  exitOnceDrained(1);
 });

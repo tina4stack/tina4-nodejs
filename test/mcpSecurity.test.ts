@@ -22,6 +22,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 import { isLoopback, isRequestAllowed, McpServer, registerDevTools } from "@tina4/core";
 import { initDatabase, closeDatabase } from "../packages/orm/src/index.js";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let pass = 0;
 let fail = 0;
@@ -127,5 +128,5 @@ await dbGuards();
 
 console.log(`\nMCP Security Tests: ${pass} passed, ${fail} failed`);
 if (fail > 0) {
-  process.exit(1);
+  exitOnceDrained(1);
 }

@@ -11,6 +11,18 @@ import { join, resolve, basename, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execSync } from "node:child_process";
 
+/**
+ * The "go to your project" line of the next steps. On Windows a plain
+ * `cd D:\app` typed in cmd.exe on drive C: does NOT change drive: the
+ * developer stays where they were and `npm install` runs in the wrong place.
+ * `pushd` changes drive in cmd.exe AND in PowerShell (an alias of
+ * Push-Location), so one line works in both. The path is quoted: a project
+ * under "C:\Users\Jane Doe" has a space in it.
+ */
+export function changeDirectoryHint(absPath: string, platform: NodeJS.Platform = process.platform): string {
+  return platform === "win32" ? `pushd "${absPath}"` : `cd "${absPath}"`;
+}
+
 export async function initProject(name: string): Promise<void> {
   const targetDir = name === "." ? process.cwd() : resolve(name);
   const projectName = name === "." ? basename(process.cwd()) : basename(name);
@@ -261,7 +273,7 @@ a { color: #2563eb; }
   }
 
   const absPath = resolve(targetDir);
-  const cdStep = name === "." ? "" : `    cd ${absPath}\n`;
+  const cdStep = name === "." ? "" : `    ${changeDirectoryHint(absPath)}\n`;
   console.log(`
   Done! Your Tina4 project is ready.
 

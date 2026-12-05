@@ -40,6 +40,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 import * as crypto from "node:crypto";
 import { providerSpecs, reachable, makeReal, type ProviderSpec } from "./_cacheProviders.ts";
 import { requireServices } from "./_serviceGate.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let pass = 0;
 let fail = 0;
@@ -207,11 +208,11 @@ async function main(): Promise<void> {
   // Flush before exiting: process.exit() truncates a pipe mid-write, and the
   // runner reads this file's summary line out of that pipe.
   await new Promise<void>((resolve) => process.stdout.write("", () => resolve()));
-  process.exit(fail > 0 ? 1 : 0);
+  exitOnceDrained(fail > 0 ? 1 : 0);
 }
 
 main().catch(async (err) => {
   console.error("Test harness error:", err);
   await new Promise<void>((resolve) => process.stdout.write("", () => resolve()));
-  process.exit(1);
+  exitOnceDrained(1);
 });

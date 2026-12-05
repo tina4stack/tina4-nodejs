@@ -25,6 +25,7 @@ import { fileURLToPath } from "node:url";
 import { startServer } from "../packages/core/src/index.ts";
 import { initDatabase, migrate } from "../packages/orm/src/index.ts";
 import { freePort } from "./freePort.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 process.env.TINA4_CORS_ORIGINS = "*";
 
@@ -135,4 +136,4 @@ console.log("=== DX footgun regressions (Node) ===\n");
 }
 
 console.log(`\nResults: ${pass} passed, ${fail} failed`);
-process.exit(fail > 0 ? 1 : 0);
+exitOnceDrained(fail > 0 ? 1 : 0);

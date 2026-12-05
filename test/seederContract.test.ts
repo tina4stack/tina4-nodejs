@@ -49,6 +49,7 @@ import {
   adapterExecute, adapterFetch,
 } from "../packages/orm/src/index.ts";
 import { SQLiteAdapter } from "../packages/orm/src/adapters/sqlite.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 // PostgreSQL/MSSQL/Firebird adapters require the ASYNC method (executeAsync/
 // fetchAsync) -- calling the sync execute()/fetch() directly throws "Use
@@ -510,4 +511,4 @@ console.log(`\n${"=".repeat(50)}`);
 console.log(`  Results: \x1b[32m${pass} passed\x1b[0m, \x1b[31m${fail} failed\x1b[0m`);
 console.log(`${"=".repeat(50)}\n`);
 
-process.exit(fail > 0 ? 1 : 0);
+exitOnceDrained(fail > 0 ? 1 : 0);

@@ -34,6 +34,7 @@ import http from "node:http";
 import { devReloadWs, computeAcceptKey } from "../packages/core/src/index.ts";
 
 import { TSX_CLI, killProcessTree } from "./_portableSpawn.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 let pass = 0;
 let fail = 0;
 function assert(name: string, condition: boolean, detail = "") {
@@ -286,4 +287,4 @@ await (async () => {
 })();
 
 console.log(`\nResults: ${pass} passed, ${fail} failed`);
-process.exit(fail > 0 ? 1 : 0);
+exitOnceDrained(fail > 0 ? 1 : 0);

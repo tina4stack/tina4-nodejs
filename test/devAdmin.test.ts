@@ -1029,6 +1029,7 @@ try { rmTree(APP_DIR, { recursive: true, force: true }); } catch { /* Windows ma
 // including the no-extension Dockerfile detection and the .env / .env.example
 // two-part cases.
 import { devAdminLanguage } from "../packages/core/src/index.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 assert("helper: .ts → typescript", devAdminLanguage("src/routes/get.ts") === "typescript");
 assert("helper: .rb → ruby", devAdminLanguage("lib/foo.rb") === "ruby");
@@ -1054,4 +1055,4 @@ console.log(`\n${"=".repeat(50)}`);
 console.log(`  Results: \x1b[32m${pass} passed\x1b[0m, \x1b[31m${fail} failed\x1b[0m`);
 console.log(`${"=".repeat(50)}\n`);
 
-process.exit(fail > 0 ? 1 : 0);
+exitOnceDrained(fail > 0 ? 1 : 0);

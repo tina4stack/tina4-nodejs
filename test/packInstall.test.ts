@@ -37,6 +37,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, dirname, relative } from "node:path";
 import { TSX_CLI, npmCommand } from "./_portableSpawn.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 const __dirname = import.meta.dirname;
 const rootDir = join(__dirname, "..");
@@ -337,4 +338,4 @@ try {
 console.log(
   `\n  Pack-Install Test Results: \x1b[32m${passed} passed\x1b[0m, \x1b[31m${failed} failed\x1b[0m`,
 );
-process.exit(failed > 0 ? 1 : 0);
+exitOnceDrained(failed > 0 ? 1 : 0);

@@ -35,6 +35,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  * Run with: npx tsx test/databaseMysqlMssql.test.ts
  */
 import net from "node:net";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 // 127.0.0.1, not "localhost": mysql2 treats the literal host "localhost" as a
 // UNIX-socket request (ignoring the port), so a locally-run TCP-only MySQL
@@ -341,4 +342,4 @@ console.log(
 );
 console.log(`${"=".repeat(50)}\n`);
 
-process.exit(fail > 0 ? 1 : 0);
+exitOnceDrained(fail > 0 ? 1 : 0);

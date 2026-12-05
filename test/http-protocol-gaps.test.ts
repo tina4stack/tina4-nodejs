@@ -30,6 +30,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import { strict as assert } from "node:assert";
 import { Router } from "../packages/core/src/router.js";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let passed = 0;
 let failed = 0;
@@ -180,4 +181,4 @@ run("methodsAllowedForPath honours parametrised paths", () => {
 });
 
 console.log(`\nHTTP protocol gaps (Node router): ${passed} passed, ${failed} failed`);
-if (failed > 0) process.exit(1);
+if (failed > 0) exitOnceDrained(1);

@@ -25,6 +25,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 import { normalizeFirebirdDbIdentifier, FirebirdAdapter } from "../packages/orm/src/index.ts";
 import { createConnection } from "node:net";
 import { createRequire } from "node:module";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let pass = 0;
 let fail = 0;
@@ -301,4 +302,4 @@ console.log(
 );
 console.log(`${"=".repeat(50)}\n`);
 
-process.exit(fail > 0 ? 1 : 0);
+exitOnceDrained(fail > 0 ? 1 : 0);

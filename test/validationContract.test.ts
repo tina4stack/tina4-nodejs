@@ -38,6 +38,7 @@ import {
   generateCrudRoutes,
 } from "../packages/orm/src/index.ts";
 import type { DiscoveredModel } from "../packages/orm/src/index.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let pass = 0;
 let fail = 0;
@@ -286,7 +287,7 @@ async function main(): Promise<void> {
   rmSync(tmpDir, { recursive: true, force: true });
 
   console.log(`\nvalidation contract: ${pass} passed, ${fail} failed`);
-  process.exit(fail === 0 ? 0 : 1);
+  exitOnceDrained(fail === 0 ? 0 : 1);
 }
 
-main().catch((e) => { console.error(e); process.exit(1); });
+main().catch((e) => { console.error(e); exitOnceDrained(1); });

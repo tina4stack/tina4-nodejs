@@ -30,6 +30,7 @@ import { mkdtempSync, rmSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Messenger } from "../packages/core/src/index.js";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let pass = 0;
 let fail = 0;
@@ -310,7 +311,7 @@ async function main(): Promise<void> {
   );
   console.log(`${"=".repeat(60)}\n`);
 
-  process.exit(fail > 0 ? 1 : 0);
+  exitOnceDrained(fail > 0 ? 1 : 0);
 }
 
 await main();

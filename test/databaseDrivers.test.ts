@@ -24,6 +24,7 @@ import net from "node:net";
 import { join } from "node:path";
 import { buildDriverlessTree, runDriverless, selftestLine, selftestPassed } from "./_driverlessTree.ts";
 import { tmpdir } from "node:os";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 const REPO = join(import.meta.dirname, "..");
 
@@ -506,6 +507,42 @@ for (const spec of LIVE) {
   }
 }
 
+// ── MSSQL adapter URL: options and percent-encoding ──────────
+// `new MssqlAdapter(url)` read everything after the last "/" as the database
+// name, query string included, and never decoded the userinfo: the lab's
+// `.../tina4_test_node?trustServerCertificate=true` logged in to a database
+// named "tina4_test_node?trustServerCertificate=true" and SQL Server answered
+// "Login failed for user 'sa'". Built from the live coordinate: the same
+// server, with an option in the query and the password percent-encoded.
+{
+  const name = "MSSQL adapter URL: the query is options, not the database; userinfo is decoded";
+  const raw = process.env.TINA4_TEST_MSSQL_URL;
+  if (!raw || raw.trim() === "") {
+    skip(name, "[needs:mssql] set TINA4_TEST_MSSQL_URL to point at a live MSSQL (the lab exports it)");
+  } else {
+    const u = new URL(raw.replace(/^(mssql|sqlserver):/, "http:"));
+    const database = decodeURIComponent(u.pathname.slice(1));
+    const password = decodeURIComponent(u.password);
+    const encodedPassword = [...password].map((c) => (/[A-Za-z0-9]/.test(c) ? c : `%${c.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0")}`)).join("");
+    const url = `mssql://${u.username}:${encodedPassword}@${u.hostname}:${u.port || "1433"}/${encodeURIComponent(database)}?trustServerCertificate=true`;
+    const db = new MssqlAdapter(url);
+    try {
+      await db.connect();
+      const row: any = await db.fetchOneAsync("SELECT DB_NAME() AS d");
+      // Constant details only: everything here derives from a URL that holds
+      // the live password, so nothing from it is echoed into the log.
+      assert(name, row?.d === database, "connected, but not to the database the coordinate names");
+    } catch (err) {
+      // The driver's message can carry the connection URL, and this URL holds
+      // the live password: nothing from the error is printed.
+      void err;
+      assert(name, false, "connect failed (the driver's error is not printed: it can echo the URL)");
+    } finally {
+      try { await db.close?.(); } catch { /* already gone */ }
+    }
+  }
+}
+
 // ── Cleanup ──────────────────────────────────────────────────
 
 try {
@@ -519,4 +556,4 @@ console.log(`\n${"=".repeat(50)}`);
 console.log(`  Results: \x1b[32m${pass} passed\x1b[0m, \x1b[31m${fail} failed\x1b[0m, \x1b[33m${skipped} skipped\x1b[0m`);
 console.log(`${"=".repeat(50)}\n`);
 
-process.exit(fail > 0 ? 1 : 0);
+exitOnceDrained(fail > 0 ? 1 : 0);

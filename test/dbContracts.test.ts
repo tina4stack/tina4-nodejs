@@ -29,6 +29,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  * Run with: npx tsx test/dbContracts.test.ts
  */
 import { initDatabase, closeDatabase, type Database } from "../packages/orm/src/index.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let pass = 0;
 let fail = 0;
@@ -194,5 +195,5 @@ run()
   })
   .finally(() => {
     console.log(`\n  Results: \x1b[32m${pass} passed\x1b[0m, \x1b[31m${fail} failed\x1b[0m`);
-    process.exit(fail > 0 ? 1 : 0);
+    exitOnceDrained(fail > 0 ? 1 : 0);
   });

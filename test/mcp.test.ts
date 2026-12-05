@@ -33,6 +33,7 @@ import {
 } from "../packages/core/src/mcp.js";
 import { initDatabase, closeDatabase } from "../packages/orm/src/index.js";
 import { SYMLINKS_PERMITTED, symlinkSkip } from "./_symlinkSupport.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let pass = 0;
 let fail = 0;
@@ -1121,5 +1122,5 @@ console.log(`MCP Tests: ${pass} passed, ${fail} failed`);
 console.log(`${"=".repeat(50)}\n`);
 
 if (fail > 0) {
-  process.exit(1);
+  exitOnceDrained(1);
 }

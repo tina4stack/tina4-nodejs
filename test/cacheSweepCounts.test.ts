@@ -44,6 +44,7 @@ import * as crypto from "node:crypto";
 import { providerSpecs, reachable, makeReal, type ProviderSpec } from "./_cacheProviders.ts";
 import { requireServices } from "./_serviceGate.ts";
 import { sweep as moduleSweep } from "../packages/core/src/index.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 /**
  * Providers that own their own expiry and must therefore report a REAL count.
@@ -253,11 +254,11 @@ async function main(): Promise<void> {
   console.log(`  Results: \x1b[32m${pass} passed\x1b[0m, \x1b[31m${fail} failed\x1b[0m, \x1b[33m${skipped} skipped\x1b[0m`);
   console.log(`${"=".repeat(50)}\n`);
   await new Promise<void>((resolve) => process.stdout.write("", () => resolve()));
-  process.exit(fail > 0 ? 1 : 0);
+  exitOnceDrained(fail > 0 ? 1 : 0);
 }
 
 main().catch(async (err) => {
   console.error("Test harness error:", err);
   await new Promise<void>((resolve) => process.stdout.write("", () => resolve()));
-  process.exit(1);
+  exitOnceDrained(1);
 });

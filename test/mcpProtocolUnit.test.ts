@@ -8,16 +8,17 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 /**
  * Unit tests for the MCP (Model Context Protocol) implementation.
- * Run with: npx tsx packages/core/src/mcp.test.ts
+ * Run with: npx tsx test/mcpProtocolUnit.test.ts
  */
 import {
   encodeResponse, encodeError, encodeNotification, decodeRequest,
   McpServer, isLocalhost, schemaFromParams, registerDevTools,
   PARSE_ERROR, METHOD_NOT_FOUND, INTERNAL_ERROR,
-} from "./mcp.js";
+} from "../packages/core/src/mcp.ts";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as os from "node:os";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let pass = 0;
 let fail = 0;
@@ -471,7 +472,7 @@ async function callTool(server: McpServer, name: string, args: Record<string, un
     const written = (result as { written?: string } | null)?.written;
     assert(
       "normalizes bare routes/ to src/routes/ — file lands at src/routes/foo.ts",
-      fs.existsSync(landedAt) && (written ?? "").replace(/\\/g, "/") === "src/routes/foo.ts",
+      fs.existsSync(landedAt) && written === "src/routes/foo.ts",
       `Got: ${JSON.stringify(result)}; exists=${fs.existsSync(landedAt)}`,
     );
     const logPath = path.join(tmpDir, ".tina4", "agent.log");
@@ -578,7 +579,7 @@ async function callTool(server: McpServer, name: string, args: Record<string, un
     const written = (result as { written?: string } | null)?.written;
     assert(
       "lets canonical src/ paths pass through — file lands at src/routes/foo.ts",
-      fs.existsSync(landedAt) && (written ?? "").replace(/\\/g, "/") === "src/routes/foo.ts",
+      fs.existsSync(landedAt) && written === "src/routes/foo.ts",
       `Got: ${JSON.stringify(result)}`,
     );
     // Path should NOT have been double-prefixed to src/src/routes/foo.ts
@@ -629,6 +630,56 @@ async function callTool(server: McpServer, name: string, args: Record<string, un
     );
   } finally {
     process.chdir(oldCwd);
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+// .ts files are checked with the PROJECT's TypeScript, run by node directly.
+// It used to be `npx --no-install tsc` - npx.cmd under cmd.exe on Windows, where
+// the 5s timeout killed only cmd.exe and left npx/tsc running in the project
+// directory - and the src/ test compared a backslashed relative path, so on
+// Windows no file_write was ever syntax-checked at all.
+const REPO_TYPESCRIPT = path.join(process.cwd(), "node_modules", "typescript");
+for (const withTypescript of [true, false]) {
+  McpServer._instances = [];
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "tina4-mcp-test-"));
+  const oldCwd = process.cwd();
+  fs.writeFileSync(path.join(tmpDir, "package.json"), '{"name":"probe","type":"module"}\n');
+  if (withTypescript) {
+    fs.mkdirSync(path.join(tmpDir, "node_modules"));
+    // A junction needs no Developer Mode on Windows; "junction" is ignored elsewhere.
+    fs.symlinkSync(REPO_TYPESCRIPT, path.join(tmpDir, "node_modules", "typescript"), "junction");
+  }
+  process.chdir(tmpDir);
+  const label = withTypescript ? "with TypeScript installed" : "without TypeScript";
+  try {
+    const server = new McpServer("/test-verify-ts", "Verify TS");
+    registerDevTools(server);
+    const started = Date.now();
+    const { result } = await callTool(server, "file_write", {
+      path: "src/routes/typed.ts",
+      content: "const n: number = \"not a number\";\nexport default n;\n",
+    });
+    const r = result as { written?: string; import_error?: string } | null;
+    assert(`ts check ${label} — written is the project path with /`, r?.written === "src/routes/typed.ts", `Got: ${JSON.stringify(result)}`);
+    if (withTypescript) {
+      assert(
+        "ts check with TypeScript installed — the type error is reported",
+        typeof r?.import_error === "string" && /TS2322/.test(r.import_error),
+        `Got: ${JSON.stringify(result)}`,
+      );
+    } else {
+      assert(
+        "ts check without TypeScript — no import_error, the write is not blocked",
+        r !== null && r.import_error === undefined,
+        `Got: ${JSON.stringify(result)}`,
+      );
+      assert("ts check without TypeScript — returns at once (nothing spawned)", Date.now() - started < 2000, `took ${Date.now() - started}ms`);
+    }
+  } finally {
+    process.chdir(oldCwd);
+    // Throws EPERM on Windows if a checker process outlived the call and still
+    // holds the project directory - that is exactly the npx regression.
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 }
@@ -711,7 +762,7 @@ console.log("\nDatabase Tables Tool (#164)");
   // initDatabase (which sets globalThis.__tina4_db, exactly what the handler
   // reads). No mock.
   McpServer._instances = [];
-  const orm = await import("../../orm/src/index.js");
+  const orm = await import("../packages/orm/src/index.ts");
   await orm.initDatabase({ url: "sqlite:///:memory:" });
   const db = (globalThis as { __tina4_db?: { execute: (sql: string) => unknown } }).__tina4_db!;
   await db.execute("CREATE TABLE mcp_probe_widget (id INTEGER PRIMARY KEY, name TEXT)");
@@ -740,4 +791,4 @@ console.log("\nDatabase Tables Tool (#164)");
 // ── Summary ──────────────────────────────────────────────────
 
 console.log(`\nMCP Tests: ${pass} passed, ${fail} failed`);
-if (fail > 0) process.exit(1);
+if (fail > 0) exitOnceDrained(1);

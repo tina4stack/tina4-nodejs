@@ -73,6 +73,7 @@ import { initDatabase, closeDatabase } from "../packages/orm/src/index.ts";
 // imported from the module that declares it. Noted, not fixed here.
 import { DEFAULT_ROW_CAP } from "../packages/orm/src/database.ts";
 import { SQLiteAdapter } from "../packages/orm/src/adapters/sqlite.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 /** More than the cap. A fixture at or below the cap proves nothing. */
 const ROWS = 150;
@@ -276,5 +277,5 @@ run()
     console.log(`\n${"=".repeat(60)}`);
     console.log(`  Results: \x1b[32m${pass} passed\x1b[0m, \x1b[31m${fail} failed\x1b[0m`);
     console.log(`${"=".repeat(60)}\n`);
-    process.exit(fail > 0 ? 1 : 0);
+    exitOnceDrained(fail > 0 ? 1 : 0);
   });

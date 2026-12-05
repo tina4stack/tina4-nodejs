@@ -690,14 +690,26 @@ function verifySignature(input: string, sig: string, secret: string, algorithm: 
  *
  * @param password   - Plaintext password
  * @param salt       - Hex-encoded salt (auto-generated if omitted)
- * @param iterations - PBKDF2 iterations (default 260000)
+ * @param iterations - PBKDF2 iterations (default 260000), a whole number from 1 to
+ *   MAX_PASSWORD_ITERATIONS; anything else throws RangeError
  * @returns Format: `pbkdf2_sha256$iterations$salt$hash` (all hex-encoded)
  */
+/**
+ * The largest PBKDF2 iteration count a stored password hash may carry, and that
+ * hashPassword will write. 260000 is the default; the ceiling leaves room for a
+ * stronger setting while keeping one check to a few seconds, so a stored value
+ * can never make a sign-in run for minutes.
+ */
+export const MAX_PASSWORD_ITERATIONS = 5_000_000;
+
 export function hashPassword(
   password: string,
   salt?: string,
   iterations: number = 260000,
 ): string {
+  if (!Number.isInteger(iterations) || iterations < 1 || iterations > MAX_PASSWORD_ITERATIONS) {
+    throw new RangeError(`iterations must be a whole number from 1 to ${MAX_PASSWORD_ITERATIONS}`);
+  }
   const actualSalt = salt ?? randomBytes(16).toString("hex");
   const dk = pbkdf2Sync(password, actualSalt, iterations, 32, "sha256");
   return `pbkdf2_sha256$${iterations}$${actualSalt}$${dk.toString("hex")}`;
@@ -714,8 +726,11 @@ export function checkPassword(password: string, hash: string): boolean {
     const parts = hash.split(delimiter);
     if (parts.length !== 4 || parts[0] !== "pbkdf2_sha256") return false;
     // A stored value that is not a well-formed hash is refused: the iteration
-    // count must be a plain positive whole number (parseInt read "1000x" as 1000).
-    if (!/^\d+$/.test(parts[1]) || Number(parts[1]) < 1 || parts[2] === "" || parts[3] === "") return false;
+    // count must be plain digits and a whole number from 1 to
+    // MAX_PASSWORD_ITERATIONS (parseInt read "1000x" as 1000, and a stored count
+    // had no upper bound), checked before any hashing work.
+    if (!/^\d+$/.test(parts[1]) || Number(parts[1]) < 1 || Number(parts[1]) > MAX_PASSWORD_ITERATIONS
+      || parts[2] === "" || parts[3] === "") return false;
 
     const iterations = Number(parts[1]);
     const salt = parts[2];

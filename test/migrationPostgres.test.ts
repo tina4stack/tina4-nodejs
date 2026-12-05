@@ -34,6 +34,7 @@ import net from "node:net";
 import { mkdirSync, writeFileSync, rmSync, mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 const PG_HOST = process.env.TINA4_TEST_PG_HOST ?? "localhost";
 const PG_PORT = parseInt(process.env.TINA4_TEST_PG_PORT ?? "55432", 10);
@@ -245,4 +246,4 @@ console.log(`\n${"=".repeat(50)}`);
 console.log(`  Results: \x1b[32m${pass} passed\x1b[0m, \x1b[31m${fail} failed\x1b[0m`);
 console.log(`${"=".repeat(50)}\n`);
 
-process.exit(fail > 0 ? 1 : 0);
+exitOnceDrained(fail > 0 ? 1 : 0);

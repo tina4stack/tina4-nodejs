@@ -52,9 +52,11 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 import { connect } from "node:net";
 import { randomBytes } from "node:crypto";
 import { MemcachedSessionHandler } from "../packages/core/src/sessionHandlers/memcachedHandler.js";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
+import { MEMCACHED } from "./_services.ts";
 
-const HOST = process.env.TINA4_TEST_MEMCACHED_HOST ?? "127.0.0.1";
-const PORT = parseInt(process.env.TINA4_TEST_MEMCACHED_PORT ?? "11211", 10);
+const HOST = MEMCACHED.host;
+const PORT = MEMCACHED.port;
 
 /** The protocol boundary. At or below: relative seconds. Above: absolute stamp. */
 const MAX_RELATIVE_EXPTIME = 2592000;
@@ -146,6 +148,26 @@ async function rawRemainingTtl(key: string): Promise<number> {
   throw new Error(`no ttl in meta-get reply for ${key}: ${JSON.stringify(reply)}`);
 }
 
+/**
+ * How far THIS host's clock is ahead of memcached's own clock, in seconds.
+ *
+ * Past 30 days the protocol takes an ABSOLUTE unix time, which the handler can
+ * only compute from the host clock; memcached then counts down against ITS
+ * clock (STAT time). On Docker Desktop memcached's clock was measured ~120s
+ * behind the host, so a correct conversion read back as "asked 2592001s,
+ * 2592123s remain". The case that depends on the two clocks agreeing runs only
+ * when they agree within MAX_CLOCK_DRIFT_S; otherwise it is reported as
+ * [needs:memcached-clock-in-sync] with the measured drift.
+ */
+async function serverClockSkew(): Promise<number> {
+  const reply = await rawCommand("stats\r\n", (buf) => buf.includes("END\r\n"));
+  const match = /STAT time (\d+)/.exec(reply);
+  if (!match) throw new Error(`no STAT time in the stats reply: ${JSON.stringify(reply.slice(0, 200))}`);
+  return Math.round(Date.now() / 1000) - parseInt(match[1], 10);
+}
+
+const MAX_CLOCK_DRIFT_S = 2;
+
 const deepEqual = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
 const PAYLOAD = { seeded: true };
 
@@ -183,7 +205,15 @@ if (!(await reachable(HOST, PORT))) {
   // tell the two apart - but a clamp silently turns the 60-day session the
   // operator asked for into a 30-day one. Asking the SERVER for the remaining
   // ttl makes that visible: convert reports ~5184000, clamp reports 2592000.
-  {
+  const drift = await serverClockSkew();
+  if (Math.abs(drift) > MAX_CLOCK_DRIFT_S) {
+    console.log(
+      "  \x1b[33mSKIP\x1b[0m session_ttl_above_the_memcached_thirty_day_boundary_survives - "
+      + `[needs:memcached-clock-in-sync] memcached's clock is ${drift}s behind this host's `
+      + `(more than ${MAX_CLOCK_DRIFT_S}s); an absolute exptime cannot be judged against it`,
+    );
+    skipped++;
+  } else {
     let ok = true;
     const detail: string[] = [];
     for (const overTheBoundary of [MAX_RELATIVE_EXPTIME + 1, 5184000]) {
@@ -288,4 +318,4 @@ console.log(
 );
 console.log(`${"=".repeat(50)}\n`);
 
-process.exit(fail > 0 ? 1 : 0);
+exitOnceDrained(fail > 0 ? 1 : 0);

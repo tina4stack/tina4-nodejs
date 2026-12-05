@@ -39,6 +39,7 @@ import { Frond } from "../packages/frond/src/index.ts";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 const FIXTURES = join(import.meta.dirname, "fixtures");
 
 let passed = 0;
@@ -351,4 +352,4 @@ console.log("\n-- json_encode output contract --");
 // test file as a standalone script: a file that only EXPORTS a function runs
 // nothing and reports a passing "0 passed".
 console.log(`\n=== Results: ${passed} passed, ${failed} failed ===`);
-process.exit(failed > 0 ? 1 : 0);
+exitOnceDrained(failed > 0 ? 1 : 0);

@@ -21,12 +21,14 @@ import * as net from "node:net";
 import { mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
+import { REDIS } from "./_services.ts";
 
 let pass = 0;
 let fail = 0;
 
 /** True if a redis/valkey server answers PING on localhost:6379 (RESP over TCP). */
-function redisReachable(host = "localhost", port = 6379, timeoutMs = 800): Promise<boolean> {
+function redisReachable(host = REDIS.host, port = REDIS.port, timeoutMs = 800): Promise<boolean> {
   return new Promise((resolve) => {
     const sock = net.createConnection({ host, port });
     let settled = false;
@@ -812,12 +814,12 @@ async function main() {
   {
     const reachable = await redisReachable();
     if (!reachable) {
-      console.log("  \x1b[33mSKIP\x1b[0m redis unreachable on localhost:6379 — skipping cross-instance redis test");
+      console.log(`  \x1b[33mSKIP\x1b[0m redis unreachable on ${REDIS.host}:${REDIS.port} — skipping cross-instance redis test`);
     } else {
       const prevBackend = process.env.TINA4_CACHE_BACKEND;
       const prevUrl = process.env.TINA4_CACHE_URL;
       process.env.TINA4_CACHE_BACKEND = "redis";
-      process.env.TINA4_CACHE_URL = "redis://localhost:6379/3";
+      process.env.TINA4_CACHE_URL = `redis://${REDIS.host}:${REDIS.port}/${REDIS.db}`;
       _resetBackend();
       await clearCache();
 
@@ -877,10 +879,10 @@ async function main() {
   console.log(`  Results: \x1b[32m${pass} passed\x1b[0m, \x1b[31m${fail} failed\x1b[0m`);
   console.log(`${"=".repeat(50)}\n`);
 
-  process.exit(fail > 0 ? 1 : 0);
+  exitOnceDrained(fail > 0 ? 1 : 0);
 }
 
 main().catch((e) => {
   console.error("Test harness error:", e);
-  process.exit(1);
+  exitOnceDrained(1);
 });

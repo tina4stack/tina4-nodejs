@@ -52,6 +52,7 @@ import { createResponse } from "../packages/core/src/index.ts";
 import { createTina4HttpServer } from "../packages/core/src/transport.ts";
 
 import { TSX_CLI, moduleUrl, killProcessTree } from "./_portableSpawn.ts";
+import { removeDirRetrying } from "./_tempDir.ts";
 const REPO = resolve(import.meta.dirname, "..");
 const LIMIT = 1_048_576; // TINA4_MAX_UPLOAD_SIZE for every server here
 const HEADER_LIMIT = 8192; // TINA4_MAX_REQUEST_HEADER
@@ -216,7 +217,7 @@ function stopServer(server: Server): void {
   } catch {
     /* already gone */
   }
-  rmSync(server.root, { recursive: true, force: true });
+  removeDirRetrying(server.root);
 }
 
 interface Answer {

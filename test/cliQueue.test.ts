@@ -28,6 +28,7 @@ import { queueCommand, resolveQueueHandler } from "../packages/cli/src/commands/
 import { Queue } from "../packages/core/src/queue.ts";
 
 import { TSX_CLI } from "./_portableSpawn.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 const here = import.meta.dirname;
 const binPath = resolve(here, "../packages/cli/src/bin.ts");
 
@@ -253,4 +254,4 @@ function runQueue(args: string[]): { code: number; out: string } {
 // ── Summary ─────────────────────────────────────────────────────────
 try { rmSync(baseTmp, { recursive: true, force: true }); } catch { /* best effort */ }
 console.log(`\nResults: ${pass} passed, ${fail} failed`);
-process.exit(fail > 0 ? 1 : 0);
+exitOnceDrained(fail > 0 ? 1 : 0);

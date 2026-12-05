@@ -37,6 +37,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 import { startServer, defaultRouter, get, post, renderErrorOverlay } from "../packages/core/src/index.ts";
 import { request as httpRequest } from "node:http";
 import { freePort } from "./freePort.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let pass = 0;
 let fail = 0;
@@ -189,5 +190,5 @@ function makeDeepError(depth: number): Error {
 
 run().catch((err) => {
   console.error("Test runner crashed:", err);
-  process.exit(1);
+  exitOnceDrained(1);
 });

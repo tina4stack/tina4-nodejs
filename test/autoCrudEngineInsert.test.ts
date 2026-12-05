@@ -29,6 +29,7 @@ import { pathToFileURL } from "node:url";
 import { getToken } from "../packages/core/src/auth.ts";
 import { createAdapterFromUrl, adapterExecute, adapterTableExists } from "../packages/orm/src/index.ts";
 import { freePort } from "./freePort.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let pass = 0;
 let fail = 0;
@@ -190,10 +191,10 @@ async function run(): Promise<void> {
     }
   }
   console.log(`\nautoCrudEngineInsert: ${pass} passed, ${fail} failed`);
-  process.exit(fail === 0 ? 0 : 1);
+  exitOnceDrained(fail === 0 ? 0 : 1);
 }
 
 run().catch(() => {
   console.error("autoCrudEngineInsert crashed: service operation failed");
-  process.exit(1);
+  exitOnceDrained(1);
 });

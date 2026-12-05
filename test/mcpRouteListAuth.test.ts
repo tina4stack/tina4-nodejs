@@ -20,6 +20,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 import { McpServer, registerDevTools } from "../packages/core/src/mcp.js";
 import { Router } from "../packages/core/src/router.js";
 import { TestClient } from "../packages/core/src/testClient.js";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let pass = 0;
 let fail = 0;
@@ -84,7 +85,7 @@ async function main(): Promise<void> {
 
   console.log(`\n${pass} passed, ${fail} failed`);
   delete (globalThis as any).__tina4_router;
-  process.exit(fail > 0 ? 1 : 0);
+  exitOnceDrained(fail > 0 ? 1 : 0);
 }
 
-main().catch((e) => { console.error(e); process.exit(1); });
+main().catch((e) => { console.error(e); exitOnceDrained(1); });

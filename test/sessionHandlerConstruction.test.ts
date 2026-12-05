@@ -61,6 +61,8 @@ import { ValkeySessionHandler } from "../packages/core/src/sessionHandlers/valke
 import { MemcachedSessionHandler } from "../packages/core/src/sessionHandlers/memcachedHandler.js";
 import { MongoSessionHandler } from "../packages/core/src/sessionHandlers/mongoHandler.js";
 import { removeTempDir } from "./_tempDir.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
+import { REDIS } from "./_services.ts";
 
 let pass = 0;
 let fail = 0;
@@ -215,8 +217,8 @@ async function main(): Promise<void> {
     // -- 3. a healthy backend still works after lazy connection --------------
     console.log("\n-- 3. deferring the connection must not break it --\n");
 
-    const realRedisHost = process.env.TINA4_SESSION_REDIS_HOST ?? "127.0.0.1";
-    const realRedisPort = Number(process.env.TINA4_SESSION_REDIS_PORT ?? 6379);
+    const realRedisHost = REDIS.host;
+    const realRedisPort = REDIS.port;
     const reachable = await new Promise<boolean>((resolve) => {
       const probe = net.createConnection({ host: realRedisHost, port: realRedisPort });
       probe.setTimeout(2000);
@@ -267,4 +269,4 @@ console.log(
 );
 console.log(`${"=".repeat(50)}\n`);
 
-process.exit(fail > 0 ? 1 : 0);
+exitOnceDrained(fail > 0 ? 1 : 0);

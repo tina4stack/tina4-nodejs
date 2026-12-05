@@ -222,7 +222,7 @@ isIdentityPayload(payload): boolean  // gate a login on this, not on validToken(
 getPayload(token): Record | null
 refreshToken(token, expiresIn?): string | null  // reads TINA4_SECRET from env
 hashPassword(password, salt?, iterations=260000): string  // PBKDF2-SHA256, $ delimiter
-checkPassword(password, hash): boolean  // timing-safe
+checkPassword(password, hash): boolean  // timing-safe; a stored count must be plain digits 1..MAX_PASSWORD_ITERATIONS (5000000), else false; hashPassword throws RangeError outside that range
 validateApiKey(provided, expected?): boolean  // reads TINA4_API_KEY from env
 authenticateRequest(headers, secret?): Record | null  // Bearer JWT (scheme in any case), falls back to API key; refuses form tokens
 // Also available as Auth.getToken(), Auth.validToken(), etc.
@@ -239,7 +239,7 @@ session.has(key): boolean
 session.all(): Record
 session.clear(): void
 session.destroy(): void
-session.regenerate(): string
+session.regenerate(): string                // call it at sign-in
 session.flash(key, value?): unknown     // Dual-mode: set with value, get+remove without
 session.getFlash(key, defaultValue?): unknown
 session.save(): void                    // Public — persist to backend
@@ -270,7 +270,15 @@ settings, faster transport. Setting `TINA4_SESSION_BACKEND=redis-npm` now **thro
 rather than falling through to the `file` default, because a silent demotion to disk
 would log every user out on deploy and look like an outage.
 
-**Backend-failure policy (all 4 frameworks): log-loud + degrade.** A backend (Redis/Valkey/Mongo/DB) that becomes unreachable mid-request is logged via `Log.error` and degraded rather than crashing the app or losing data silently. The external handlers now **throw** a transport error on an unreachable server (previously they swallowed it to an empty string — silent data loss); the `Session` boundary catches it: a read failure yields an empty session (the request still serves), and `save()` returns `false` (best-effort, dirty flag retained for a later retry). A genuine key/doc miss still returns empty **without** logging — empty is not a failure. Set `TINA4_SESSION_STRICT=true` to re-throw instead. Call `regenerate()` right after a successful login or privilege change to defeat session fixation.
+**Backend-failure policy (all 4 frameworks): log-loud + degrade.** A backend (Redis/Valkey/Mongo/DB) that becomes unreachable mid-request is logged via `Log.error` and degraded rather than crashing the app or losing data silently. The external handlers now **throw** a transport error on an unreachable server (previously they swallowed it to an empty string — silent data loss); the `Session` boundary catches it: a read failure yields an empty session (the request still serves), and `save()` returns `false` (best-effort, dirty flag retained for a later retry). A genuine key/doc miss still returns empty **without** logging — empty is not a failure. Set `TINA4_SESSION_STRICT=true` to re-throw instead.
+
+**Sign-in calls `req.session.regenerate()`** right after the credentials check and before the identity is stored (and on any privilege change), so the id the browser had before signing in stops working. Every sign-in example must show it.
+
+**`TINA4_SESSION_NAME` must be an HTTP token** (ADR-0068). Any other value (`=`, `;`, a space, a line break) is logged once as `Cookie name must be a valid HTTP token [...]` and `tina4_session` is used instead. Blank means the default.
+
+**MongoDB logins go through the `mongodb` package.** Credentials in `TINA4_SESSION_MONGO_URI` or `TINA4_SESSION_MONGO_USERNAME` / `TINA4_SESSION_MONGO_PASSWORD` are only ever sent by the driver; without it (or with `TINA4_MONGO_FORCE_RAW`) every operation fails with an error naming the package. The built-in client fails loudly on any reply that is not `ok: 1`. `gc()` sweeps expired Mongo records (a zero stamp means never expires and is never swept).
+
+**A public form page creates sessions.** Rendering `{{ form_token() }}` for a visitor without a cookie stores a session so the form's post can be checked against it: one record per such visitor, kept for `TINA4_SESSION_TTL`. The rate limiter caps how fast one client can create them.
 
 **Session cookie (all 4 frameworks).** Every response for a stored session sends the cookie again, so its lifetime slides with the stored deadline (`TINA4_SESSION_TTL` seconds of inactivity; `0` = never expires, sent with no Max-Age so the browser keeps it until it closes; a value that is not a whole number of 0 or more uses 3600 and logs a warning). `destroy()` sends an expired cookie. When the store fails to answer the read, the cookie's id is kept (ADR-0021: an outage never rotates ids) but the session is marked unconfirmed: nothing is written under that id and no cookie of any kind is sent for that request, so the browser keeps its cookie and resumes once the store answers. `Secure` follows the real connection, or `X-Forwarded-Proto` only from a proxy listed in `TINA4_TRUSTED_PROXIES`; behind a TLS proxy that is not listed, set `TINA4_SESSION_SECURE=true`. Two saves of one session at the same instant in one process both keep their changes; across processes the record is always whole, but the later save can drop the earlier one's change (last writer wins).
 

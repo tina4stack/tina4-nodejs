@@ -33,6 +33,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  * delete wipes the collection, turning "count unchanged" red.
  */
 import process from "node:process";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 const MONGO_URI = process.env.TINA4_TEST_MONGO_URI ?? "mongodb://127.0.0.1:27017";
 const DB_NAME = "tina4_mongosql_node";
@@ -293,10 +294,10 @@ async function run(): Promise<void> {
   console.log(`  Results: \x1b[32m${pass} passed\x1b[0m, \x1b[31m${fail} failed\x1b[0m`);
   console.log(`${"=".repeat(60)}\n`);
   // A real Mongo client keeps the event loop alive, so exit explicitly.
-  process.exit(fail > 0 ? 1 : 0);
+  exitOnceDrained(fail > 0 ? 1 : 0);
 }
 
 run().catch((e) => {
   console.error("UNEXPECTED ERROR:", e);
-  process.exit(1);
+  exitOnceDrained(1);
 });

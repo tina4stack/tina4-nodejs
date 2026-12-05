@@ -60,6 +60,7 @@ import { pathToFileURL } from "node:url";
 import { McpServer, registerDevTools } from "../packages/core/src/mcp.js";
 
 import { TSX_CLI } from "./_portableSpawn.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 const here = import.meta.dirname;
 const repoRoot = resolve(here, "..");
 const binPath = resolve(repoRoot, "packages/cli/src/bin.ts");
@@ -463,10 +464,10 @@ async function main(): Promise<void> {
   }
 
   console.log(`\nResults: ${pass} passed, ${fail} failed`);
-  process.exit(fail > 0 ? 1 : 0);
+  exitOnceDrained(fail > 0 ? 1 : 0);
 }
 
 main().catch((e) => {
   console.error("FATAL", e);
-  process.exit(1);
+  exitOnceDrained(1);
 });

@@ -47,7 +47,20 @@ export interface MongoTarget {
   port: number;
   database: string;
   collection: string;
+  /** The configured connection string, handed to the driver as is (it may carry a login and options). */
+  uri?: string;
+  /** Login from TINA4_SESSION_MONGO_USERNAME / TINA4_SESSION_MONGO_PASSWORD. */
+  username?: string;
+  password?: string;
+  /** True when credentials are configured, in the URI or the USERNAME/PASSWORD pair. */
+  login?: boolean;
 }
+
+/** What the store says when it has credentials but no driver to log in with. */
+export const NEEDS_DRIVER_MESSAGE =
+  "the MongoDB session store has login credentials (in TINA4_SESSION_MONGO_URI or "
+  + "TINA4_SESSION_MONGO_USERNAME/TINA4_SESSION_MONGO_PASSWORD) but the mongodb package is not "
+  + "installed, and the built-in client cannot log in. Install it: npm install mongodb";
 
 /**
  * Command args: `filter` (always), plus `data`/`expires_at`/`last_accessed` for
@@ -79,6 +92,7 @@ const host = target.host;
 const port = target.port;
 const database = target.database;
 const collection = target.collection;
+const needsDriverMessage = workerData.needsDriverMessage;
 
 // TINA4_MONGO_FORCE_RAW selects the zero-dep wire-protocol path even where the
 // driver IS installed. Without it the raw fallback can never be exercised on a
@@ -100,7 +114,9 @@ async function driverCall(command, args) {
   try {
     if (!coll) {
       const { MongoClient } = require("mongodb");
-      client = new MongoClient("mongodb://" + host + ":" + port, { serverSelectionTimeoutMS: ${SERVER_SELECTION_MS} });
+      const options = { serverSelectionTimeoutMS: ${SERVER_SELECTION_MS} };
+      if (target.username) options.auth = { username: target.username, password: target.password || "" };
+      client = new MongoClient(target.uri || ("mongodb://" + host + ":" + port), options);
       await client.connect();
       coll = client.db(database).collection(collection);
     }
@@ -117,6 +133,10 @@ async function driverCall(command, args) {
         { $set: { data: args.data, expires_at: args.expires_at, last_accessed: args.last_accessed } },
         { upsert: true },
       );
+    } else if (command === "gc") {
+      const removed = await coll.deleteMany(args.filter);
+      __reply(${STATUS_OK}, String(removed.deletedCount || 0));
+      return;
     } else {
       await coll.deleteOne(args.filter);
     }
@@ -245,6 +265,7 @@ function onData(chunk) {
     settle(${STATUS_OK}, JSON.stringify(batch[0]));
     return;
   }
+  if (pending.command === "gc") { settle(${STATUS_OK}, String(doc.n || 0)); return; }
   settle(${STATUS_OK}, "__OK__");
 }
 
@@ -257,6 +278,8 @@ function buildMessage(command, args) {
   } else if (command === "update") {
     const u = { _id: args.filter._id, data: args.data, expires_at: args.expires_at, last_accessed: args.last_accessed };
     cmdDoc = { update: collection, updates: [{ q: args.filter, u: u, upsert: true }], "$db": database };
+  } else if (command === "gc") {
+    cmdDoc = { delete: collection, deletes: [{ q: args.filter, limit: 0 }], "$db": database };
   } else {
     cmdDoc = { delete: collection, deletes: [{ q: args.filter, limit: 1 }], "$db": database };
   }
@@ -298,6 +321,9 @@ function rawCall(command, args) {
 
 parentPort.on("message", (msg) => {
   if (hasDriver) void driverCall(msg.command, msg.args);
+  // The built-in client has no login. With credentials configured it refuses,
+  // loudly, instead of talking to the server without them.
+  else if (target.login) __reply(${STATUS_ERROR}, needsDriverMessage);
   else rawCall(msg.command, msg.args);
 });
 `;
@@ -317,16 +343,17 @@ parentPort.on("message", (msg) => {
  */
 export function mongoCommandSync(
   target: MongoTarget,
-  command: "find" | "update" | "delete",
+  command: "find" | "update" | "delete" | "gc",
   args: MongoCommandArgs,
   label = "MongoDB",
 ): string {
-  const key = `mongo:${target.host}:${target.port}:${target.database}:${target.collection}`;
+  const key = `mongo:${target.host}:${target.port}:${target.database}:${target.collection}`
+    + `:${target.uri ?? ""}:${target.username ?? ""}`;
   const forceRaw = process.env.TINA4_MONGO_FORCE_RAW ? 1 : 0;
   const { status, payload } = getBridge(
     `${key}:${forceRaw ? "raw" : "drv"}`,
     MONGO_WORKER,
-    { target, forceRaw },
+    { target, forceRaw, needsDriverMessage: NEEDS_DRIVER_MESSAGE },
   ).call({ command, args }, label);
 
   if (status === STATUS_NIL) return "__EMPTY__";        // genuine miss, not an error

@@ -26,6 +26,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  * unset -> skip (a machine with no Firebird is the skip case, not the design).
  */
 import { FirebirdAdapter, initDatabase } from "../packages/orm/src/index.ts";
+import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 const FIREBIRD_URL = process.env.TINA4_TEST_FIREBIRD_URL;
 
@@ -184,4 +185,4 @@ if (!FIREBIRD_URL) {
 console.log(`\n  Results: ${passed} passed, ${failed} failed, ${skipped} skipped\n`);
 // node-firebird leaves a handle open after close(); exit explicitly so the
 // runner does not time out on a 100%-pass run.
-process.exit(failed > 0 ? 1 : 0);
+exitOnceDrained(failed > 0 ? 1 : 0);

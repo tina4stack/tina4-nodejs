@@ -69,6 +69,7 @@ import { Session } from "../packages/core/src/session.js";
 import { mongoCommandSync } from "../packages/core/src/sessionHandlers/mongoClient.js";
 import { closeBridges } from "../packages/core/src/sessionHandlers/syncBridge.js";
 import { removeTempDir } from "./_tempDir.ts";
+import { MEMCACHED, MONGO, REDIS, VALKEY } from "./_services.ts";
 
 let pass = 0;
 let fail = 0;
@@ -117,24 +118,18 @@ function restoreEnv(): void {
 
 // -- service targets ---------------------------------------------------------
 
-const REDIS_HOST = process.env.TINA4_SESSION_REDIS_HOST ?? "127.0.0.1";
-const REDIS_PORT = Number(process.env.TINA4_SESSION_REDIS_PORT ?? 6379);
+const REDIS_HOST = REDIS.host;
+const REDIS_PORT = REDIS.port;
 // ValkeySessionHandler defaults to port 6379 - REDIS's port - and shares the
 // exact same "tina4:session:" key prefix, so without an explicit port the valkey
 // rows land in Redis and the two backends are indistinguishable. Point it at the
 // real Valkey so this file genuinely covers six distinct backends.
-const VALKEY_HOST = process.env.TINA4_SESSION_VALKEY_HOST ?? "127.0.0.1";
-const VALKEY_PORT = Number(process.env.TINA4_SESSION_VALKEY_PORT ?? 6380);
-const MEMCACHED_HOST = process.env.TINA4_SESSION_MEMCACHED_HOST
-  ?? process.env.TINA4_TEST_MEMCACHED_HOST ?? "127.0.0.1";
-const MEMCACHED_PORT = Number(
-  process.env.TINA4_SESSION_MEMCACHED_PORT ?? process.env.TINA4_TEST_MEMCACHED_PORT ?? 11211,
-);
-const MONGO_HOST = process.env.TINA4_SESSION_MONGO_HOST
-  ?? process.env.TINA4_TEST_MONGO_HOST ?? "127.0.0.1";
-const MONGO_PORT = Number(
-  process.env.TINA4_SESSION_MONGO_PORT ?? process.env.TINA4_TEST_MONGO_PORT ?? 27017,
-);
+const VALKEY_HOST = VALKEY.host;
+const VALKEY_PORT = VALKEY.port;
+const MEMCACHED_HOST = MEMCACHED.host;
+const MEMCACHED_PORT = MEMCACHED.port;
+const MONGO_HOST = MONGO.host;
+const MONGO_PORT = MONGO.port;
 
 async function reachable(host: string, port: number): Promise<boolean> {
   return new Promise((resolve) => {

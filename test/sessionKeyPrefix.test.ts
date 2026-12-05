@@ -55,6 +55,7 @@ import { connect } from "node:net";
 import { randomBytes } from "node:crypto";
 import { RedisSessionHandler } from "../packages/core/src/session.js";
 import { ValkeySessionHandler } from "../packages/core/src/sessionHandlers/valkeyHandler.js";
+import { REDIS, VALKEY } from "./_services.ts";
 
 let pass = 0;
 let fail = 0;
@@ -79,8 +80,8 @@ const REQUIRE_SERVICES = Boolean(process.env.TINA4_REQUIRE_SERVICES);
 const BACKENDS = [
   {
     name: "redis",
-    host: process.env.TINA4_SESSION_REDIS_HOST ?? "127.0.0.1",
-    port: Number(process.env.TINA4_SESSION_REDIS_PORT ?? 6379),
+    host: REDIS.host,
+    port: REDIS.port,
     db: Number(process.env.TINA4_SESSION_REDIS_DB ?? 0),
     env: "TINA4_SESSION_REDIS_PREFIX",
     configKey: "redisPrefix",
@@ -94,8 +95,8 @@ const BACKENDS = [
   },
   {
     name: "valkey",
-    host: process.env.TINA4_SESSION_VALKEY_HOST ?? "127.0.0.1",
-    port: Number(process.env.TINA4_SESSION_VALKEY_PORT ?? 6380),
+    host: VALKEY.host,
+    port: VALKEY.port,
     db: Number(process.env.TINA4_SESSION_VALKEY_DB ?? 0),
     env: "TINA4_SESSION_VALKEY_PREFIX",
     configKey: "prefix",
