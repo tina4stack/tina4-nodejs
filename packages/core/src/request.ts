@@ -96,23 +96,33 @@ export function matchablePath(path: string): string {
     .join("");
 }
 
+/** The scheme and authority of an absolute-form request target. */
+const ABSOLUTE_FORM_ORIGIN = /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*/i;
+
 /**
- * Parse a request target into a URL plus the request's absolute URL.
+ * Split a request target into its path, query and the request's absolute URL.
  *
- * An origin-form target ("/path?query") is parsed against a fixed origin, never
- * passed to URL() on its own: URL() reads a leading "//" as the start of a
- * host, so "//admin/report" became host "admin", path "/report", and matched
- * the /report route. The path is the path as sent, like the other three
- * frameworks; the host comes from Host (or a trusted proxy). An absolute-form
- * target keeps its own authority. Throws on a target URL() cannot read.
+ * The path is the path AS SENT, like the other three frameworks: it is never
+ * given to URL() to parse, because URL() read a leading "//" as the start of a
+ * host ("//admin/report" became host "admin", path "/report") and resolved
+ * dot segments ("/x/../users" became "/users", and "%2e%2e" counted as ".."),
+ * so a request reached a route its path does not name. The host comes from
+ * Host (or a trusted proxy); an absolute-form target keeps its own authority.
+ * Throws when the host or the authority cannot be read.
  */
-function parseRequestTarget(target: string, proto: string, host: string): { url: URL; fullUrl: string } {
-  if (!target.startsWith("/")) {
-    const url = new URL(target, `${proto}://${host}`);
-    return { url, fullUrl: url.toString() };
-  }
-  const url = new URL(`http://origin.invalid${target}`);
-  return { url, fullUrl: `${new URL(`${proto}://${host}`).origin}${url.pathname}${url.search}` };
+function parseRequestTarget(target: string, proto: string, host: string): {
+  pathname: string; search: string; searchParams: URLSearchParams; fullUrl: string;
+} {
+  const origin = target.match(ABSOLUTE_FORM_ORIGIN);
+  const base = new URL(origin ? origin[0] : `${proto}://${host}`).origin;
+  const rest = origin ? target.slice(origin[0].length) : target;
+  const fragmentAt = rest.indexOf("#");
+  const withoutFragment = fragmentAt >= 0 ? rest.slice(0, fragmentAt) : rest;
+  const queryAt = withoutFragment.indexOf("?");
+  const sentPath = queryAt >= 0 ? withoutFragment.slice(0, queryAt) : withoutFragment;
+  const pathname = sentPath.startsWith("/") ? sentPath : `/${sentPath}`;
+  const search = queryAt >= 0 ? withoutFragment.slice(queryAt) : "";
+  return { pathname, search, searchParams: new URLSearchParams(search), fullUrl: `${base}${pathname}${search}` };
 }
 
 export function createRequest(req: IncomingMessage): Tina4Request {
@@ -149,7 +159,7 @@ export function createRequest(req: IncomingMessage): Tina4Request {
   let queryString: string;
   let fullUrl: string;
   try {
-    const { url, fullUrl: absoluteUrl } = parseRequestTarget(req.url ?? "/", proto, host);
+    const url = parseRequestTarget(req.url ?? "/", proto, host);
     for (const [key, value] of url.searchParams) {
       if (isUnsafeFieldName(key)) continue;
       // Reflect.set, not query[key]=value: the key is already filtered
@@ -160,7 +170,7 @@ export function createRequest(req: IncomingMessage): Tina4Request {
     }
     path = url.pathname;
     queryString = url.search.replace(/^\?/, "");
-    fullUrl = absoluteUrl;
+    fullUrl = url.fullUrl;
   } catch {
     const rawTarget = req.url ?? "/";
     const questionIdx = rawTarget.indexOf("?");
