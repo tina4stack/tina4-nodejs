@@ -2729,8 +2729,15 @@ ${reset}
       //     The close CALLBACK is the only honest "everything drained" signal.
       let shuttingDown = false;
 
+      // Closing the listeners is the FIRST thing a signal does, synchronously,
+      // before any log line, teardown step or await. It used to run after the
+      // WebSocket close frames, the TCP-service drain and an await, so under CPU
+      // load the port went on accepting new connections well after the signal
+      // (measured on Linux: a connection accepted 200ms+ after SIGTERM, then
+      // reset). Memoised: the drain below awaits the same promise.
+      let listenersClosed: Promise<void> | undefined;
       const closeListeners = (): Promise<void> =>
-        new Promise((done) => {
+        (listenersClosed ??= new Promise((done) => {
           let pending = 1 + (aiServer ? 1 : 0) + siblingServers.length;
           const one = (): void => {
             if (--pending === 0) done();
@@ -2755,7 +2762,7 @@ ${reset}
           server.closeIdleConnections();
           aiServer?.closeIdleConnections();
           for (const sibling of siblingServers) sibling.closeIdleConnections();
-        });
+        }));
 
       // The teardown steps a handled signal must run. Pulled out of
       // gracefulShutdown() so the handler itself stays a thin try/catch/exit
@@ -2849,6 +2856,8 @@ ${reset}
       const gracefulShutdown = async (signal: string): Promise<void> => {
         if (shuttingDown) return;
         shuttingDown = true;
+        // Stop accepting new HTTP connections at once (see closeListeners).
+        void closeListeners();
 
         // Exception-safe teardown (parity with PHP Server::cleanup()/
         // forceShutdown() and Ruby). A handled SIGTERM/SIGINT MUST drain and

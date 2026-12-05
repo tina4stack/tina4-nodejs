@@ -29,11 +29,13 @@ function check(name: string, ok: boolean, detail = ""): void {
 }
 
 const seen: string[] = [];
+const seenUrls: string[] = [];
 const served: string[] = [];
 
 class RpfAreaGuard {
   static beforeAreaGuard(req: any, res: any): unknown {
     seen.push(req.path);
+    seenUrls.push(req.url);
     if (req.path.startsWith("/rpf-admin")) return res.json({ error: "blocked" }, 403);
     return [req, res];
   }
@@ -47,10 +49,14 @@ defaultRouter.get("/rpf-open/{name}", async (req: any, res: any) => {
   served.push(req.path);
   return res.json({ name: req.params.name, path: req.path, raw: req.rawPath });
 }).noAuth();
+defaultRouter.get("/rpf-landing", async (req: any, res: any) => {
+  served.push(req.path);
+  return res.json({ landing: true });
+}).noAuth();
 MiddlewareRunner.use(RpfAreaGuard);
 
 const client = new TestClient();
-const reset = (): void => { seen.length = 0; served.length = 0; };
+const reset = (): void => { seen.length = 0; seenUrls.length = 0; served.length = 0; };
 
 console.log("=== Request path routing form (Node) ===");
 try {
@@ -81,6 +87,15 @@ try {
       `status=${r.status} served=${JSON.stringify(served)}`);
   }
   {
+    // "//rpf-host/rpf-landing" is a path, not a host followed by a path: it
+    // reaches no route, never /rpf-landing on a host called "rpf-host".
+    reset();
+    const r = await client.get("//rpf-host/rpf-landing");
+    check("a doubled leading slash is not read as a host",
+      r.status === 404 && served.length === 0,
+      `status=${r.status} served=${JSON.stringify(served)} urls=${JSON.stringify(seenUrls)}`);
+  }
+  {
     reset();
     const r = await client.get("/rpf-open/a%2Fb");
     check("an encoded slash stays encoded in the request path",
@@ -93,6 +108,16 @@ try {
     check("the request keeps the path as sent",
       r.status === 200 && JSON.stringify(r.json()) === JSON.stringify({ name: "café", path: "/rpf-open/café", raw: "/rpf-open/caf%C3%A9" }),
       `status=${r.status} body=${r.body}`);
+  }
+  {
+    // Python, PHP and Ruby drop ONE trailing slash before matching; none of the
+    // four lets two or more reach a route.
+    reset();
+    const statuses = [];
+    for (const path of ["/rpf-open/x//", "/rpf-open/x///"]) statuses.push((await client.get(path)).status);
+    check("more than one trailing slash reaches no route",
+      statuses.every((status) => status === 404) && served.length === 0,
+      `statuses=${JSON.stringify(statuses)} served=${JSON.stringify(served)}`);
   }
 } finally {
   MiddlewareRunner.reset();

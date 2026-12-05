@@ -347,15 +347,19 @@ console.log("\n-- DEC-02: loopback-only mutations --");
 console.log("\n-- DEC-04: toolbar escaping --");
 {
   currentPeer = "127.0.0.1";
-  // `//<script>...` trips `new URL`, so the framework falls back to the RAW path
-  // (literal <script>) — the real Node vector the toolbar rides on the 404 HTML.
-  const body = await rawGet(peerPort, "//<script>alert(1)</script>y", { Accept: "text/html" });
+  // A request target is parsed as a path (a leading "//" is no longer a host,
+  // and no longer falls back to the raw text), so "<" arrives percent-encoded.
+  // The characters that reach the toolbar as sent - "'" and "&" - must still be
+  // escaped, and a literal <script> must never be reflected.
+  const scriptBody = await rawGet(peerPort, "//<script>alert(1)</script>y", { Accept: "text/html" });
+  const body = await rawGet(peerPort, "/t4'x&y", { Accept: "text/html" });
   assert(
     "the injected toolbar escapes the request path",
     body.includes("tina4-dev-toolbar") &&
-      !body.includes("<script>alert(1)</script>") &&
-      body.includes("&lt;script&gt;alert(1)&lt;/script&gt;"),
-    `toolbar=${body.includes("tina4-dev-toolbar")} rawScript=${body.includes("<script>alert(1)</script>")} escaped=${body.includes("&lt;script&gt;alert(1)&lt;/script&gt;")}`,
+      !scriptBody.includes("<script>alert(1)</script>") &&
+      !body.includes("/t4'x&y") &&
+      body.includes("/t4&#39;x&amp;y"),
+    `toolbar=${body.includes("tina4-dev-toolbar")} rawScript=${scriptBody.includes("<script>alert(1)</script>")} raw=${body.includes("/t4'x&y")} escaped=${body.includes("/t4&#39;x&amp;y")}`,
   );
 }
 

@@ -126,6 +126,25 @@ function portAccepts(port: number, timeoutMs = 500): Promise<boolean> {
   });
 }
 
+/**
+ * Poll until the port refuses a connection, or until `inFlight` settles.
+ *
+ * The contract is "stop accepting, THEN drain": the listener must be gone while
+ * the in-flight request is still running. A single sample at a fixed delay
+ * (the old check, 200ms) also measured how fast a loaded machine delivers a
+ * signal, and once failed on a busy Linux CI runner for that reason alone.
+ * Returns whether the port refused before the in-flight request finished.
+ */
+async function refusesBeforeDrainEnds(port: number, inFlight: Promise<unknown>): Promise<boolean> {
+  let drained = false;
+  void inFlight.then(() => { drained = true; });
+  while (!drained) {
+    if (!(await portAccepts(port))) return !drained;
+    await sleep(20);
+  }
+  return false;
+}
+
 interface HttpOutcome { status?: number; body?: string; error?: string; elapsedMs: number }
 
 function httpGet(port: number, path: string, timeoutMs = 30000): Promise<HttpOutcome> {
@@ -440,9 +459,8 @@ if (SIGNALS_DELIVERABLE) {
     const signalledAt = Date.now();
     kill(b.child, "SIGTERM");
 
-    // Immediately after the signal the listener must be gone.
-    await sleep(200);
-    const stillAccepting = await portAccepts(b.port);
+    // The listener must be gone while the in-flight request is still running.
+    const refusedWhileDraining = await refusesBeforeDrainEnds(b.port, inFlight);
     const afterSignal = await httpGet(b.port, "/fast", 3000);
 
     const slow = await inFlight;
@@ -453,8 +471,8 @@ if (SIGNALS_DELIVERABLE) {
       `(got status=${slow.status} body=${slow.body} error=${slow.error} after ${slow.elapsedMs}ms)`);
 
     assert("SIGTERM stops accepting new connections",
-      !stillAccepting && afterSignal.status === undefined,
-      `(accepting=${stillAccepting} newRequest=${afterSignal.status ?? afterSignal.error})`);
+      refusedWhileDraining && afterSignal.status === undefined,
+      `(refusedWhileDraining=${refusedWhileDraining} newRequest=${afterSignal.status ?? afterSignal.error})`);
 
     assert("SIGTERM exits with code 0",
       exit.code === 0 && exit.signal === null,
@@ -518,8 +536,7 @@ if (process.platform !== "win32") {
     assert("CTRL_BREAK_EVENT is delivered to the server's console process group", sent === "SENT 1 0",
       `(helper reported ${JSON.stringify(sent)})`);
 
-    await sleep(200);
-    const stillAccepting = await portAccepts(b.port);
+    const refusedWhileDraining = await refusesBeforeDrainEnds(b.port, inFlight);
 
     const slow = await inFlight;
     const code = await Promise.race([b.server.exit, sleep(40_000).then(() => "timeout" as const)]);
@@ -528,8 +545,8 @@ if (process.platform !== "win32") {
     assert("SIGBREAK lets the in-flight request finish",
       slow.status === 200 && slow.body === "SLOW-DONE",
       `(got status=${slow.status} body=${slow.body} error=${slow.error} after ${slow.elapsedMs}ms)`);
-    assert("SIGBREAK stops accepting new connections", !stillAccepting,
-      "(port still accepting 200ms after the break)");
+    assert("SIGBREAK stops accepting new connections", refusedWhileDraining,
+      "(port still accepting until the in-flight request finished)");
     assert("SIGBREAK exits with code 0", code === 0,
       `(exit=${code} - 3221225786 is 0xC000013A, the untrapped Ctrl+Break kill)`);
     assert("SIGBREAK drains rather than exiting immediately", drainMs >= 1000,
