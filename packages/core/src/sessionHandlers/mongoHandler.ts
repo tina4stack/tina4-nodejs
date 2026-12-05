@@ -161,14 +161,27 @@ export class MongoSessionHandler implements SessionHandler {
         if (uriMayOverridePort) port = match[2] ? parseInt(match[2], 10) : 27017;
       }
     }
-    // The driver gets the configured URI itself (it may carry a login and
-    // options such as authSource) whenever that URI chose the host and port.
-    const uri = this.uri && uriMayOverrideHost && uriMayOverridePort ? this.uri : undefined;
-    const login = Boolean(this.username || this.password)
-      || /^mongodb(?:\+srv)?:\/\/[^/]*@/.test(this.uri);
     return {
       host, port, database: this.database, collection: this.collection,
-      uri, username: this.username || undefined, password: this.password || undefined, login,
+      ...this.login(),
+    };
+  }
+
+  /**
+   * What the driver needs to sign in: the configured URI itself (it may carry
+   * a login and options such as authSource) when that URI chose the host and
+   * port, and the USERNAME/PASSWORD pair. `login` says whether any credentials
+   * are configured, so the built-in client can refuse instead of connecting
+   * without them.
+   */
+  private login(): Pick<MongoTarget, "uri" | "username" | "password" | "login"> {
+    // The same rule target() applies: the URI chose both host and port.
+    const uriChoseTheServer = this.uriExplicit || (!this.hostExplicit && !this.portExplicit);
+    return {
+      uri: uriChoseTheServer && this.uri ? this.uri : undefined,
+      username: this.username || undefined,
+      password: this.password || undefined,
+      login: Boolean(this.username || this.password) || /^mongodb(?:\+srv)?:\/\/[^/]*@/.test(this.uri),
     };
   }
 
