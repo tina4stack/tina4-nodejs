@@ -3004,7 +3004,11 @@ const handleScaffoldRun: RouteHandler = async (req, res) => {
   const body = (req.body as Record<string, unknown>) || {};
   const kind = (body.kind as string) || "";
   const name = (body.name as string) || "";
-  if (!kind || !name || !/^[A-Za-z_][\w]*$/.test(name)) {
+  // Both reach a child process as arguments. They go as an argument array,
+  // never a shell string (execFileSyncAllowingBatch escapes for cmd.exe when
+  // npx is npx.cmd), AND each must look like what it is: a generator kind is
+  // a lower-case word (route, model, migration, ...), a name an identifier.
+  if (!kind || !name || !/^[a-z][a-z-]*$/.test(kind) || !/^[A-Za-z_][\w]*$/.test(name)) {
     res.json({ error: "kind and valid name required" }, 400);
     return;
   }
