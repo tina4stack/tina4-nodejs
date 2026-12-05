@@ -154,9 +154,10 @@ export function tryServeStatic(
  * "..", "/", backslash or "." is refused like a literal one.
  */
 function requestLookupPath(req: Tina4Request): string | null {
-  // Prefer req.path (always path-only, set by createRequest). Fall back to
-  // parsing req.url for hand-rolled request objects in unit tests.
-  let pathname = req.path;
+  // Prefer the path as sent (always path-only, set by createRequest):
+  // staticLookupPath decodes it once itself, and req.path is already decoded.
+  // Fall back to parsing req.url for hand-rolled request objects in unit tests.
+  let pathname = req.rawPath ?? req.path;
   if (!pathname) {
     const raw = req.url ?? "/";
     pathname = raw.startsWith("http")

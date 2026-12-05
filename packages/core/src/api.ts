@@ -1118,7 +1118,11 @@ export class Api {
         // leaks the bearer token / session cookie to an attacker-chosen host —
         // the same cross-origin strip already applied to followed redirects.
         const sameOriginAsBase = targetUrl === undefined || sameOrigin(targetUrl, this.baseUrl);
-        if (this.authHeader && sameOriginAsBase) {
+        // A client built without a base URL has no origin to bind its
+        // Authorization header to, so it goes to the URL each call names - the
+        // same rule as its configured headers (configuredHeadersFor). A
+        // redirect to another origin still drops it.
+        if (this.authHeader && (sameOriginAsBase || this.baseUrl === "")) {
             setHeaderCaseInsensitive(headers, "Authorization", this.authHeader);
         }
 
@@ -1150,7 +1154,9 @@ export class Api {
             labelBody(headers, contentType);
         }
 
-        if (targetUrl !== undefined && !sameOrigin(targetUrl, this.baseUrl)) {
+        // Only a client WITH a base URL has an origin to hold its credentials
+        // to; without one, the URL the call names is the origin.
+        if (targetUrl !== undefined && this.baseUrl !== "" && !sameOrigin(targetUrl, this.baseUrl)) {
             for (const name of STRIP_ON_CROSS_ORIGIN) deleteHeaderCaseInsensitive(headers, name);
         }
         return { headers, data };

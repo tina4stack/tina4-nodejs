@@ -96,6 +96,16 @@ try {
     const hop = (await api.get(a.url + toB())).body as any;
     check('baseless client sends a configured header only to the URL it names', named.apiKey === 'synthetic-key' && hop.path === '/landed' && hop.apiKey === null);
   }
+  // A client built without a base URL has no origin to bind its Authorization
+  // header to, so it goes to the URL each call names - the same rule as its
+  // configured headers. A redirect to another origin still drops it.
+  {
+    const api = new Api('', 'Bearer synthetic-baseless-token');
+    const named = (await api.get(a.url + '/echo')).body as any;
+    check('a client without a base url sends its authorization header', named.authorization === 'Bearer synthetic-baseless-token');
+    const hop = (await api.get(a.url + toB())).body as any;
+    check('a client without a base url drops it on a cross origin redirect', hop.path === '/landed' && hop.authorization === null);
+  }
 } finally {
   await Promise.all([a.server, b.server].map(s => new Promise<void>(resolve => s.close(() => resolve()))));
   rmSync(dir, { recursive: true, force: true });

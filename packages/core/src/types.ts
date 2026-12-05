@@ -47,9 +47,13 @@ export interface Tina4Request extends IncomingMessage {
   readonly query: Record<string, string>;
   /**
    * Request path only — no query string. Matches `request.path` in
-   * Python/PHP/Ruby. Example: `/users/42`.
+   * Python/PHP/Ruby. Example: `/users/42`. It is the path the router matches:
+   * every percent-escape decoded once except %2F and %25 (matchablePath), so a
+   * middleware that decides by path reads the same path the router does.
    */
   readonly path: string;
+  /** Request path exactly as sent, still percent-encoded. */
+  readonly rawPath: string;
   /**
    * Raw query string with no leading "?". Matches `request.query_string`
    * (Python/Ruby) and `request.queryString` (PHP). Example: `"page=2"`.

@@ -473,8 +473,9 @@ export function createResponse(res: ServerResponse): Tina4Response {
       }
       const html = engine.render(templateName, data ?? {});
       if (res.headersSent) return response;
+      // No status given: keep the one already set (200 on a fresh response,
+      // or whatever status() set before render) - the same rule as json/html.
       if (status !== undefined) res.statusCode = status;
-      else res.statusCode = 200;
       safeSetHeader("Content-Type", "text/html; charset=utf-8");
       safeEnd(html);
       return response;
