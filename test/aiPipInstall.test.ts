@@ -20,9 +20,9 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  *
  * Run with: npx tsx test/aiPipInstall.test.ts
  */
-import { mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
+import { copyFileSync, linkSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { basename, delimiter, join } from "node:path";
 import { isolateHome } from "./_isolatedHome.ts";
 import { installSelected, onPath } from "../packages/core/src/ai.ts";
 import { exitOnceDrained } from "../packages/core/src/server.ts";
@@ -38,6 +38,7 @@ console.log("=== ai: tina4-ai installs through pip, found without `which` ===\n"
 
 const { home } = isolateHome("tina4-aipip-home-");
 const originalPath = process.env.PATH ?? "";
+const originalPipTarget = process.env.PIP_TARGET;
 
 /** The directory holding pip3 (or pip) on the ORIGINAL PATH, found by scanning it. */
 function pipDir(): string | null {
@@ -53,7 +54,24 @@ function pipDir(): string | null {
   return null;
 }
 
-const nodeDir = dirname(process.execPath);
+/**
+ * A PATH directory that holds node and nothing else. node's own install
+ * directory is not that: on Ubuntu node and pip3 both live in /usr/bin, so a
+ * "node-only PATH" built from it still finds pip. The node binary is linked in
+ * (a symlink, else a hard link, else a copy - Windows needs a privilege for
+ * symlinks).
+ */
+function nodeOnlyDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), "tina4-aipip-bin-"));
+  const dest = join(dir, basename(process.execPath));
+  try { symlinkSync(process.execPath, dest); }
+  catch {
+    try { linkSync(process.execPath, dest); } catch { copyFileSync(process.execPath, dest); }
+  }
+  return dir;
+}
+
+const nodeDir = nodeOnlyDir();
 const pip = pipDir();
 const project = mkdtempSync(join(tmpdir(), "tina4-aipip-proj-"));
 
@@ -62,6 +80,8 @@ const project = mkdtempSync(join(tmpdir(), "tina4-aipip-proj-"));
   const target = mkdtempSync(join(tmpdir(), "tina4-aipip-none-"));
   process.env.PATH = nodeDir;
   process.env.PIP_TARGET = target;
+  assert("CONTROL: the node-only PATH really holds node",
+    readdirSync(nodeDir).length === 1 && onPath(basename(process.execPath).replace(/.exe$/i, "")));
   assert("onPath finds nothing called pip3 on a node-only PATH", !onPath("pip3") && !onPath("pip"));
   installSelected(project, "8");
   assert("without pip, nothing lands in the target", readdirSync(target).length === 0);
@@ -86,7 +106,9 @@ if (pip === null) {
 }
 
 process.env.PATH = originalPath;
-delete process.env.PIP_TARGET;
+if (originalPipTarget === undefined) delete process.env.PIP_TARGET;
+else process.env.PIP_TARGET = originalPipTarget;
+rmSync(nodeDir, { recursive: true, force: true });
 rmSync(project, { recursive: true, force: true });
 rmSync(home, { recursive: true, force: true });
 
