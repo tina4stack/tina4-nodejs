@@ -16,7 +16,8 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  *   - Ordinary routes never contact the provider.
  *   - The SSO routes fetch discovery when first used; when that fails they
  *     answer 503 SSO_PROVIDER_UNAVAILABLE, and the fetch is retried at most
- *     once per 60 seconds.
+ *     once per 60 seconds. Signing out still ends the local session and
+ *     returns to the application.
  *
  * Before, startServer() rejected while the provider was down, so the
  * application could not start at all. NO DOUBLES: a real discovery endpoint on
@@ -79,15 +80,16 @@ class Provider {
 
 const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
 
-function get(port: number, path: string): Promise<{ status: number; location?: string; body: string }> {
+function get(port: number, path: string, method = "GET"): Promise<{ status: number; location?: string; body: string }> {
   return new Promise((done, failRequest) => {
-    const req = http.get({ host: "127.0.0.1", port, path, agent: false }, (res) => {
+    const req = http.request({ host: "127.0.0.1", port, path, method, agent: false }, (res) => {
       let body = "";
       res.on("data", (chunk) => (body += chunk));
       res.on("end", () => done({ status: res.statusCode ?? 0, location: res.headers.location, body }));
     });
     req.setTimeout(20000, () => req.destroy(new Error("timeout")));
     req.on("error", failRequest);
+    req.end();
   });
 }
 
@@ -179,6 +181,9 @@ console.log("=== SSO while the identity provider is unreachable ===\n");
     try { code = JSON.parse(login.body).code; } catch { /* reported below */ }
     check("sign-in answers 503 SSO_PROVIDER_UNAVAILABLE while the provider is down",
       login.status === 503 && code === "SSO_PROVIDER_UNAVAILABLE", `status=${login.status} ${login.body}`);
+    const logout = await get(app.port, "/auth/logout", "POST");
+    check("signing out still returns to the application", logout.status === 302 && logout.location === "/",
+      `status=${logout.status} location=${logout.location} ${logout.body}`);
     await provider.start();
     const again = await get(app.port, "/auth/login");
     check("no new fetch within 60 seconds of a failed one", again.status === 503 && provider.hits === 0,
