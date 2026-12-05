@@ -8,11 +8,44 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import type { Middleware, Tina4Request, Tina4Response } from "./types.js";
 import { resolveClientIp } from "./trustedProxy.js";
+import { currentRateLimitPolicy, isRateLimitProbe, parseRateLimitPolicy, resetRateLimitPolicy } from "./rateLimitPolicy.js";
+export {
+  DEFAULT_RATE_LIMIT, DEFAULT_RATE_WINDOW, RateLimitConfigError, parseRateLimitPolicy, loadRateLimitPolicy,
+  currentRateLimitPolicy, resetRateLimitPolicy, isRateLimitProbe,
+} from "./rateLimitPolicy.js";
+export type { RateLimitPolicy } from "./rateLimitPolicy.js";
 
-/** Per-IP sliding window entry */
-interface RateLimitEntry {
-  /** Timestamps of requests within the current window */
-  timestamps: number[];
+/** Outcome of one sliding-window step. */
+export interface WindowHit {
+  allowed: boolean;
+  /** Requests in the window, including this one when allowed. */
+  count: number;
+  /** The first request still in the window (ms). */
+  oldest: number;
+}
+
+/** Drop addresses whose window has passed. */
+export function sweepExpired(store: Map<string, number[]>, cutoff: number): void {
+  for (const [ip, timestamps] of store) {
+    if (timestamps.length === 0 || timestamps[timestamps.length - 1] <= cutoff) store.delete(ip);
+  }
+}
+
+/** One sliding-window step for one address. */
+export function slidingWindowHit(store: Map<string, number[]>, ip: string, limit: number, windowMs: number, now: number): WindowHit {
+  const cutoff = now - windowMs;
+  const timestamps = (store.get(ip) ?? []).filter((t) => t > cutoff);
+  store.set(ip, timestamps);
+  if (timestamps.length >= limit) {
+    return { allowed: false, count: timestamps.length, oldest: timestamps[0] };
+  }
+  timestamps.push(now);
+  return { allowed: true, count: timestamps.length, oldest: timestamps[0] };
+}
+
+/** How often a table is swept: once a window. */
+export function sweepIntervalMs(windowSeconds: number): number {
+  return windowSeconds * 1000;
 }
 
 /** Configuration for the rate limiter */
@@ -21,13 +54,23 @@ export interface RateLimiterConfig {
   limit?: number;
   /** Window duration in seconds. Default: 60 (or TINA4_RATE_WINDOW env) */
   windowSeconds?: number;
-  /** Cleanup interval in milliseconds. Default: 60000 (1 minute) */
+  /** Cleanup interval in milliseconds. Default: the window */
   cleanupIntervalMs?: number;
 }
 
 /**
  * Create a rate limiter middleware using a sliding window algorithm.
- * Tracks requests per IP in an in-memory Map.
+ * Tracks requests per IP in an in-memory Map, swept once a window.
+ *
+ * startServer() attaches one globally, so limiting is on by default; it runs
+ * before route matching, so a 404 counts too. Health and readiness probes are
+ * never counted. TINA4_RATE_LIMIT=false/0/no/off makes it a pass-through; a
+ * limiter given its own `limit` keeps counting.
+ *
+ * The key is the client address: X-Forwarded-For counts only from
+ * TINA4_TRUSTED_PROXIES, so list your proxy there or every client behind it
+ * shares one limit. Known limitation until Feature 35 (ADR-0049): counts are
+ * per process, so each cluster worker counts on its own.
  *
  * Response headers:
  *   X-RateLimit-Limit     — Maximum requests per window
@@ -38,35 +81,34 @@ export interface RateLimiterConfig {
  * Returns 429 Too Many Requests when the limit is exceeded.
  */
 export function rateLimiter(config?: RateLimiterConfig): Middleware {
-  const limit = config?.limit
-    ?? (process.env.TINA4_RATE_LIMIT ? parseInt(process.env.TINA4_RATE_LIMIT, 10) : 100);
-  const windowSeconds = config?.windowSeconds
-    ?? (process.env.TINA4_RATE_WINDOW ? parseInt(process.env.TINA4_RATE_WINDOW, 10) : 60);
-  const cleanupIntervalMs = config?.cleanupIntervalMs ?? 60_000;
+  const policy = currentRateLimitPolicy();
+  const limit = config?.limit ?? policy.limit;
+  const windowSeconds = config?.windowSeconds ?? policy.windowSeconds;
+  const cleanupIntervalMs = config?.cleanupIntervalMs ?? sweepIntervalMs(windowSeconds);
+
+  // Switched off by the environment, unless this limiter was given its own number.
+  if (!policy.enabled && config?.limit === undefined) {
+    const passThrough: Middleware = (_req, _res, next) => next();
+    return passThrough;
+  }
 
   const windowMs = windowSeconds * 1000;
-  const store = new Map<string, RateLimitEntry>();
+  const store = new Map<string, number[]>();
 
   // Periodic cleanup of expired entries
-  const cleanupTimer = setInterval(() => {
-    const now = Date.now();
-    const cutoff = now - windowMs;
-    for (const [ip, entry] of store) {
-      entry.timestamps = entry.timestamps.filter((t) => t > cutoff);
-      if (entry.timestamps.length === 0) {
-        store.delete(ip);
-      }
-    }
-  }, cleanupIntervalMs);
+  const cleanupTimer = setInterval(() => sweepExpired(store, Date.now() - windowMs), cleanupIntervalMs);
 
   // Don't let the cleanup timer keep the process alive
   if (cleanupTimer.unref) {
     cleanupTimer.unref();
   }
 
-  return (req, res, next) => {
+  const middleware: Middleware = (req, res, next) => {
+    if (isRateLimitProbe(req.path)) {
+      next();
+      return;
+    }
     const now = Date.now();
-    const cutoff = now - windowMs;
 
     // Client key. X-Forwarded-For is honoured ONLY when the socket peer is a
     // declared trusted proxy (TINA4_TRUSTED_PROXIES) - otherwise any client
@@ -78,29 +120,15 @@ export function rateLimiter(config?: RateLimiterConfig): Middleware {
     // inconsistent with req.ip, which did read the array.
     const ip = resolveClientIp(req.headers, req.socket?.remoteAddress ?? "") || "unknown";
 
-    // Get or create entry
-    let entry = store.get(ip);
-    if (!entry) {
-      entry = { timestamps: [] };
-      store.set(ip, entry);
-    }
-
-    // Prune old timestamps outside the window
-    entry.timestamps = entry.timestamps.filter((t) => t > cutoff);
-
-    // Calculate reset time (end of window from the oldest request, or now + window)
-    const resetTimestamp = entry.timestamps.length > 0
-      ? Math.ceil((entry.timestamps[0] + windowMs) / 1000)
-      : Math.ceil((now + windowMs) / 1000);
-
-    const remaining = Math.max(0, limit - entry.timestamps.length);
+    const hit = slidingWindowHit(store, ip, limit, windowMs, now);
+    const resetTimestamp = Math.ceil((hit.oldest + windowMs) / 1000);
 
     // Set rate limit headers
     res.header("X-RateLimit-Limit", String(limit));
-    res.header("X-RateLimit-Remaining", String(Math.max(0, remaining - 1)));
+    res.header("X-RateLimit-Remaining", String(Math.max(0, limit - hit.count)));
     res.header("X-RateLimit-Reset", String(resetTimestamp));
 
-    if (entry.timestamps.length >= limit) {
+    if (!hit.allowed) {
       // Rate limited
       const retryAfter = Math.max(1, resetTimestamp - Math.ceil(now / 1000));
       res.header("Retry-After", String(retryAfter));
@@ -113,10 +141,9 @@ export function rateLimiter(config?: RateLimiterConfig): Middleware {
       return;
     }
 
-    // Record this request
-    entry.timestamps.push(now);
     next();
   };
+  return middleware;
 }
 
 /** Rate limit check result */
@@ -136,44 +163,41 @@ export class RateLimiter {
   readonly limit: number;
   readonly window: number;
   private store = new Map<string, number[]>();
+  private lastSweep = Date.now();
 
+  /** Numbers given here are used as they are; the rest are read from the environment now. */
   constructor(config?: RateLimiterConfig) {
-    this.limit = config?.limit
-      ?? (process.env.TINA4_RATE_LIMIT ? parseInt(process.env.TINA4_RATE_LIMIT, 10) : 100);
-    this.window = config?.windowSeconds
-      ?? (process.env.TINA4_RATE_WINDOW ? parseInt(process.env.TINA4_RATE_WINDOW, 10) : 60);
+    const policy = config?.limit !== undefined && config?.windowSeconds !== undefined ? null : parseRateLimitPolicy();
+    this.limit = config?.limit ?? policy!.limit;
+    this.window = config?.windowSeconds ?? policy!.windowSeconds;
+  }
+
+  /** Forget the loaded policy and which settings were logged (for tests). */
+  static resetWarnings(): void {
+    resetRateLimitPolicy();
   }
 
   /** Check if a request from the given IP is allowed. */
   check(ip: string): RateLimitResult {
     const now = Date.now();
     const windowMs = this.window * 1000;
-    const cutoff = now - windowMs;
-
-    let timestamps = this.store.get(ip);
-    if (!timestamps) {
-      timestamps = [];
-      this.store.set(ip, timestamps);
+    if (now - this.lastSweep >= sweepIntervalMs(this.window)) {
+      sweepExpired(this.store, now - windowMs);
+      this.lastSweep = now;
     }
 
-    // Prune expired
-    const filtered = timestamps.filter((t) => t > cutoff);
-    this.store.set(ip, filtered);
+    const hit = slidingWindowHit(this.store, ip, this.limit, windowMs, now);
+    const resetTime = Math.ceil((hit.oldest + windowMs) / 1000);
 
-    const resetTime = filtered.length > 0
-      ? Math.ceil((filtered[0] + windowMs) / 1000)
-      : Math.ceil((now + windowMs) / 1000);
-
-    if (filtered.length >= this.limit) {
+    if (!hit.allowed) {
       const retryAfter = Math.max(1, resetTime - Math.ceil(now / 1000));
       return { allowed: false, limit: this.limit, remaining: 0, reset: resetTime, retryAfter };
     }
 
-    filtered.push(now);
     return {
       allowed: true,
       limit: this.limit,
-      remaining: this.limit - filtered.length,
+      remaining: this.limit - hit.count,
       reset: resetTime,
     };
   }
@@ -183,8 +207,9 @@ export class RateLimiter {
     this.store.clear();
   }
 
-  /** Apply rate limiting to a request/response pair. Sets headers and 429 if exceeded. */
+  /** Apply rate limiting to a request/response pair. Sets headers and 429 if exceeded. Probes pass untouched. */
   apply(request: Tina4Request, response: Tina4Response): [Tina4Request, Tina4Response] {
+    if (isRateLimitProbe(request.path)) return [request, response];
     const ip = request.ip ?? "unknown";
     const result = this.check(ip);
 

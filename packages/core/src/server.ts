@@ -47,7 +47,7 @@ import { loadEnv, isTruthy } from "./dotenv.js";
 import { isDebugMode } from "./errorOverlay.js";
 import { generateNonce, runWithCspNonce, currentCspNonce } from "./csp.js";
 import { createHealthRoutes } from "./health.js";
-import { rateLimiter } from "./rateLimiter.js";
+import { rateLimiter, loadRateLimitPolicy } from "./rateLimiter.js";
 import { Log } from "./logger.js";
 import { DevAdmin, RequestInspector, WsTracker, devRequestDenial, devHostAllowed, devPeerAllowed, devToolbarAllowed } from "./devAdmin.js";
 import { CLOSE_GOING_AWAY, devReloadWs, serveWebSocketRoute, wsRouteManager } from "./websocket.js";
@@ -2288,6 +2288,11 @@ export async function startServer(config?: Tina4Config): Promise<{
   // actionable message naming TINA4_SECRET.
   requireBootSecret();
 
+  // The rate-limit policy is read once, here, before any worker is forked. A
+  // TINA4_RATE_LIMIT or TINA4_RATE_WINDOW that cannot work stops the start with
+  // a RateLimitConfigError naming the setting.
+  loadRateLimitPolicy();
+
   // Refuse to boot with pre-3.12 un-prefixed env vars set.
   _checkLegacyEnvVars();
 
@@ -2390,7 +2395,10 @@ export async function startServer(config?: Tina4Config): Promise<{
   // Auto-wire i18n → template global t() when locale files exist
   wireLocaleGlobal(frondEngine, base);
 
-  // Built-in middleware
+  // Built-in middleware. The rate limiter is on by default (100 requests per
+  // 60 s per client address); TINA4_RATE_LIMIT=false/0/no/off makes it a
+  // pass-through. It runs before route matching and never counts health and
+  // readiness probes.
   middleware.use(cors());
   middleware.use(requestLogger());
   middleware.use(rateLimiter());

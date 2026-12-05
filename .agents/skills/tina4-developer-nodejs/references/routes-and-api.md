@@ -181,3 +181,23 @@ CORS is **deny by default** (ADR-0018), in development too: with `TINA4_CORS_ORI
 `Access-Control-Allow-Origin` is sent and the browser blocks cross-origin calls. List the origins you
 allow, e.g. `TINA4_CORS_ORIGINS=http://localhost:5173,https://app.example.com` (`*` allows any, and is
 then never paired with credentials). Same-origin requests need nothing.
+
+Rate limiting is on by default: 100 requests per 60 seconds per client address. `TINA4_RATE_LIMIT`
+and `TINA4_RATE_WINDOW` (seconds) change the numbers; the policy is read once, at startup.
+
+- `TINA4_RATE_LIMIT=false` (or `0`, `no`, `off`) switches it off, including `RateLimiterMiddleware`,
+  and says so once in the log.
+- Any other value that is not a positive whole number stops `startServer()` with a
+  `RateLimitConfigError` naming the setting.
+- Every request counts before route matching and before the auth gate, so a 404 and a failed
+  sign-in count too. To slow down sign-in guessing, rely on this global limiter (`TINA4_RATE_LIMIT`):
+  a limiter attached to one route runs after the auth gate and never sees a refused token.
+- Health and readiness probes
+  (`TINA4_HEALTH_PATH` or `/__health`, `/health`, `/__ready`, `/ready`) are never counted.
+- The client address honours `X-Forwarded-For` only from proxies listed in `TINA4_TRUSTED_PROXIES`.
+  Behind a proxy or load balancer, list it there, or every client shares one limit.
+- `RateLimiterMiddleware` (or `rateLimiter({ limit, windowSeconds })`) attached to a route gives that
+  route its own count.
+- Addresses whose window has passed are swept once a window.
+- Known limitation until Feature 35 (ADR-0049): counts are kept per process, so each cluster worker
+  counts on its own.

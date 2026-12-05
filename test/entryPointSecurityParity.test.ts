@@ -56,7 +56,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 import { startServer, handle } from "../packages/core/src/index.ts";
 import http from "node:http";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, generateKeyPairSync, randomBytes, sign as signRs256 } from "node:crypto";
 import { mkdirSync, writeFileSync, rmSync, mkdtempSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -121,7 +121,16 @@ function missing(headers: http.IncomingHttpHeaders): string {
 
 // ── The OpenID provider: a real HTTP server on a real socket ─────────────────
 const grants = new Map<string, { nonce: string; challenge: string; redirectUri: string }>();
-const b64url = (value: object): string => Buffer.from(JSON.stringify(value)).toString("base64url");
+// The provider RS256-signs its ID token with this key and publishes it at its JWKS
+// endpoint, because Sso verifies the ID token in every mode.
+const idpKey = generateKeyPairSync("rsa", { modulusLength: 2048 });
+const idpJwk = { ...(idpKey.publicKey.export({ format: "jwk" }) as object), kid: "idp-1", use: "sig", alg: "RS256" };
+function idToken(claims: Record<string, unknown>): string {
+  const now = Math.floor(Date.now() / 1000);
+  const input = `${Buffer.from(JSON.stringify({ alg: "RS256", kid: "idp-1" })).toString("base64url")}.${
+    Buffer.from(JSON.stringify({ aud: CLIENT_ID, iat: now, exp: now + 300, ...claims })).toString("base64url")}`;
+  return `${input}.${signRs256("sha256", Buffer.from(input), idpKey.privateKey).toString("base64url")}`;
+}
 
 const idp = http.createServer((req, res) => {
   const url = new URL(req.url ?? "/", ISSUER);
@@ -136,8 +145,10 @@ const idp = http.createServer((req, res) => {
       authorization_endpoint: `${ISSUER}/auth`,
       token_endpoint: `${ISSUER}/token`,
       introspection_endpoint: `${ISSUER}/introspect`,
+      jwks_uri: `${ISSUER}/jwks`,
     });
   }
+  if (path === "/jwks") return json(200, { keys: [idpJwk] });
   if (path === "/auth") {
     const code = randomBytes(12).toString("hex");
     grants.set(code, {
@@ -162,7 +173,7 @@ const idp = http.createServer((req, res) => {
       if (!grant || !pkceOk) return json(400, { error: "invalid_grant" });
       return json(200, {
         access_token: `at-${randomBytes(8).toString("hex")}`,
-        id_token: `${b64url({ alg: "none" })}.${b64url({ iss: ISSUER, sub: SUBJECT, nonce: grant.nonce })}.sig`,
+        id_token: idToken({ iss: ISSUER, sub: SUBJECT, nonce: grant.nonce }),
         expires_in: 300,
       });
     }
