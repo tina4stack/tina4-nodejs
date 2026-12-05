@@ -1528,7 +1528,7 @@ When adding new features, add a corresponding `test/<feature>.test.ts` file.
 - **WebSocket connection cap** — `TINA4_WS_MAX_CONNECTIONS` (default `10000`; same setting and default as Python). `WebSocketServer`, `serveWebSocketRoute` and `devReloadWs` answer `HTTP/1.1 503 Service Unavailable` before the handshake once their own connections reach it; a closed connection frees its slot (every path also releases a connection whose peer ends its TCP side). A value that is not a positive whole number uses the default. Locked by `test/websocketMaxConnections.test.ts` and `test/websocketPeerClose.test.ts`.
 - **SameSite=Lax** default on session cookies (`TINA4_SESSION_SAMESITE`)
 - **`tina4 deploy docker`** generates Dockerfile and .dockerignore
-- **Gallery**: 7 interactive examples with Try It deploy at `/_dev/`
+- **Demos**: none ship with the framework. They live in https://github.com/tina4stack/tina4-demos (`nodejs/` folder), and the welcome page links to them (see `demos/README.md`)
 - **SSE/Streaming**: `response.stream()` for Server-Sent Events — pass an async generator; framework handles chunked transfer encoding plus a periodic keep-alive heartbeat (`TINA4_SSE_HEARTBEAT`, default 15s, `0` to disable). Hardened against client disconnect (bails when the socket is gone), a generator error mid-stream (logs + ends cleanly, never crashes the worker), and slow clients (awaits socket drain instead of unbounded buffering)
 
 ## Don'ts

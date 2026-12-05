@@ -19,7 +19,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  *   1. dev_mode_serves_the_branded_landing_page - TINA4_DEBUG on, no user /
  *      route -> 200 + the branded banner.
  *   2. production_returns_404_and_leaks_nothing - TINA4_DEBUG off -> 404, and
- *      the body carries NO framework version, NO /__dev link, NO gallery (the
+ *      the body carries NO framework version, NO /__dev link, NO demos section (the
  *      SECURITY case - LAND-PROD-DECIDED).
  *   3. a_user_root_route_always_wins - a registered GET / handler wins in
  *      BOTH dev and prod.
@@ -94,6 +94,13 @@ async function main() {
     const r = await req(port, "/");
     assert("dev_mode_serves_the_branded_landing_page: status", r.status === 200, String(r.status));
     assert("dev_mode_serves_the_branded_landing_page: banner", r.body.includes("Tina4NodeJs"));
+    // Fixture v2 (ADR-0120): a Demos section linking to tina4stack/tina4-demos,
+    // and no gallery - no cards, no Try It deploy control, no gallery call.
+    assert("dev_mode_serves_the_branded_landing_page: demos section", r.body.includes('id="demos"'));
+    assert("dev_mode_serves_the_branded_landing_page: demos link", /href="https:\/\/github\.com\/tina4stack\/tina4-demos[\/"]/.test(r.body));
+    assert("dev_mode_serves_the_branded_landing_page: no gallery", !r.body.includes('id="gallery"') && !r.body.includes("gallery-card"));
+    assert("dev_mode_serves_the_branded_landing_page: no Try It control", !r.body.toLowerCase().includes("try it"));
+    assert("dev_mode_serves_the_branded_landing_page: no gallery call", !r.body.includes("/__dev/api/gallery"));
     server.close();
     rmSync(dir, { recursive: true, force: true });
   }
@@ -107,7 +114,7 @@ async function main() {
     assert("production_returns_404_and_leaks_nothing: status", r.status === 404, String(r.status));
     assert("production_returns_404_and_leaks_nothing: no banner", !r.body.includes("Tina4NodeJs"));
     assert("production_returns_404_and_leaks_nothing: no dev link", !r.body.includes("/__dev"));
-    assert("production_returns_404_and_leaks_nothing: no gallery", !r.body.includes('id="gallery"'));
+    assert("production_returns_404_and_leaks_nothing: no demos section", !r.body.includes('id="demos"'));
     server.close();
     rmSync(dir, { recursive: true, force: true });
   }

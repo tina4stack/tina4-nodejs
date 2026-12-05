@@ -12,9 +12,9 @@ Mirrors tina4-python #190 (ADR-0088) idiomatically in TypeScript.
 - [x] Frond global `csp_nonce()` registered in engine `_globals`
 - [x] CSP header: inject `'nonce-X'` into style-src AND script-src (default + user TINA4_CSP) in SecurityHeadersMiddleware
 - [x] Update TINA4_CSP one-time warning text (inline now works via nonce)
-- [x] Nonce every framework inline `<style>`/`<script>`: landing page, swagger, errorOverlay, error twigs, gallery
+- [x] Nonce every framework inline `<style>`/`<script>`: landing page, swagger, errorOverlay, error twigs, gallery (removed in 3.13.171)
 - [x] De-inline every `style="..."` the framework emits (classes in the page's nonce'd <style>)
-- [x] De-inline landing-page + gallery inline `onclick=` to addEventListener
+- [x] De-inline landing-page + gallery (removed in 3.13.171) inline `onclick=` to addEventListener
 - [x] Scaffold auth forms (login/register) de-inlined + nonce'd `<style>` demonstrating csp_nonce() (init.ts)
 - [x] Document csp_nonce() for app developers (CLAUDE.md)
 - [ ] FOLLOW-UP (flagged, out of this scope): crud/autoCrud row-level onclick handlers if any (dynamic JSON payloads)

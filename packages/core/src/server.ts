@@ -10,8 +10,8 @@ import { createServer, IncomingMessage, ServerResponse } from "node:http";
 import { trimSlashes } from "./slashTrim.js";
 import { createTina4HttpServer, guardUnsafeHeaders, sendTransportRejection } from "./transport.js";
 import { randomBytes } from "node:crypto";
-import { resolve, dirname, join, relative } from "node:path";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { resolve, dirname, join } from "node:path";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { isatty } from "node:tty";
 import { fileURLToPath } from "node:url";
 import { execFile } from "node:child_process";
@@ -680,41 +680,6 @@ function injectDevToolbar(html: string, ctx: DevToolbarContext): string {
   return html + toolbar;
 }
 
-function walkGalleryFiles(dir: string): string[] {
-  const results: string[] = [];
-  if (!existsSync(dir)) return results;
-  for (const f of readdirSync(dir)) {
-    const full = join(dir, f);
-    if (statSync(full).isDirectory()) results.push(...walkGalleryFiles(full));
-    else results.push(full);
-  }
-  return results;
-}
-
-function getGalleryDeployedState(): Record<string, boolean> {
-  const galleryDir = resolve(__dirname, "..", "gallery");
-  const state: Record<string, boolean> = {};
-  if (!existsSync(galleryDir)) return state;
-  try {
-    const entries = readdirSync(galleryDir).sort();
-    for (const entry of entries) {
-      const entryPath = join(galleryDir, entry);
-      const metaFile = join(entryPath, "meta.json");
-      if (statSync(entryPath).isDirectory() && existsSync(metaFile)) {
-        const srcDir = join(entryPath, "src");
-        if (existsSync(srcDir)) {
-          const files = walkGalleryFiles(srcDir);
-          const projectSrc = resolve(process.cwd(), "src");
-          state[entry] = files.every((f) => existsSync(join(projectSrc, relative(srcDir, f))));
-        } else {
-          state[entry] = false;
-        }
-      }
-    }
-  } catch { /* ignore */ }
-  return state;
-}
-
 /**
  * Auto-routing scans this single subdirectory of src/templates/. Only files
  * in src/templates/pages/ become URLs — everything else (partials, layouts,
@@ -839,44 +804,17 @@ export function resolveTemplate(pathname: string, templatesDir: string): string 
   return templateCache.get(cleanPath) ?? null;
 }
 
+// ADR-0120: the demos live in their own repository. The landing page links to
+// them and makes no request of its own.
+const DEMOS_REPO_URL = "https://github.com/tina4stack/tina4-demos";
+const DEMOS_URL = `${DEMOS_REPO_URL}/tree/main/nodejs`;
+
 function renderLandingPage(port: number = 7148): string {
   const version = TINA4_VERSION;
   // The framework's welcome page runs under the strict default CSP. Every inline
   // <style>/<script> below carries this response's nonce (ADR-0088); there are no
   // style= or onclick= attributes (a nonce covers an element, never an attribute).
   const nonce = currentCspNonce();
-
-  const galleryItems = [
-    { id: "rest-api", icon: "&#128640;", name: "REST API", desc: "A simple JSON API with GET and POST endpoints", accent: "accent-blue", tryUrl: "/api/gallery/hello" },
-    { id: "orm", icon: "&#128451;", name: "ORM", desc: "Product model with CRUD endpoints", accent: "accent-green", tryUrl: "/api/gallery/products" },
-    { id: "auth", icon: "&#128274;", name: "Auth", desc: "JWT login form with token display", accent: "accent-purple", tryUrl: "/gallery/auth" },
-    { id: "queue", icon: "&#9889;", name: "Queue", desc: "Background job producer and consumer", accent: "accent-blue", tryUrl: "/api/gallery/queue/produce" },
-    { id: "templates", icon: "&#128196;", name: "Templates", desc: "Twig template with dynamic data", accent: "accent-green", tryUrl: "/gallery/page" },
-    { id: "database", icon: "&#128225;", name: "Database", desc: "Raw SQL queries with the Database class", accent: "accent-purple", tryUrl: "/api/gallery/db/tables" },
-    { id: "error-overlay", icon: "&#128165;", name: "Error Overlay", desc: "See the rich debug error page with stack trace", accent: "accent-blue", tryUrl: "/api/gallery/crash" },
-  ];
-
-  const deployed = getGalleryDeployedState();
-
-  const galleryCards = galleryItems.map((item) => {
-    const isDeployed = deployed[item.id] === true;
-    const tryBtn = isDeployed
-      ? `<a href="${item.tryUrl}" class="gbtn gbtn-try" target="_blank">Try It</a>`
-      : "";
-    const viewBtn = isDeployed
-      ? `<a href="${item.tryUrl}" class="gbtn gbtn-view" target="_blank">View</a>`
-      : "";
-    const deployBtn = isDeployed
-      ? `<span class="gbtn gbtn-deployed">Deployed</span>`
-      : `<button class="gbtn gbtn-deploy" data-deploy="${item.id}">Deploy</button>`;
-    return `<div class="gallery-card">
-            <div class="accent ${item.accent}"></div>
-            <div class="icon">${item.icon}</div>
-            <h3>${item.name}</h3>
-            <p>${item.desc}</p>
-            <div class="gallery-actions">${tryBtn}${viewBtn}${deployBtn}</div>
-        </div>`;
-  }).join("\n        ");
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -902,28 +840,13 @@ h1{font-size:3rem;font-weight:700;margin-bottom:0.25rem;letter-spacing:-1px}
 .card{background:#1e293b;border-radius:0.75rem;padding:2rem;border:1px solid #334155}
 .card h2{font-size:1.4rem;font-weight:600;margin-bottom:1.25rem;color:#e2e8f0}
 .code-block{background:#0f172a;border-radius:0.5rem;padding:1.25rem;overflow-x:auto;font-family:'SF Mono',SFMono-Regular,Consolas,'Liberation Mono',Menlo,monospace;font-size:0.85rem;line-height:1.6;color:#4ade80;border:1px solid #1e293b}
-.gallery{z-index:1;width:100%;max-width:800px;padding:0 2rem;margin-bottom:3rem}
-.gallery h2{font-size:1.4rem;font-weight:600;margin-bottom:1.25rem;color:#e2e8f0;text-align:center}
-.gallery-card{background:#1e293b;border:1px solid #334155;border-radius:0.75rem;padding:1.5rem;position:relative;overflow:hidden}
-.gallery-card .accent{position:absolute;top:0;left:0;right:0;height:3px}
-.gallery-card .accent-blue{background:#2e7d32}
-.gallery-card .accent-green{background:#22c55e}
-.gallery-card .accent-purple{background:#a78bfa}
-.gallery-card .icon{font-size:1.5rem;margin-bottom:0.75rem}
-.gallery-card h3{font-size:1rem;font-weight:600;margin-bottom:0.5rem;color:#e2e8f0}
-.gallery-card p{font-size:0.85rem;color:#94a3b8;line-height:1.5;margin-bottom:0.75rem}
-.gallery-actions{display:flex;gap:0.5rem;flex-wrap:wrap;margin-top:0.5rem}
-.gbtn{padding:0.35rem 0.75rem;border-radius:0.375rem;font-size:0.75rem;font-weight:600;cursor:pointer;text-decoration:none;border:none;display:inline-block;text-align:center;transition:all 0.15s}
-.gbtn-try{background:#22c55e;color:#0f172a}
-.gbtn-try:hover{background:#16a34a}
-.gbtn-view{background:transparent;border:1px solid #334155;color:#94a3b8}
-.gbtn-view:hover{border-color:#64748b;color:#e2e8f0}
-.gbtn-deploy{background:#3b82f6;color:#fff}
-.gbtn-deploy:hover{background:#2563eb}
-.gbtn-deployed{background:transparent;border:1px solid #22c55e;color:#22c55e;cursor:default;font-size:0.7rem}
+.btn-primary{background:#2e7d32;color:#fff;border-color:#2e7d32}
+.btn-primary:hover{opacity:0.9;transform:translateY(-1px)}
+.demos p{color:#94a3b8;font-size:0.9rem;line-height:1.6;margin-bottom:1rem}
+.demos code{color:#4ade80}
+.demo-links{display:flex;gap:0.75rem;flex-wrap:wrap}
 @keyframes wiggle{0%{transform:rotate(0deg)}15%{transform:rotate(14deg)}30%{transform:rotate(-10deg)}45%{transform:rotate(8deg)}60%{transform:rotate(-4deg)}75%{transform:rotate(2deg)}100%{transform:rotate(0deg)}}
 .star-wiggle{display:inline-block;transform-origin:center}
-.gallery-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:1rem}
 .tok-comment{color:#64748b}
 .tok-kw{color:#c084fc}
 .tok-str{color:#4ade80}
@@ -939,7 +862,7 @@ h1{font-size:3rem;font-weight:700;margin-bottom:0.25rem;letter-spacing:-1px}
     <div class="actions">
         <a href="https://tina4.com/nodejs" class="btn" target="_blank">Website</a>
         <a href="/__dev" class="btn">Dev Admin</a>
-        <a href="#gallery" class="btn">Gallery</a>
+        <a href="#demos" class="btn">Demos</a>
         <a href="https://github.com/tina4stack/tina4-nodejs" class="btn" target="_blank">GitHub</a>
         <a href="https://github.com/tina4stack/tina4-nodejs/stargazers" class="btn" target="_blank"><span class="star-wiggle">&#9734;</span> Star</a>
     </div>
@@ -963,33 +886,17 @@ Router.get(<span class="tok-str">"/hello"</span>, <span class="tok-kw">async</sp
 startServer({ port: 7148 });  <span class="tok-comment">// starts on port 7148</span></code></pre>
     </div>
 </div>
-<div class="gallery">
-    <h2 id="gallery">What You Can Build</h2>
-    <div class="gallery-cards">
-        ${galleryCards}
+<div class="section demos">
+    <div class="card">
+        <h2 id="demos">Demos</h2>
+        <p>Working example apps (REST API, ORM, Auth, Queue, Templates, Database and the error overlay) live in their own repository. Each one is a standalone app you clone and run with <code>tina4 serve</code>.</p>
+        <div class="demo-links">
+            <a href="${DEMOS_URL}" class="btn btn-primary" target="_blank" rel="noopener">Node.js demos</a>
+            <a href="${DEMOS_REPO_URL}" class="btn" target="_blank" rel="noopener">All demos</a>
+        </div>
     </div>
 </div>
 <script nonce="${nonce}">
-function deployGallery(name) {
-    if (!confirm('Deploy the "' + name + '" gallery example into your project? This will copy files into src/.')) return;
-    fetch('/__dev/api/gallery/deploy', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: name })
-    })
-    .then(function(r) { return r.json(); })
-    .then(function(d) {
-        if (d.error) {
-            alert('Deploy failed: ' + d.error);
-        } else {
-            // Brief delay to allow newly deployed routes to register before reloading
-            setTimeout(function() {
-                window.location.reload();
-            }, 500);
-        }
-    })
-    .catch(function(e) { alert('Deploy error: ' + e.message); });
-}
 (function(){
     var star=document.querySelector('.star-wiggle');
     if(!star)return;
@@ -1004,12 +911,6 @@ function deployGallery(name) {
     }
     setTimeout(doWiggle,3000);
 })();
-// CSP-clean wiring: no inline onclick handlers — bind every Deploy button from
-// its data-deploy attribute (a nonce covers script elements, not event-handler
-// attributes).
-document.querySelectorAll('.gbtn-deploy[data-deploy]').forEach(function(btn){
-    btn.addEventListener('click', function(){ deployGallery(btn.dataset.deploy); });
-});
 </script>
 </body>
 </html>`;
@@ -1750,7 +1651,7 @@ function serveTemplateFallback(ctx: FallbackContext): boolean {
  *
  * Renders only at "/" AND only when TINA4_DEBUG=true. In production "/" with no
  * static index.html and no pages/index.twig falls through to a clean 404, so
- * the framework's welcome, gallery and version never leak to real users.
+ * the framework's welcome page and version never leak to real users.
  */
 function serveLandingPage(ctx: FallbackContext): boolean {
   if ((ctx.req.method ?? "GET") !== "GET") return false;

@@ -18,7 +18,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  *      src/public/foo/index.html auto-serves at /foo/.
  *   D. The framework landing page only renders when TINA4_DEBUG=true.
  *      In production /  with no static index and no pages/index.twig
- *      returns 404 — version, gallery, dev-admin link never leak.
+ *      returns 404 — version and dev-admin link never leak.
  *   E. The HTTP/1.1 status line uses the canonical RFC reason phrase per
  *      code (no more "HTTP/1.1 404 OK").
  *
