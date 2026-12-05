@@ -529,11 +529,14 @@ for (const spec of LIVE) {
     try {
       await db.connect();
       const row: any = await db.fetchOneAsync("SELECT DB_NAME() AS d");
-      assert(name, row?.d === database, `connected to ${JSON.stringify(row?.d)}, wanted ${JSON.stringify(database)}`);
+      // Constant details only: everything here derives from a URL that holds
+      // the live password, so nothing from it is echoed into the log.
+      assert(name, row?.d === database, "connected, but not to the database the coordinate names");
     } catch (err) {
       // The driver's message can carry the connection URL, and this URL holds
-      // the live password: report the error CODE only (ELOGIN, ESOCKET, ...).
-      assert(name, false, `connect failed (${(err as { code?: string }).code ?? "no error code"})`);
+      // the live password: nothing from the error is printed.
+      void err;
+      assert(name, false, "connect failed (the driver's error is not printed: it can echo the URL)");
     } finally {
       try { await db.close?.(); } catch { /* already gone */ }
     }
