@@ -197,6 +197,28 @@ function connectTimedOutError(
 }
 
 /**
+ * The error a failed connect becomes, or null when it was not a timeout.
+ *
+ * Decided and reported on MONOTONIC time only (`performance.now()`), the same
+ * clock as Python, PHP and Ruby: a connect that took at least the budget (less
+ * CONNECT_TIMEOUT_TOLERANCE_MS) is a timeout, and the message states that
+ * monotonic duration. A wall-clock step during the connect (NTP, a resumed VM,
+ * WSL2, Docker Desktop) can neither make a fast failure a timeout nor change
+ * the duration reported. Pure: it reads no clock, so every case is testable
+ * with plain numbers.
+ */
+export function connectTimeoutError(
+  host: string,
+  port: number | string,
+  elapsedMs: number,
+  budgetMs: number | null,
+  cause?: unknown,
+): Error | null {
+  if (budgetMs === null || elapsedMs < budgetMs - CONNECT_TIMEOUT_TOLERANCE_MS) return null;
+  return connectTimedOutError(host, port, elapsedMs, budgetMs, cause);
+}
+
+/**
  * Bound a driver connect, and name the bound when it expires.
  *
  * @param attempt   a THUNK that starts the driver's connect. It is a thunk, not a
@@ -259,14 +281,9 @@ export function withConnectTimeout<T>(
         // caller left to reach. Attaching this handler is what keeps it from
         // surfacing as an unhandled rejection.
         if (expired) return;
-        const elapsed = elapsedMs();
         // Faster than the bound is a REAL error - a refused connection, bad
         // credentials, an unknown database - and is re-thrown untouched.
-        reject(
-          elapsed < budgetMs - CONNECT_TIMEOUT_TOLERANCE_MS
-            ? failure
-            : connectTimedOutError(host, port, elapsed, budgetMs, failure),
-        );
+        reject(connectTimeoutError(host, port, elapsedMs(), budgetMs, failure) ?? failure);
       },
     );
   });

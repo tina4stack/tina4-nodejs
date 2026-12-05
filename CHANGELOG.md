@@ -10,6 +10,7 @@ https://tina4.com/nodejs/36-releases
 
 ### Changed
 
+- The database connect-timeout decision (already monotonic only) is the pure `connectTimeoutError(host, port, elapsedMs, budgetMs, cause)`, the same rule and clock as Python, PHP and Ruby. No behaviour change.
 - **The gallery has moved to [tina4stack/tina4-demos](https://github.com/tina4stack/tina4-demos)** (ADR-0120) (the `nodejs/` folder). If you deployed a gallery demo into `src/`, delete it; [`demos/README.md`](demos/README.md) lists the files. The package no longer ships `packages/core/gallery/`, the dev admin no longer serves `/__dev/api/gallery` or `/__dev/api/gallery/deploy`, and the welcome page shows a short Demos section with links to the demos repository instead of the gallery cards and **Deploy** buttons. The welcome page makes no request of its own.
 
 ## 3.13.170 - 2026-12-05

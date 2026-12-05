@@ -88,6 +88,7 @@ import { MssqlAdapter } from "../packages/orm/src/adapters/mssql.js";
 import { MongodbAdapter } from "../packages/orm/src/adapters/mongodb.js";
 import {
   DEFAULT_DATABASE_CONNECT_TIMEOUT_SECONDS,
+  connectTimeoutError,
   connectTimeoutMillis,
 } from "../packages/orm/src/connectTimeout.js";
 
@@ -166,6 +167,23 @@ const savedTimeout = process.env.TINA4_DATABASE_CONNECT_TIMEOUT;
 const hung = await hungServer();
 
 try {
+  // -- 0. the decision is made, and reported, on monotonic time only ---------
+  //
+  // Pure helper fed plain numbers; no clock is read or set. A wall-clock
+  // reading (4.7s in these cases) is not an input at all.
+  {
+    const refusedEarly = connectTimeoutError("db.internal", 5432, 1200, 2000, new Error("Connection refused"));
+    assert("a wall clock step does not make a fast failure a timeout", refusedEarly === null,
+      `(got ${refusedEarly?.message})`);
+    const expired = connectTimeoutError("db.internal", 5432, 2010, 2000);
+    assert("a timeout reports the monotonic time it took",
+      expired !== null && expired.message.includes("db.internal:5432 timed out after 2.0s")
+        && !expired.message.includes("4.7"),
+      `(got ${expired?.message})`);
+    assert("an unbounded connect is never reported as a timeout",
+      connectTimeoutError("db.internal", 5432, 9_999_000, null) === null);
+  }
+
   // -- 5. resolution: garbage, valid, and the documented opt-out -------------
   //
   // A pure function over one environment variable - no dependency, no double.
