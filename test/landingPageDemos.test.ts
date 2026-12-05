@@ -25,7 +25,8 @@ import { freePort } from "./freePort.ts";
 
 const DEMOS_REPO = "https://github.com/tina4stack/tina4-demos";
 const NODE_DEMOS = `${DEMOS_REPO}/tree/main/nodejs`;
-// Anything in a page script that would send a request.
+// Anything on the page that would send a request (a script call, or an inline
+// handler that makes one).
 const NETWORK_CALLS = /\bfetch\s*\(|XMLHttpRequest|sendBeacon|EventSource|new\s+WebSocket|import\s*\(/;
 
 let pass = 0;
@@ -97,10 +98,11 @@ async function main() {
     assert("the header button points at the Demos section", page.includes('href="#demos"'));
 
     // ── the landing page makes no network call ────────────────────
-    const scripts = [...page.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)].map((m) => m[1]);
-    assert("the landing page still carries its star script", scripts.length > 0);
-    const calling = scripts.filter((s) => NETWORK_CALLS.test(s));
-    assert("no landing page script sends a request", calling.length === 0, calling.join("\n---\n").slice(0, 400));
+    // The whole page, not just its <script> elements: the Getting Started
+    // sample is the only other code on it, and it makes no such call either.
+    const call = NETWORK_CALLS.exec(page);
+    assert("nothing on the landing page sends a request", call === null,
+      call ? page.slice(Math.max(0, call.index - 200), call.index + 200) : "");
     assert("the landing page names no /__dev/api/ endpoint", !page.includes("/__dev/api/"));
     assert("the landing page has no form", !page.toLowerCase().includes("<form"));
 
