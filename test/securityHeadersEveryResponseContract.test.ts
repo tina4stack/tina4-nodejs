@@ -77,7 +77,7 @@ const idp = http.createServer((req, res) => {
   if (req.url === "/realms/contract/.well-known/openid-configuration") {
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(JSON.stringify({ issuer: ISSUER, authorization_endpoint: `${ISSUER}/auth`,
-      token_endpoint: `${ISSUER}/token`, introspection_endpoint: `${ISSUER}/introspect` }));
+      token_endpoint: `${ISSUER}/token`, introspection_endpoint: `${ISSUER}/introspect`, jwks_uri: `${ISSUER}/jwks` }));
     return;
   }
   res.writeHead(404);

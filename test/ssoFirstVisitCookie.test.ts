@@ -39,7 +39,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 import { startServer } from "../packages/core/src/index.ts";
 import http from "node:http";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, generateKeyPairSync, randomBytes, sign as signRs256 } from "node:crypto";
 import { mkdirSync, writeFileSync, rmSync, mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -68,10 +68,17 @@ function assert(name: string, condition: boolean, detail = ""): void {
   }
 }
 
-const b64url = (value: object | string): string =>
-  Buffer.from(typeof value === "string" ? value : JSON.stringify(value)).toString("base64url");
-
 // ── The OpenID provider: a real HTTP server on a real socket ─────────────────
+// The provider RS256-signs its ID token with this key and publishes it at its JWKS
+// endpoint, because Sso verifies the ID token in every mode.
+const idpKey = generateKeyPairSync("rsa", { modulusLength: 2048 });
+const idpJwk = { ...(idpKey.publicKey.export({ format: "jwk" }) as object), kid: "idp-1", use: "sig", alg: "RS256" };
+function idToken(claims: Record<string, unknown>): string {
+  const now = Math.floor(Date.now() / 1000);
+  const input = `${Buffer.from(JSON.stringify({ alg: "RS256", kid: "idp-1" })).toString("base64url")}.${
+    Buffer.from(JSON.stringify({ aud: CLIENT_ID, iat: now, exp: now + 300, ...claims })).toString("base64url")}`;
+  return `${input}.${signRs256("sha256", Buffer.from(input), idpKey.privateKey).toString("base64url")}`;
+}
 interface Grant { nonce: string; challenge: string; redirectUri: string }
 const grants = new Map<string, Grant>();
 
@@ -97,8 +104,10 @@ const idp = http.createServer(async (req, res) => {
       authorization_endpoint: `${ISSUER}/protocol/openid-connect/auth`,
       token_endpoint: `${ISSUER}/protocol/openid-connect/token`,
       introspection_endpoint: `${ISSUER}/protocol/openid-connect/token/introspect`,
+      jwks_uri: `${ISSUER}/protocol/openid-connect/certs`,
     });
   }
+  if (path === "/protocol/openid-connect/certs") return sendJson(res, 200, { keys: [idpJwk] });
   if (path === "/protocol/openid-connect/auth") {
     // The user "signs in" and the provider sends the browser back with a code.
     const code = randomBytes(12).toString("hex");
@@ -124,7 +133,7 @@ const idp = http.createServer(async (req, res) => {
     }
     return sendJson(res, 200, {
       access_token: `at-${randomBytes(8).toString("hex")}`,
-      id_token: `${b64url({ alg: "none" })}.${b64url({ iss: ISSUER, sub: SUBJECT, nonce: grant.nonce })}.sig`,
+      id_token: idToken({ iss: ISSUER, sub: SUBJECT, nonce: grant.nonce }),
       refresh_token: "rt-issue135",
       expires_in: 300,
     });
