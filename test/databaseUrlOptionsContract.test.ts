@@ -46,7 +46,9 @@ function check(name: string, condition: boolean, detail = ""): void {
     console.log(`  \x1b[32mPASS\x1b[0m ${name}`);
   } else {
     fail++;
-    console.log(`  \x1b[31mFAIL\x1b[0m ${name}${detail ? ` -- ${detail}` : ""}`);
+    // A detail can carry a connection URL with its password (this file builds
+    // them from the live coordinates): redact it, never drop it.
+    console.log(`  \x1b[31mFAIL\x1b[0m ${name}${detail ? ` -- ${redactCredentials(detail)}` : ""}`);
   }
 }
 
