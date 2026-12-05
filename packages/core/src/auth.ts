@@ -717,7 +717,16 @@ export function hashPassword(
 
 /**
  * Check a password against a PBKDF2 hash string.
- * Supports both $ and : delimiters for backward compatibility.
+ *
+ * Reads the standard `pbkdf2_sha256$iterations$salt$hash` form, and also the
+ * `pbkdf2_sha256:iterations:salt:hash` form that tina4-nodejs 3.0.0 to 3.10.67
+ * wrote, so passwords stored by those versions still sign in. hashPassword only
+ * ever writes the `$` form; needsRehash() is true for a `:` hash, so a sign-in
+ * rewrites it:
+ *
+ *   if (checkPassword(password, user.password)) {
+ *     if (needsRehash(user.password)) { user.password = hashPassword(password); await user.save(); }
+ *   }
  */
 export function checkPassword(password: string, hash: string): boolean {
   try {
@@ -747,6 +756,24 @@ export function checkPassword(password: string, hash: string): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * True when a stored hash should be replaced at the next sign-in.
+ *
+ * After checkPassword() accepts a password, store hashPassword(password) in
+ * place of the old hash when this is true: the stored value is not in the
+ * `pbkdf2_sha256$iterations$salt$hash` form (a `:` hash from tina4-nodejs
+ * 3.0.0 to 3.10.67 included), or it uses fewer iterations than `iterations`
+ * (the default 260000). A hash at or above the count is left alone.
+ * Parity: Python needs_rehash, PHP needsRehash, Ruby needs_rehash.
+ */
+export function needsRehash(hash: string, iterations: number = 260000): boolean {
+  const parts = typeof hash === "string" ? hash.split("$") : [];
+  if (parts.length !== 4 || parts[0] !== "pbkdf2_sha256" || parts[2] === "" || parts[3] === "") return true;
+  if (!/^\d+$/.test(parts[1])) return true;
+  const count = Number(parts[1]);
+  return count < iterations || count > MAX_PASSWORD_ITERATIONS;
 }
 
 // ── Auth Middleware ───────────────────────────────────────────────
@@ -892,6 +919,7 @@ export class Auth {
   static getPayload = getPayload;
   static hashPassword = hashPassword;
   static checkPassword = checkPassword;
+  static needsRehash = needsRehash;
   static authMiddleware = authMiddleware;
   static refreshToken = refreshToken;
   static authenticateRequest = authenticateRequest;

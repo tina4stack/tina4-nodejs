@@ -119,6 +119,27 @@ try {
       statuses.every((status) => status === 404) && served.length === 0,
       `statuses=${JSON.stringify(statuses)} served=${JSON.stringify(served)}`);
   }
+  {
+    reset();
+    const r = await client.get("/rpf-open/x/");
+    check("one trailing slash reaches the route", r.status === 200, `status=${r.status}`);
+  }
+  {
+    reset();
+    const r = await client.get("/rpf-x/../rpf-open/y");
+    check("a dot segment is not resolved before matching", r.status === 404 && served.length === 0,
+      `status=${r.status} served=${JSON.stringify(served)}`);
+  }
+  {
+    reset();
+    const statuses = [];
+    for (const path of ["/rpf-open/..", "/rpf-open/%2e%2e", "/rpf-open/%2E%2E", "/rpf-open/a%2F.."]) {
+      statuses.push((await client.get(path)).status);
+    }
+    check("a parameter never carries a parent segment",
+      statuses.every((status) => status === 404) && served.length === 0,
+      `statuses=${JSON.stringify(statuses)} served=${JSON.stringify(served)}`);
+  }
 } finally {
   MiddlewareRunner.reset();
 }
