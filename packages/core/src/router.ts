@@ -520,6 +520,9 @@ export class Router {
           secure: route.secure,
           cached: route.cached,
           noAuth: route.noAuth,
+          // startServer copies these definitions into its own router, so a
+          // flag left out here is lost on the live server.
+          noCsrf: route.noCsrf,
           requiredRoles: route.requiredRoles,
           requiredPerms: route.requiredPerms,
         });

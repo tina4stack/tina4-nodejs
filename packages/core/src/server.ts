@@ -1219,6 +1219,11 @@ interface MatchedRouteContext {
 async function runMatchedRoute(ctx: MatchedRouteContext): Promise<void> {
   const { req, res, match, postMatchMiddleware } = ctx;
   req.params = match.params as never;
+  // The post-match globals read the matched route's flags from here:
+  // CsrfMiddleware honours a route's .noCsrf() (and a route file's
+  // `export const noCsrf = true`) only when it can see the route. Nothing set
+  // it, so a .noCsrf() route was still refused 403 when CSRF was on.
+  (req as any)._route = match;
 
   if (await runGlobalMiddlewarePass(postMatchMiddleware, req, res)) return;
 
