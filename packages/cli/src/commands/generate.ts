@@ -146,12 +146,18 @@ function writeFileSafe(path: string, content: string): void {
     // (that would leak into --json).
     return;
   }
-  if (existsSync(path)) {
+  ensureDir(dirname(path)); // a nested name's parent folders
+  // Create-only ('wx'): the OS refuses to replace a file that exists at the
+  // moment of the write. A separate existsSync() check left a window in which
+  // a file created by someone else (another generate, an editor) was then
+  // overwritten (CodeQL js/file-system-race).
+  try {
+    writeFileSync(path, content, { encoding: "utf-8", flag: "wx" });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
     if (!__resolution.jsonMode) console.log(`  File already exists: ${path}`);
     return;
   }
-  ensureDir(dirname(path)); // a nested name's parent folders
-  writeFileSync(path, content, "utf-8");
   __written.files.push(path);
   __resolution.actionsTaken.push(`wrote ${path}`);
   if (!__resolution.jsonMode) console.log(`  Created ${path}`);
