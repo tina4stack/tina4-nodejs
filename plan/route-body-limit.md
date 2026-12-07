@@ -33,7 +33,19 @@ invariant `route-body-limit`.
 ## Bugs
 - [x] CLAUDE.md showed `.cache(60)`; `RouteRef.cache()` takes no argument - corrected in the same edit
 
+## Verification (Windows 11, Node v25.2.1, isolated HOME, no Mongo/Redis/Memcached/RabbitMQ/GreenMail)
+- typecheck exit 0
+- test/routeBodyLimit.test.ts: 66 passed, 0 skipped
+- full suite origin/v3 d3c21364: 22935 passed, 35 failed, 331 skipped, 508 files (18 failed)
+- full suite branch 30227f35: 22998 passed, 36 failed, 325 skipped, 509 files (19 failed); vitest 235 -> 301.
+  New in the failed list: sessionTtlContract + sessionTtlUnits (MongoDB `read ECONNRESET` from a port that
+  was briefly open mid-run); re-run on both trees afterwards they report identically (4/0/4 and 0/0/3).
+  docs.test (a 50ms timing case) failed on the loaded baseline run only.
+- mutations M1-M8 (11 variants) all red, see the PR
+
 ## Commits
 - 4ab2d309  router: let a route set its own request body limit
+- 39f7295e  router: boot the invalid-file route cases on port 0
+- 30227f35  router: document maxBodySize and that it applies before auth
 
-## Status: In Progress
+## Status: In review (PR into v3); PHP and Ruby ports owed
