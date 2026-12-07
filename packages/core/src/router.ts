@@ -95,6 +95,8 @@ interface MatchResult {
   noCsrf?: boolean;
   requiredRoles?: string[][];
   requiredPerms?: string[][];
+  /** The route's own request body cap in bytes (ADR-0121); undefined keeps TINA4_MAX_UPLOAD_SIZE. */
+  maxBodySize?: number;
 }
 
 interface CompiledRoute {
@@ -116,6 +118,29 @@ interface CompiledRoute {
   /** RBAC guard groups (Feature 138): OR within a group, AND across groups. */
   requiredRoles?: string[][];
   requiredPerms?: string[][];
+  /** The route's own request body cap in bytes (ADR-0121); undefined keeps TINA4_MAX_UPLOAD_SIZE. */
+  maxBodySize?: number;
+}
+
+/**
+ * A route's request body limit, checked when the route is registered
+ * (ADR-0121 s6): a whole number of bytes, zero or more. Zero means the route
+ * takes no body. Anything else is refused here, never at request time - a typo
+ * must not be what quietly hands a route the global cap. A value of the wrong
+ * type (a string, a boolean, null, undefined, a bigint) is a TypeError; a
+ * number that is negative, fractional, not finite or past
+ * Number.MAX_SAFE_INTEGER is a RangeError.
+ */
+export function validMaxBodySize(limit: unknown): number {
+  if (typeof limit !== "number") {
+    throw new TypeError(
+      `maxBodySize must be a whole number of bytes >= 0, got ${typeof limit === "string" ? JSON.stringify(limit) : String(limit)} (${limit === null ? "null" : typeof limit})`,
+    );
+  }
+  if (!Number.isSafeInteger(limit) || limit < 0) {
+    throw new RangeError(`maxBodySize must be a whole number of bytes >= 0, got ${limit}`);
+  }
+  return limit;
 }
 
 /**
@@ -219,6 +244,22 @@ export class RouteRef {
   }
 
   /**
+   * Cap this route's request body at `limit` bytes, in place of
+   * TINA4_MAX_UPLOAD_SIZE (ADR-0121): raise it on an upload route, lower it on
+   * a JSON endpoint, 0 for a route that takes no body. The server finds the
+   * route from the request head, so a declared length over it is refused
+   * before a byte of the body is read and a chunked body is counted against
+   * it as it arrives. It applies before middleware and the auth gate: a
+   * secured route that raises it reads that many bytes from a client with no
+   * token before answering 401. An invalid value throws here.
+   */
+  maxBodySize(limit: number): this {
+    const valid = validMaxBodySize(limit);
+    for (const route of this.routes) route.maxBodySize = valid;
+    return this;
+  }
+
+  /**
    * Append middleware to this route. Accepts middleware functions and/or
    * string specs (e.g. `"ResponseCache:300"`), resolved when the route runs.
    */
@@ -284,6 +325,9 @@ export class Router {
   /** Compile and store one route definition; returns the stored route. */
   private registerRoute(definition: RouteDefinition): CompiledRoute {
     const method = definition.method.toUpperCase();
+    // Checked before the route table is touched, so a refused value never
+    // leaves a route behind that runs under the global cap.
+    const maxBodySize = definition.maxBodySize === undefined ? undefined : validMaxBodySize(definition.maxBodySize);
     const { regex, paramNames, paramTypes } = this.compilePattern(definition.pattern);
 
     if (!this.routes.has(method)) {
@@ -322,6 +366,7 @@ export class Router {
       template: definition.template,
       requiredRoles: definition.requiredRoles,
       requiredPerms: definition.requiredPerms,
+      maxBodySize,
     };
     routes.push(compiled);
     return compiled;
@@ -453,6 +498,18 @@ export class Router {
   }
 
   /**
+   * The `maxBodySize` of the route `method` + `rawPath` reaches, or undefined
+   * when that route sets none or nothing matches (TINA4_MAX_UPLOAD_SIZE then
+   * applies). `rawPath` is the path as sent, without the query string - the
+   * value the dispatcher hands to {@link match} - so the cap is always the one
+   * of the route that will serve the request (ADR-0121 s3). The server asks
+   * this from the request head, before a byte of the body is read.
+   */
+  bodyLimit(method: string, rawPath: string): number | undefined {
+    return this.match(method, rawPath)?.maxBodySize;
+  }
+
+  /**
    * Return the list of HTTP methods registered for ``path``, in canonical
    * order GET / POST / PUT / PATCH / DELETE / HEAD / OPTIONS. Used by the
    * dispatcher to build the ``Allow:`` header on 405 / OPTIONS responses
@@ -505,6 +562,7 @@ export class Router {
           noCsrf: route.noCsrf,
           requiredRoles: route.requiredRoles,
           requiredPerms: route.requiredPerms,
+          maxBodySize: route.maxBodySize,
         };
       }
     }
@@ -534,6 +592,7 @@ export class Router {
           noCsrf: route.noCsrf,
           requiredRoles: route.requiredRoles,
           requiredPerms: route.requiredPerms,
+          maxBodySize: route.maxBodySize,
         });
       }
     }

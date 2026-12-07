@@ -12,6 +12,7 @@ import { pathToFileURL } from "node:url";
 import type { RouteDefinition, RouteHandler, RouteMeta } from "./types.js";
 import { isTruthy } from "./dotenv.js";
 import { isDebugMode } from "./errorOverlay.js";
+import { validMaxBodySize } from "./router.js";
 
 const VALID_METHODS = new Set(["get", "post", "put", "delete", "patch"]);
 
@@ -147,8 +148,13 @@ export async function discoverRoutes(routesDir: string, options: DiscoverOptions
       const secure = boolExport(mod.secure);
       const noAuth = boolExport(mod.noAuth);
       const noCsrf = boolExport(mod.noCsrf);
+      //  - `maxBodySize`: the route's own body cap in bytes (`.maxBodySize(n)`,
+      //    ADR-0121). Unlike the flags it is never ignored: a value that is not
+      //    a whole number >= 0 throws here, so the file fails to load (a strict
+      //    boot stops) instead of the route quietly running under the global cap.
+      const maxBodySize = mod.maxBodySize === undefined ? undefined : validMaxBodySize(mod.maxBodySize);
 
-      definitions.push({ method, pattern, handler, filePath, meta, template, secure, noAuth, noCsrf });
+      definitions.push({ method, pattern, handler, filePath, meta, template, secure, noAuth, noCsrf, maxBodySize });
       _seenFiles.add(filePath);
       _seenMtimes.set(filePath, currentMtime);
       registeredFromThisScan++;
