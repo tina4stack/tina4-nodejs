@@ -207,7 +207,20 @@ post("/api/upload", (req, res) => {
 });
 ```
 
-Max upload size: `TINA4_MAX_UPLOAD_SIZE` env var (default 10MB).
+Max upload size: `TINA4_MAX_UPLOAD_SIZE` env var (default 10MB). It is the body cap for every
+route; a route can set its own with `.maxBodySize(bytes)` (ADR-0121), lower or higher, so keep the
+global value small and raise it only on upload routes:
+
+```typescript
+post("/api/files", upload).maxBodySize(150 * 1024 * 1024);   // this route only
+post("/api/ping", ping).maxBodySize(1024);                   // lower than the global cap
+```
+
+The route is found from the request head with the dispatcher's method and raw path, so a declared
+`Content-Length` over its cap is refused before a body byte is read and a chunked body is counted
+against it as it arrives. The 413 names the cap that refused it: `exceeds TINA4_MAX_UPLOAD_SIZE (N
+bytes)` or `exceeds the route's max_body_size (N bytes)`. A value that is not a whole number of zero or
+more throws at registration (`TypeError` / `RangeError`); `0` means the route takes no body.
 
 ### Auth
 
@@ -677,9 +690,23 @@ get("/api/files/{...path}", async (req, res) => {
   return res.send(path);
 });
 
-// Fluent route refs — chain auth, cache, middleware
-get("/api/data", handler).secure().cache(60);
+// Fluent route refs — chain auth, cache, middleware, body limit
+get("/api/data", handler).secure().cache();
+post("/api/files", upload).noAuth().maxBodySize(50 * 1024 * 1024);  // bytes; replaces TINA4_MAX_UPLOAD_SIZE here
+```
 
+Route chain methods (`RouteRef`, returned by every registration, `any()` and group routes included):
+`.secure()`, `.noAuth()`, `.noCsrf()`, `.role(...)`, `.can(...)`, `.cache()`, `.middleware(...)`,
+`.maxBodySize(bytes)`. The raw definition takes the same keys (`router.addRoute({ ..., noAuth: true,
+maxBodySize: n })`), and a file-based route exports `noAuth`, `secure`, `noCsrf` and `maxBodySize`
+(`export const noAuth = true;`, `export const maxBodySize = n;`).
+
+**`.maxBodySize()` applies before the auth gate (ADR-0121 s8).** The cap is decided from the request
+head, before the dispatcher runs, so a secured route that raises it reads that many bytes from a
+client with no token before it answers 401. An app that needs the stricter order keeps the raised
+cap off its secured routes.
+
+```typescript
 // Dedicated Router instance (e.g. for sub-apps or testing)
 const r = new Router();
 r.get("/ping", async (_req, res) => res.json({ pong: true }));
@@ -1259,6 +1286,12 @@ No configuration needed — set `TINA4_DEBUG=true` to enable. If you're running 
 - **Optionally export** a `meta` object for Swagger:
   ```typescript
   export const meta = { summary: "...", tags: ["..."] };
+  ```
+- **Optionally export** `noAuth`, `secure`, `noCsrf` (booleans) and `maxBodySize` (bytes, the route's
+  own body cap in place of `TINA4_MAX_UPLOAD_SIZE`; an invalid value fails the file's load):
+  ```typescript
+  export const noAuth = true;
+  export const maxBodySize = 50 * 1024 * 1024;
   ```
 - **Optionally export** a `template` string to render a Twig template:
   ```typescript
