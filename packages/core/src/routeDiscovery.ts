@@ -75,6 +75,14 @@ function boolExport(value: unknown): boolean | undefined {
 }
 
 /**
+ * A route file's `maxBodySize` export (ADR-0121): absent stays absent, anything
+ * else must be a whole number of bytes >= 0 or it throws, so the file fails to load.
+ */
+function maxBodySizeExport(value: unknown): number | undefined {
+  return value === undefined ? undefined : validMaxBodySize(value);
+}
+
+/**
  * Files already discovered by a prior scan. Lets rediscoverRoutes() pick up
  * only the freshly-added files without double-registering anything that was
  * already loaded.
@@ -152,7 +160,7 @@ export async function discoverRoutes(routesDir: string, options: DiscoverOptions
       //    ADR-0121). Unlike the flags it is never ignored: a value that is not
       //    a whole number >= 0 throws here, so the file fails to load (a strict
       //    boot stops) instead of the route quietly running under the global cap.
-      const maxBodySize = mod.maxBodySize === undefined ? undefined : validMaxBodySize(mod.maxBodySize);
+      const maxBodySize = maxBodySizeExport(mod.maxBodySize);
 
       definitions.push({ method, pattern, handler, filePath, meta, template, secure, noAuth, noCsrf, maxBodySize });
       _seenFiles.add(filePath);

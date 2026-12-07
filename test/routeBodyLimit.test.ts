@@ -26,7 +26,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, openSync, closeSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, openSync, closeSync, fstatSync, readSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import net from "node:net";
@@ -37,6 +37,18 @@ import { removeDirRetrying } from "./_tempDir.ts";
 
 const REPO = resolve(import.meta.dirname, "..");
 const CORE = moduleUrl(join(REPO, "packages/core/src/index.ts"));
+/** Everything written to an open file, read from offset 0 through the fd itself. */
+function readWholeFd(fd: number): string {
+  const buffer = Buffer.alloc(fstatSync(fd).size);
+  let offset = 0;
+  while (offset < buffer.length) {
+    const read = readSync(fd, buffer, offset, buffer.length - offset, offset);
+    if (read === 0) break;
+    offset += read;
+  }
+  return buffer.subarray(0, offset).toString("utf8");
+}
+
 const GLOBAL_LIMIT = 65_536; // TINA4_MAX_UPLOAD_SIZE for every server here
 const UPLOAD_LIMIT = 1_048_576; // raised on the upload routes: 16x the global cap
 const TINY_LIMIT = 16; // lowered on /tiny
@@ -531,29 +543,35 @@ describe("an invalid limit is refused at registration", () => {
       // Port 0: discovery refuses the file before anything listens, and the
       // boot never claims (kills the holder of) a port it would not use.
       writeFileSync(join(root, "app.ts"), `import { startServer } from ${JSON.stringify(CORE)};\nawait startServer({ port: 0, routesDir: ${JSON.stringify(routesDir)} } as never);\n`);
-      const logPath = join(root, "server.log");
-      const fd = openSync(logPath, "w");
-      const env: NodeJS.ProcessEnv = { ...process.env };
-      delete env.TINA4_STRICT_DISCOVER;
-      const child = spawn(process.execPath, [TSX_CLI, "app.ts"], {
-        cwd: root,
-        detached: true,
-        stdio: ["ignore", fd, fd],
-        env: { ...env, TINA4_OVERRIDE_CLIENT: "true", TINA4_NO_BROWSER: "true", TINA4_NO_AI_PORT: "true", TINA4_DEBUG: "false" },
-      });
-      closeSync(fd);
-      // Generous: on a loaded host a tsx boot alone has taken over a minute.
-      const code = await new Promise<number | null>((resolveExit) => {
-        const timer = setTimeout(() => {
-          killProcessTree(child.pid);
-          resolveExit(null);
-        }, 150_000);
-        child.once("exit", (exitCode) => {
-          clearTimeout(timer);
-          resolveExit(exitCode);
+      // The child writes the log through this fd and the test reads it back
+      // through the same fd, so the file is never reopened by path.
+      const fd = openSync(join(root, "server.log"), "w+");
+      let code: number | null;
+      let log: string;
+      try {
+        const env: NodeJS.ProcessEnv = { ...process.env };
+        delete env.TINA4_STRICT_DISCOVER;
+        const child = spawn(process.execPath, [TSX_CLI, "app.ts"], {
+          cwd: root,
+          detached: true,
+          stdio: ["ignore", fd, fd],
+          env: { ...env, TINA4_OVERRIDE_CLIENT: "true", TINA4_NO_BROWSER: "true", TINA4_NO_AI_PORT: "true", TINA4_DEBUG: "false" },
         });
-      });
-      const log = readFileSync(logPath, "utf8");
+        // Generous: on a loaded host a tsx boot alone has taken over a minute.
+        code = await new Promise<number | null>((resolveExit) => {
+          const timer = setTimeout(() => {
+            killProcessTree(child.pid);
+            resolveExit(null);
+          }, 150_000);
+          child.once("exit", (exitCode) => {
+            clearTimeout(timer);
+            resolveExit(exitCode);
+          });
+        });
+        log = readWholeFd(fd);
+      } finally {
+        closeSync(fd);
+      }
       expect(code, `the boot did not stop:\n${log.slice(-2000)}`).toBe(1);
       expect(log).toContain("Refusing to start");
       expect(log).toMatch(new RegExp(`${errorName}: maxBodySize`));
