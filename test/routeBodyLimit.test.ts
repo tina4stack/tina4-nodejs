@@ -528,8 +528,9 @@ describe("an invalid limit is refused at registration", () => {
       mkdirSync(join(routesDir, "bad"), { recursive: true });
       writeFileSync(join(routesDir, "bad", "post.ts"), `export const noAuth = true;\nexport const maxBodySize = ${literal};\nexport default ${ECHO};\n`);
       writeFileSync(join(root, "package.json"), '{"name":"bodylimit-bad","type":"module","private":true}\n');
-      const port = await freePortPair();
-      writeFileSync(join(root, "app.ts"), `import { startServer } from ${JSON.stringify(CORE)};\nawait startServer({ port: ${port}, routesDir: ${JSON.stringify(routesDir)} } as never);\n`);
+      // Port 0: discovery refuses the file before anything listens, and the
+      // boot never claims (kills the holder of) a port it would not use.
+      writeFileSync(join(root, "app.ts"), `import { startServer } from ${JSON.stringify(CORE)};\nawait startServer({ port: 0, routesDir: ${JSON.stringify(routesDir)} } as never);\n`);
       const logPath = join(root, "server.log");
       const fd = openSync(logPath, "w");
       const env: NodeJS.ProcessEnv = { ...process.env };
@@ -538,14 +539,15 @@ describe("an invalid limit is refused at registration", () => {
         cwd: root,
         detached: true,
         stdio: ["ignore", fd, fd],
-        env: { ...env, TINA4_OVERRIDE_CLIENT: "true", TINA4_NO_BROWSER: "true", TINA4_NO_AI_PORT: "true", TINA4_DEBUG: "false", TINA4_PORT: String(port) },
+        env: { ...env, TINA4_OVERRIDE_CLIENT: "true", TINA4_NO_BROWSER: "true", TINA4_NO_AI_PORT: "true", TINA4_DEBUG: "false" },
       });
       closeSync(fd);
+      // Generous: on a loaded host a tsx boot alone has taken over a minute.
       const code = await new Promise<number | null>((resolveExit) => {
         const timer = setTimeout(() => {
           killProcessTree(child.pid);
           resolveExit(null);
-        }, 60_000);
+        }, 150_000);
         child.once("exit", (exitCode) => {
           clearTimeout(timer);
           resolveExit(exitCode);
@@ -558,5 +560,5 @@ describe("an invalid limit is refused at registration", () => {
     } finally {
       removeDirRetrying(root);
     }
-  }, 90_000);
+  }, 180_000);
 });
