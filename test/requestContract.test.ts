@@ -34,7 +34,7 @@ import http from "node:http";
 import { TestClient, Router } from "@tina4/core";
 import { getToken } from "@tina4/core";
 import { createRequest } from "../packages/core/src/request.ts";
-import { createResponse } from "../packages/core/src/response.ts";
+import { createResponse, commitResponse } from "../packages/core/src/response.ts";
 import { resetTrustedProxyCache } from "../packages/core/src/trustedProxy.ts";
 import { freePort } from "./freePort.ts";
 import type { Tina4Request, Tina4Response } from "@tina4/core";
@@ -116,10 +116,11 @@ async function run(): Promise<void> {
     // a faked field), and TINA4_TRUSTED_PROXIES is toggled to make that peer
     // trusted or not. No doubles anywhere in the request path.
     const port = await freePort();
-    const server = http.createServer((raw, rawRes) => {
+    const server = http.createServer(async (raw, rawRes) => {
       const req = createRequest(raw);
       const res = createResponse(rawRes);
       res({ ip: req.ip, remoteIp: req.remoteIp }, 200);
+      await commitResponse(res);
     });
     await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
 

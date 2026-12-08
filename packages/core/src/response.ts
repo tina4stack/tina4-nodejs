@@ -13,26 +13,16 @@ import { fileURLToPath } from "node:url";
 import { once } from "node:events";
 import type { Tina4Response, CookieOptions } from "./types.js";
 import { currentCspNonce } from "./csp.js";
+import { toResponseJson } from "./responseJson.js";
+import { assertFilename, attachmentDisposition, fileContentType, openFileBody, pumpStream } from "./responseStreaming.js";
+import { UNBUFFERED_BODY, bindState, closeFile, newBuilderState, resetResponse } from "./responseState.js";
 
-/**
- * Best-effort close of a streaming source on client disconnect or a mid-stream
- * error. Async generators expose `.return()`; some custom iterables expose
- * `.close()`/`.aclose()`. Any failure here is swallowed — cleanup is advisory.
- */
-async function closeSource(source: AsyncIterable<unknown>): Promise<void> {
-  const s = source as {
-    return?: () => unknown;
-    close?: () => unknown;
-    aclose?: () => unknown;
-  };
-  try {
-    if (typeof s.return === "function") await s.return();
-    else if (typeof s.aclose === "function") await s.aclose();
-    else if (typeof s.close === "function") await s.close();
-  } catch {
-    /* cleanup is best-effort */
-  }
-}
+export { MIME_TABLE } from "./responseStreaming.js";
+export {
+  UNBUFFERED_BODY, commitResponse, isAnswered, markHandlerStart, resetResponse, responseTouches, selectNoContent,
+} from "./responseState.js";
+
+export { ResponseSerializationError, toResponseData, toResponseJson, isoInstant } from "./responseJson.js";
 
 /** RFC 9110 `token`: one or more `tchar`. */
 const HEADER_TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
@@ -138,134 +128,238 @@ export function setFrond(engine: InstanceType<any>): void {
   _globalFrond = engine;
 }
 
-/**
- * Creates a callable response object.
- *
- *   return response({ users: [] });                    // Auto-JSON
- *   return response({ ok: true }, HTTP_CREATED);       // JSON with status
- *   return response("<h1>Hi</h1>");                    // Auto-HTML
- *   return response("Not found", HTTP_NOT_FOUND);      // Plain text
- *   return response(data, HTTP_OK, APPLICATION_JSON);  // Explicit
- *   return response.json(data, 201);                   // Method
- *   return response.redirect("/login");                // Special
- */
-/**
- * Normalise domain objects into JSON-serialisable values so handlers can
- * `return response(model)` / `res.json(model)` without calling .toDict() by hand:
- *
- *   return response(user);               // ORM model       -> object
- *   return response(await User.all());   // model[]          -> object[]
- *   return response(await db.fetch(sql));// DatabaseResult   -> object[]
- *
- * Duck-typed (no @tina4/orm import — avoids a package cycle): a callable
- * `toDict` marks a model; a `records` array plus a `toArray` method marks a
- * query result. Plain objects / arrays / scalars pass through unchanged.
- */
-function toJsonable(data: unknown): unknown {
-  if (data === null || typeof data !== "object" || Buffer.isBuffer(data)) {
-    return data;
+/** A representation helper was called after the response committed (ADR-0050). */
+export class ResponseAlreadyCommitted extends Error {
+  constructor(helper: string) {
+    super(`${helper}() cannot change a response that has already been committed`);
+    this.name = "ResponseAlreadyCommitted";
   }
-  const obj = data as Record<string, unknown>;
-  // Query result (DatabaseResult-like): records array + toArray method.
-  if (Array.isArray(obj.records) && typeof obj.toArray === "function") {
-    return obj.records;
-  }
-  // ORM model: callable toDict().
-  if (typeof obj.toDict === "function") {
-    return (obj.toDict as () => unknown)();
-  }
-  // Collections: normalise each element (array of models -> array of objects).
-  if (Array.isArray(data)) {
-    return data.map((item) => toJsonable(item));
-  }
-  return data;
 }
 
-export function createResponse(res: ServerResponse): Tina4Response {
+/** RFC 9110 media type: type "/" subtype, optional parameters. */
+const MEDIA_TYPE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+\/[!#$%&'*+\-.^_`|~0-9A-Za-z]+(\s*;.*)?$/;
 
-  // ── Guard: prevent writing after headers are sent ──
-  const safeEnd = (chunk?: string | Buffer, encoding?: BufferEncoding) => {
-    if (res.headersSent) return;
-    if (chunk === undefined) {
-      res.end();
-    } else if (encoding === undefined) {
-      res.end(chunk);
-    } else {
-      res.end(chunk, encoding);
-    }
+/** A JSON media type: application/json or any +json suffix. */
+function isJsonMediaType(contentType: string): boolean {
+  const base = contentType.split(";")[0].trim().toLowerCase();
+  return base === "application/json" || base.endsWith("+json");
+}
+
+function describe(value: unknown): string {
+  if (value === null) return "null";
+  if (Array.isArray(value)) return "an array";
+  if (value instanceof Uint8Array) return "bytes";
+  if (typeof value === "object") {
+    const name = (value as { constructor?: { name?: string } }).constructor?.name;
+    return name && name !== "Object" ? `a ${name}` : "an object";
+  }
+  return `a ${typeof value}`;
+}
+
+/** A status a helper may select: an integer 200 through 599 (ADR-0050). */
+function assertStatus(code: unknown, helper: string): number {
+  if (typeof code !== "number" || !Number.isInteger(code)) {
+    throw new TypeError(`${helper}() status must be an integer, not ${describe(code)}`);
+  }
+  if (code < 200 || code > 599) {
+    throw new RangeError(`${helper}() status must be 200 through 599, not ${code}`);
+  }
+  return code;
+}
+
+function assertMediaType(contentType: unknown, helper: string): string {
+  // The ADR-0068 header-injection refusal comes first and keeps its own error
+  // (ERR_INVALID_CHAR), whatever helper the value arrived through.
+  if (typeof contentType === "string") assertSafeHeader("Content-Type", contentType);
+  if (typeof contentType !== "string" || !MEDIA_TYPE.test(contentType)) {
+    throw new TypeError(`${helper}() content type must be a media type such as "image/png"`);
+  }
+  return contentType;
+}
+
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
+/**
+ * A redirect target as one ASCII Location value (ADR-0050): non-empty, no
+ * surrounding whitespace, no control character, a parseable URI reference;
+ * non-ASCII is percent-encoded as UTF-8. CR/LF/NUL keep the ADR-0068 refusal.
+ */
+function redirectLocation(location: unknown): string {
+  if (typeof location !== "string") throw new TypeError(`redirect() location must be a string, not ${describe(location)}`);
+  assertSafeHeader("Location", location);
+  if (location === "") throw new RangeError("redirect() location must not be empty");
+  if (location.trim() !== location) throw new RangeError("redirect() location must not start or end with whitespace");
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f\s]/.test(location)) {
+    throw new RangeError("redirect() location must not contain a control character or whitespace");
+  }
+  let encoded: string;
+  try {
+    encoded = location.replace(/[^\u0000-\u007f]+/g, (run) => encodeURIComponent(run));
+    new URL(encoded, "http://localhost/");
+  } catch {
+    throw new RangeError("redirect() location is not a valid URI reference");
+  }
+  return encoded;
+}
+
+/** The six canonical file() arguments (ADR-0050), from the positional or the options form. */
+interface FileArgs {
+  status?: number;
+  contentType?: string | null;
+  download?: boolean;
+  filename?: string | null;
+  root?: string | null;
+}
+
+/** file()'s arguments in one shape, validated before anything changes. */
+interface FileRequest {
+  status?: number;
+  type: string | null;
+  name: string | null;
+  download: boolean;
+  root?: string | null;
+}
+
+function fileRequest(
+  status: number | FileArgs | undefined,
+  contentType: string | null | undefined,
+  download: boolean | undefined,
+  filename: string | null | undefined,
+  root: string | null | undefined,
+): FileRequest {
+  const args: FileArgs = typeof status === "object" && status !== null ? status : { status, contentType, download, filename, root };
+  if (args.status !== undefined) assertStatus(args.status, "file");
+  return {
+    status: args.status,
+    type: args.contentType === undefined || args.contentType === null ? null : assertMediaType(args.contentType, "file"),
+    name: args.filename === undefined || args.filename === null ? null : assertFilename(args.filename),
+    download: args.download === true,
+    root: args.root,
   };
+}
+
+/**
+ * Creates the request's response builder: callable for automatic selection,
+ * with explicit helpers. Nothing here writes to the socket; every helper sets
+ * state and returns the builder, and the dispatcher commits once.
+ *
+ *   return { users: [] };                              // JSON (any map, list, model, result)
+ *   return "plain words";                              // text/plain - never sniffed as HTML
+ *   return res.html("<h1>Hi</h1>");                    // HTML is always explicit
+ *   return res.json(data, HTTP_CREATED);               // a status given to a helper wins
+ *   return res.status(404).json({ error: "missing" }); // a status set before a helper is kept
+ *   return res.redirect("/login");                     // 302, no body, no Content-Type
+ *   return res.file("report.pdf", { download: true }); // streamed, never loaded
+ */
+export function createResponse(res: ServerResponse): Tina4Response {
+  const state = newBuilderState(res);
+
+  const touch = (): void => { state.touches++; };
+  const assertOpen = (helper: string): void => {
+    if (state.committed || res.headersSent || res.writableEnded) throw new ResponseAlreadyCommitted(helper);
+  };
+
   // Every header this Response sets goes through here, so every one is
-  // checked (ADR-0068) - even after the headers are sent, since an unsafe
-  // value is a bug in the code that built it either way.
+  // checked (ADR-0068). After commit a field change is ignored: a stream or a
+  // raw write already sent the head, and an after-hook may still try.
   const safeSetHeader = (name: string, value: string | number | readonly string[]) => {
     assertSafeHeader(name, value);
+    touch();
     if (!res.headersSent) res.setHeader(name, value);
   };
 
-  // True once the route set Content-Type with header(); response(data) then
-  // keeps it instead of detecting one (ADR-0072, #144).
+  // True once the route set Content-Type with header(); automatic selection
+  // then keeps it instead of choosing one (ADR-0072, #144). Explicit helpers
+  // always set exactly their own media type.
   let contentTypeFromHeader = false;
-  const setDetectedContentType = (contentType: string) => {
-    if (!contentTypeFromHeader) safeSetHeader("Content-Type", contentType);
-  };
   const noteContentTypeHeader = (name: string) => {
     if (name.toLowerCase() === "content-type") contentTypeFromHeader = true;
   };
 
-  // ── The callable: response(data, status, contentType) ──
+  /**
+   * Select a buffered representation. Callers validate and serialise FIRST, so
+   * a refused value leaves the builder exactly as it was.
+   */
+  const select = (bytes: Buffer, contentType: string | null, status: number | undefined): void => {
+    if (state.file !== null) {
+      closeFile(state);
+      res.removeHeader("Content-Length");
+      res.removeHeader("Content-Disposition");
+    }
+    if (status !== undefined) {
+      res.statusCode = status;
+      state.statusChosen = true;
+    }
+    if (contentType === null) res.removeHeader("Content-Type");
+    else res.setHeader("Content-Type", contentType);
+    state.body = bytes;
+    state.selected = true;
+    touch();
+  };
+
+  const asBytes = (value: Uint8Array): Buffer =>
+    Buffer.isBuffer(value) ? value : Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+
+  const textHelper = (helper: string, contentType: string) =>
+    function (content: string, status?: number): Tina4Response {
+      if (typeof content !== "string") {
+        throw new TypeError(`${helper}() takes a string, not ${describe(content)}; its string form is never used`);
+      }
+      if (status !== undefined) assertStatus(status, helper);
+      assertOpen(helper);
+      select(Buffer.from(content, "utf8"), contentType, status);
+      return response;
+    };
+
+  // ── The callable: automatic selection, response(data, status, contentType) ──
   const response = function (data?: unknown, statusCode?: number, contentType?: string): Tina4Response {
-    if (res.headersSent) return response;
+    if (data === response) return response;
+    if (statusCode !== undefined) assertStatus(statusCode, "response");
 
-    // Normalise ORM models / collections / query results so handlers can
-    // `return response(model)` without serialising by hand.
-    data = toJsonable(data);
-    // Any byte array is a binary body: view it as a Buffer (no copy) so every branch below writes it as bytes.
-    if (data instanceof Uint8Array && !Buffer.isBuffer(data)) {
-      data = Buffer.from(data.buffer, data.byteOffset, data.byteLength);
+    if (contentType !== undefined && contentType !== null && contentType !== "") {
+      assertMediaType(contentType, "response");
+      let bytes: Buffer;
+      if (typeof data === "string") bytes = Buffer.from(data, "utf8");
+      else if (data instanceof Uint8Array) bytes = asBytes(data);
+      else if (data === null || data === undefined) bytes = Buffer.alloc(0);
+      else if (isJsonMediaType(contentType)) bytes = Buffer.from(toResponseJson(data), "utf8");
+      else throw new TypeError(`response() cannot send ${describe(data)} as ${contentType}; use json() or pass a string or bytes`);
+      assertOpen("response");
+      select(bytes, contentType, statusCode);
+      return response;
     }
 
-    if (statusCode !== undefined) {
-      res.statusCode = statusCode;
-    }
+    const keep = (detected: string): string =>
+      contentTypeFromHeader && res.hasHeader("Content-Type") ? String(res.getHeader("Content-Type")) : detected;
 
-    if (contentType) {
-      // Explicit content type
-      safeSetHeader("Content-Type", contentType);
-      if (Buffer.isBuffer(data)) {
-        safeEnd(data);
-      } else if (typeof data === "object" && data !== null) {
-        safeEnd(JSON.stringify(data));
-      } else {
-        safeEnd(data == null ? "" : String(data));
-      }
-    } else if (typeof data === "object" && data !== null && !Buffer.isBuffer(data)) {
-      // dict/array → auto JSON
-      setDetectedContentType("application/json");
-      safeEnd(JSON.stringify(data));
-    } else if (typeof data === "string") {
-      const trimmed = data.trim();
-      if (trimmed.startsWith("<") && trimmed.endsWith(">")) {
-        setDetectedContentType("text/html; charset=utf-8");
-      } else {
-        setDetectedContentType("text/plain; charset=utf-8");
-      }
-      safeEnd(data);
-    } else if (Buffer.isBuffer(data)) {
-      if (!res.getHeader("Content-Type")) {
-        safeSetHeader("Content-Type", "application/octet-stream");
-      }
-      safeEnd(data);
-    } else if (data == null) {
-      safeEnd("");
-    } else {
-      setDetectedContentType("text/plain; charset=utf-8");
-      safeEnd(String(data));
+    if (data === null || data === undefined) {
+      assertOpen("response");
+      const status = statusCode ?? (state.statusChosen ? undefined : 204);
+      select(Buffer.alloc(0), null, status);
+      return response;
     }
-
+    if (typeof data === "string") {
+      assertOpen("response");
+      select(Buffer.from(data, "utf8"), keep("text/plain; charset=utf-8"), statusCode);
+      return response;
+    }
+    if (data instanceof Uint8Array) {
+      assertOpen("response");
+      select(asBytes(data), keep("application/octet-stream"), statusCode);
+      return response;
+    }
+    // Maps, lists, models, results, booleans and numbers are strict JSON;
+    // anything JSON cannot hold raises ResponseSerializationError here.
+    const json = Buffer.from(toResponseJson(data), "utf8");
+    assertOpen("response");
+    select(json, keep("application/json"), statusCode);
     return response;
   } as Tina4Response;
 
-  // ── Attach the underlying ServerResponse ──
+  bindState(response, state);
+
+  // ── Attach the underlying ServerResponse (compatibility raw-transport accessor) ──
   response.raw = res;
 
   // ── Per-response CSP nonce (ADR-0088) ──
@@ -275,46 +369,40 @@ export function createResponse(res: ServerResponse): Tina4Response {
   // an inline block as `<script nonce="${res.cspNonce}">` stays CSP-clean.
   response.cspNonce = currentCspNonce();
 
-  // ── Explicit methods ──
+  // ── Explicit helpers: each sets exactly its media type ──
 
   response.json = function (data: unknown, status?: number): Tina4Response {
-    if (res.headersSent) return response;
-    if (status !== undefined) res.statusCode = status;
-    safeSetHeader("Content-Type", "application/json");
-    safeEnd(JSON.stringify(toJsonable(data)));
+    if (status !== undefined) assertStatus(status, "json");
+    const bytes = Buffer.from(toResponseJson(data), "utf8");
+    assertOpen("json");
+    select(bytes, "application/json", status);
     return response;
   };
 
-  response.html = function (content: string, status?: number): Tina4Response {
-    if (res.headersSent) return response;
-    if (status !== undefined) res.statusCode = status;
-    safeSetHeader("Content-Type", "text/html; charset=utf-8");
-    safeEnd(content);
+  response.html = textHelper("html", "text/html; charset=utf-8");
+  response.text = textHelper("text", "text/plain; charset=utf-8");
+  response.xml = textHelper("xml", "application/xml; charset=utf-8");
+
+  response.binary = function (data: Uint8Array, status?: number, contentType?: string): Tina4Response {
+    if (!(data instanceof Uint8Array)) throw new TypeError(`binary() takes bytes (a Buffer or Uint8Array), not ${describe(data)}`);
+    if (status !== undefined) assertStatus(status, "binary");
+    const type = contentType === undefined || contentType === null ? "application/octet-stream" : assertMediaType(contentType, "binary");
+    assertOpen("binary");
+    select(asBytes(data), type, status);
     return response;
   };
 
-  response.text = function (content: string, status?: number): Tina4Response {
-    if (res.headersSent) return response;
-    if (status !== undefined) res.statusCode = status;
-    safeSetHeader("Content-Type", "text/plain; charset=utf-8");
-    safeEnd(content);
-    return response;
-  };
-
-  response.xml = function (content: string, status?: number): Tina4Response {
-    if (res.headersSent) return response;
-    if (status !== undefined) res.statusCode = status;
-    safeSetHeader("Content-Type", "application/xml; charset=utf-8");
-    safeEnd(content);
-    return response;
-  };
-
-  response.send = function (data: unknown, statusCode?: number, contentType?: string): Tina4Response {
+  response.send = function (data?: unknown, statusCode?: number, contentType?: string): Tina4Response {
     return response(data, statusCode, contentType);
   };
 
   response.status = function (code: number): Tina4Response {
-    if (!res.headersSent) res.statusCode = code;
+    assertStatus(code, "status");
+    touch();
+    if (!res.headersSent) {
+      res.statusCode = code;
+      state.statusChosen = true;
+    }
     return response;
   };
 
@@ -324,20 +412,24 @@ export function createResponse(res: ServerResponse): Tina4Response {
     return response;
   };
 
-  /**
-   * Add a single response header (primary method — parity with Python/PHP/Ruby).
-   */
-  response.addHeader = function (name: string, value: string): void {
-    safeSetHeader(name, value);
+  /** Append a header field value (the neutral add_header): never replaces. */
+  response.addHeader = function (name: string, value: string): Tina4Response {
+    assertSafeHeader(name, value);
+    touch();
+    if (!res.headersSent) res.appendHeader(name, value);
     noteContentTypeHeader(name);
+    return response;
   };
 
   response.redirect = function (url: string, code?: number): Tina4Response {
-    assertSafeHeader("Location", url); // before the status changes
-    if (res.headersSent) return response;
-    res.statusCode = code ?? 302;
-    safeSetHeader("Location", url);
-    safeEnd();
+    const status = code ?? 302;
+    if (typeof status !== "number" || !REDIRECT_STATUSES.has(status)) {
+      throw new RangeError(`redirect() status must be 301, 302, 303, 307 or 308, not ${String(status)}`);
+    }
+    const location = redirectLocation(url); // before anything changes
+    assertOpen("redirect");
+    res.setHeader("Location", location);
+    select(Buffer.alloc(0), null, status);
     return response;
   };
 
@@ -360,6 +452,7 @@ export function createResponse(res: ServerResponse): Tina4Response {
     if (options?.httpOnly) parts.push("HttpOnly");
     if (options?.sameSite) parts.push(`SameSite=${options.sameSite}`);
 
+    // Set-Cookie is the one field that accumulates: one line per cookie.
     const existing = res.getHeader("Set-Cookie");
     const cookies: string[] = [];
     if (Array.isArray(existing)) cookies.push(...(existing as string[]));
@@ -376,85 +469,52 @@ export function createResponse(res: ServerResponse): Tina4Response {
 
   response.error = function (code: string, message: string, status?: number): Tina4Response {
     const statusCode = status ?? 400;
-    return response.json({ error: true, code, message, status: statusCode }, statusCode);
+    return response.json(errorResponse(code, message, statusCode), statusCode);
   };
 
+  /**
+   * Serve a file: file(path, status?, contentType?, download?, filename?, root?)
+   * or file(path, { status, contentType, download, filename, root }).
+   *
+   * SECURITY (ADR-0012, kept by the ADR-0050 amendment): a path with a ".."
+   * segment is 403 before anything opens - `response.file("downloads/" + name)`
+   * with name = "../secret.env" otherwise reaches the project's .env, which IS
+   * inside the project root, so containment alone does not close it. With a
+   * root, the resolved file (symlinks followed) must stay inside it or it is
+   * 403. Without a root, a path the application chose is served as given.
+   *
+   * The file is opened once and checked through the descriptor: anything but a
+   * readable regular file (missing, a directory, a FIFO, a device) is 404 "File
+   * not found", and a FIFO is opened non-blocking so the call never waits for a
+   * writer. Content-Length comes from that descriptor, and the finaliser
+   * streams the file from it in bounded chunks - it is never loaded whole.
+   */
   response.file = function (
-    filePath: string,
-    options?: { download?: boolean; contentType?: string; root?: string },
+    path: string,
+    status?: number | FileArgs,
+    contentType?: string | null,
+    download?: boolean,
+    filename?: string | null,
+    root?: string | null,
   ): Tina4Response {
-    if (res.headersSent) return response;
+    if (typeof path !== "string" || path === "") throw new TypeError("file() path must be a non-empty string");
+    const args = fileRequest(status, contentType, download, filename, root);
+    assertOpen("file");
 
-    // SECURITY: confine the read. The natural spelling of a download route,
-    //
-    //     response.file("downloads/" + name)   // name = "../secret.env"
-    //
-    // served any file the process could read - measured over real HTTP at 200
-    // with the contents of a .env one directory above the intended one.
-    //
-    // TWO checks. Containment ALONE does not close it: that payload resolves to
-    // <project>/secret.env, which IS inside the project root, and the project
-    // root is exactly where .env lives. Rejecting ".." on the way in is the
-    // check that closes it; containment then catches absolute paths and
-    // symlinks, neither of which carries a ".." segment. Same shape as
-    // static.ts's startsWith guard, which this function never had.
-    // Containment ONLY when a root is declared. Defaulting to cwd broke every
-    // legitimate absolute path.
-    const base = options?.root ? nodePath.resolve(options.root) : null;
-    let forbidden = filePath.split(/[\\/]/).includes("..");
-
-    if (!forbidden) {
-      const candidate = (base === null || nodePath.isAbsolute(filePath)) ? filePath : nodePath.join(base, filePath);
-      let resolved = candidate;
-      try {
-        resolved = fs.realpathSync(candidate);
-      } catch {
-        /* missing file: fall through to the 404 below with the joined path */
-      }
-      if (base !== null && base !== nodePath.sep && resolved !== base && !resolved.startsWith(base + nodePath.sep)) {
-        forbidden = true;
-      } else {
-        filePath = resolved;
-      }
-    }
-
-    if (forbidden) {
-      // Refuse BEFORE reading: never load bytes we will not send.
-      res.statusCode = 403;
-      safeSetHeader("Content-Type", "text/plain");
-      safeEnd("Forbidden");
+    const opened = openFileBody(path, args.root);
+    if ("message" in opened) {
+      select(Buffer.from(opened.message, "utf8"), "text/plain; charset=utf-8", opened.status);
       return response;
     }
-
-    if (!fs.existsSync(filePath)) {
-      res.statusCode = 404;
-      safeSetHeader("Content-Type", "text/plain");
-      safeEnd("File not found");
-      return response;
-    }
-
-    const content = fs.readFileSync(filePath);
-    const ext = nodePath.extname(filePath).toLowerCase();
-    const mimeTypes: Record<string, string> = {
-      ".html": "text/html", ".css": "text/css", ".js": "application/javascript",
-      ".json": "application/json", ".png": "image/png", ".jpg": "image/jpeg",
-      ".jpeg": "image/jpeg", ".gif": "image/gif", ".svg": "image/svg+xml",
-      ".pdf": "application/pdf", ".zip": "application/zip", ".csv": "text/csv",
-      ".xml": "application/xml", ".webp": "image/webp", ".ico": "image/x-icon",
-      ".woff2": "font/woff2", ".woff": "font/woff", ".ttf": "font/ttf",
-      ".txt": "text/plain", ".mp4": "video/mp4", ".mp3": "audio/mpeg",
-    };
-
-    safeSetHeader("Content-Type", options?.contentType || mimeTypes[ext] || "application/octet-stream");
-    safeSetHeader("Content-Length", content.length);
-    if (options?.download) {
-      safeSetHeader("Content-Disposition", `attachment; filename="${nodePath.basename(filePath)}"`);
-    }
-    safeEnd(content);
+    select(Buffer.alloc(0), fileContentType(path, args.type), args.status);
+    state.body = null;
+    state.file = opened;
+    res.setHeader("Content-Length", opened.size);
+    if (args.download) res.setHeader("Content-Disposition", attachmentDisposition(args.name ?? nodePath.basename(path)));
     return response;
   };
 
-  // ── Template rendering via Frond ──
+  // ── Template rendering via Frond: an HTML representation, buffered ──
 
   response.render = async function (
     templateName: string,
@@ -462,6 +522,7 @@ export function createResponse(res: ServerResponse): Tina4Response {
     status?: number,
     templateDir?: string,
   ): Promise<Tina4Response> {
+    let html: string;
     try {
       const { Frond, setCspNonceProvider } = await import("../../frond/src/engine.js");
       setCspNonceProvider(currentCspNonce);
@@ -471,28 +532,26 @@ export function createResponse(res: ServerResponse): Tina4Response {
         engine = new Frond(dir);
         _frondCache.set(dir, engine);
       }
-      const html = engine.render(templateName, data ?? {});
-      if (res.headersSent) return response;
-      // No status given: keep the one already set (200 on a fresh response,
-      // or whatever status() set before render) - the same rule as json/html.
-      if (status !== undefined) res.statusCode = status;
-      safeSetHeader("Content-Type", "text/html; charset=utf-8");
-      safeEnd(html);
-      return response;
+      html = engine.render(templateName, data ?? {});
     } catch (err) {
-      res.statusCode = 500;
-      response.json({
+      return response.json({
         error: "Template engine error",
         statusCode: 500,
         message: err instanceof Error ? err.message : "Frond template engine is not available. Ensure @tina4/frond is installed.",
-      });
-      return response;
+      }, 500);
     }
+    // No status given: keep the one already set (200 on a fresh response,
+    // or whatever status() set before render) - the same rule as json/html.
+    return response.html(html, status);
   };
 
   /**
    * Stream response from an async generator: Server-Sent Events (the default
    * content type) or any other chunked body.
+   *
+   * The one deliberate exception to the buffered builder (ADR-0050, the
+   * streaming feature): a stream commits on its first chunk, so the bodyless
+   * and after-mutation rules do not apply once it starts.
    *
    * A string chunk is sent as UTF-8; a Buffer or Uint8Array chunk is sent as
    * its bytes, unchanged, so binary bodies (images, archives) stream intact.
@@ -501,7 +560,7 @@ export function createResponse(res: ServerResponse): Tina4Response {
    *
    * Usage:
    *   export default async function (req, res) {
-   *     res.stream(async function* () {
+   *     return res.stream(async function* () {
    *       for (let i = 0; i < 10; i++) {
    *         yield `data: message ${i}\n\n`;
    *         await new Promise(r => setTimeout(r, 1000));
@@ -509,86 +568,47 @@ export function createResponse(res: ServerResponse): Tina4Response {
    *     }());
    *   }
    */
-  (response as any).stream = async function (
+  response.stream = async function (
     source: AsyncIterable<string | Uint8Array>,
     contentType: string = "text/event-stream",
   ): Promise<Tina4Response> {
     assertSafeHeader("Content-Type", contentType);
     if (res.headersSent) return response;
-    res.writeHead(200, {
+    closeFile(state);
+    state.body = null;
+    state.selected = true;
+    state.committed = true;
+    touch();
+    res.removeHeader("Content-Length");
+    (res as unknown as Record<symbol, boolean>)[UNBUFFERED_BODY] = true;
+    // A status chosen before stream() is kept, as for every other helper.
+    res.writeHead(state.statusChosen ? res.statusCode : 200, {
       "Content-Type": contentType,
       "Cache-Control": "no-cache",
       "Connection": "keep-alive",
       "X-Accel-Buffering": "no",
     });
 
-    // True once the client has gone away (socket destroyed) or the response
-    // has been finished — keep checking so we bail cleanly mid-stream rather
-    // than writing into a dead socket or buffering forever.
-    const streamClosed = (): boolean =>
-      res.writableEnded || (res.socket?.destroyed ?? false);
-
-    // Keep-alive heartbeat: periodically write a ':' SSE comment line on a
-    // long-lived stream so proxies/load-balancers don't reap an idle but
-    // healthy connection. Opt-out via TINA4_SSE_HEARTBEAT=0 (any non-positive
-    // value disables it). The interval is unref'd so it never holds the
-    // process open on its own.
-    // The comment line is SSE framing, so only an event stream gets it: on any
-    // other content type it would be spliced into the body (tina4-nodejs#228).
-    const isEventStream = contentType.split(";")[0].trim().toLowerCase() === "text/event-stream";
-    const heartbeatSeconds = parseFloat(process.env.TINA4_SSE_HEARTBEAT ?? "15");
-    let heartbeat: ReturnType<typeof setInterval> | null = null;
-    if (isEventStream && Number.isFinite(heartbeatSeconds) && heartbeatSeconds > 0) {
-      heartbeat = setInterval(() => {
-        if (streamClosed()) return;
-        try {
-          res.write(": keep-alive\n\n");
-        } catch {
-          /* write race with a closing socket — the loop's guard handles it */
-        }
-      }, heartbeatSeconds * 1000);
-      heartbeat.unref?.();
-    }
-
-    const stopHeartbeat = (): void => {
-      if (heartbeat !== null) {
-        clearInterval(heartbeat);
-        heartbeat = null;
-      }
-    };
-
-    try {
-      for await (const chunk of source) {
-        // Client disconnected mid-stream — stop cleanly. Closing the source
-        // (best-effort) lets the producer release resources.
-        if (streamClosed()) {
-          await closeSource(source);
-          break;
-        }
-        // A string goes out as UTF-8; bytes go out as they are. Decoding a
-        // Buffer to text turned every non-UTF-8 byte into U+FFFD (#228).
-        const ok = res.write(chunk);
-        // Slow-client backpressure: when write() returns false the kernel
-        // buffer is full. Wait for it to drain before pulling the next chunk
-        // so we don't unboundedly buffer ahead of a client that can't keep up.
-        if (!ok && !streamClosed()) {
-          await once(res, "drain").catch(() => {
-            /* socket errored/closed while waiting — loop guard handles it */
-          });
-        }
-      }
-    } catch (err) {
-      // The generator/source itself raised mid-stream. Log and stop cleanly —
-      // end the stream rather than crashing the request handler/worker.
-      const { Log } = await import("./logger.js");
-      Log.error(`SSE/stream source error: ${err instanceof Error ? err.message : String(err)}`);
-      await closeSource(source);
-    } finally {
-      stopHeartbeat();
-    }
-
-    if (!res.writableEnded) res.end();
+    await pumpStream(res, source, contentType);
     return response;
+  };
+
+  // ── Readers: inspection never commits ──
+
+  response.getStatus = function (): number {
+    return res.statusCode;
+  };
+
+  response.getHeader = function (name: string): string | number | string[] | undefined {
+    return res.getHeader(name);
+  };
+
+  response.getHeaders = function (): Record<string, string | number | string[] | undefined> {
+    return { ...res.getHeaders() };
+  };
+
+  response.getBody = function (): Buffer | null {
+    return state.body;
   };
 
   return response;
@@ -673,7 +693,7 @@ export function negotiatedErrorBody(code: number, message: string, requestId: st
 }
 
 /**
- * Write a negotiated error straight to the raw response (ERR-DEC-02, #342): a
+ * Select a negotiated error on the response builder (ERR-DEC-02, #342): a
  * browser gets errors/{code}.twig (app override first, then the framework
  * default), an API client the JSON envelope, both carrying request_id. The
  * ONE cross-module negotiated writer, used by the auth/RBAC gate (authGate.ts)
@@ -690,14 +710,16 @@ export async function renderNegotiatedError(
   code: number,
   message: string,
 ): Promise<void> {
+  // A stream already sent its head: there is no error left to select.
+  if (res.raw.headersSent) return;
   const { Log } = await import("./logger.js");
   const requestId = Log.getRequestId() ?? "";
 
+  // Through the builder, like every other producer: the after-hooks that run
+  // next can still add their fields, and the finaliser commits once.
   const writeJson = (): void => {
-    const body = negotiatedErrorBody(code, message, requestId);
-    res.raw.statusCode = code;
-    res.raw.setHeader("Content-Type", "application/json");
-    res.raw.end(JSON.stringify(body));
+    resetResponse(res);
+    res.json(negotiatedErrorBody(code, message, requestId), code);
   };
 
   if (wantsJson(req)) {
@@ -722,8 +744,8 @@ export async function renderNegotiatedError(
     }
   }
   if (html) {
-    res.raw.writeHead(code, { "Content-Type": "text/html; charset=utf-8" });
-    res.raw.end(html);
+    resetResponse(res);
+    res.html(html, code);
     return;
   }
   writeJson();

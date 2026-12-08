@@ -32,7 +32,7 @@ import net from "node:net";
 import type { AddressInfo } from "node:net";
 import { handleVersionCheck, toolbarJs } from "../packages/core/src/devAdmin.ts";
 import { createRequest } from "../packages/core/src/request.ts";
-import { createResponse } from "../packages/core/src/response.ts";
+import { createResponse, commitResponse } from "../packages/core/src/response.ts";
 import { TINA4_VERSION } from "../packages/core/src/version.ts";
 import { exitOnceDrained } from "../packages/core/src/server.ts";
 
@@ -64,7 +64,9 @@ async function check(registryUrl: string): Promise<VersionPayload> {
   const previous = process.env.TINA4_VERSION_CHECK_URL;
   process.env.TINA4_VERSION_CHECK_URL = registryUrl;
   const server = http.createServer(async (req, res) => {
-    await handleVersionCheck(createRequest(req), createResponse(res));
+    const response = createResponse(res);
+    await handleVersionCheck(createRequest(req), response);
+    await commitResponse(response);
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const { port } = server.address() as AddressInfo;

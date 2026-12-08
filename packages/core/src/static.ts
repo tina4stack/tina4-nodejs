@@ -112,14 +112,13 @@ export function tryServeStatic(
     // refresh; an unchanged asset costs a cheap 304, not a re-download. These
     // ride on both the 200 and the 304 so the client always has fresh
     // validators. Parity with the Python master static handler.
-    res.raw.setHeader("Cache-Control", "no-cache, must-revalidate");
-    res.raw.setHeader("ETag", etag);
-    res.raw.setHeader("Last-Modified", lastModified);
+    // Selected on the builder like every other response (ADR-0050): the
+    // dispatch finaliser commits it once.
+    res.header("Cache-Control", "no-cache, must-revalidate").header("ETag", etag).header("Last-Modified", lastModified);
 
     // Conditional request → 304 Not Modified with no body.
     if (isNotModified(req, etag, stat)) {
-      res.raw.statusCode = 304;
-      res.raw.end();
+      res.send(null, 304);
       return true;
     }
 
@@ -132,13 +131,10 @@ export function tryServeStatic(
     const acceptEncoding = conditionalHeader(req, "accept-encoding");
     if (body.length > 1024 && acceptEncoding.includes("gzip") && isCompressible(contentType)) {
       body = gzipSync(body, { level: 6 });
-      res.raw.setHeader("Content-Encoding", "gzip");
-      res.raw.setHeader("Vary", "Accept-Encoding");
+      res.header("Content-Encoding", "gzip").header("Vary", "Accept-Encoding");
     }
 
-    res.raw.setHeader("Content-Type", contentType);
-    res.raw.setHeader("Content-Length", body.length);
-    res.raw.end(body);
+    res.header("Content-Length", body.length).binary(body, 200, contentType);
     return true;
   }
 

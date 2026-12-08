@@ -11,6 +11,7 @@ import { trimSlashes, rtrimSlashes } from "./slashTrim.js";
 import { isTruthy } from "./dotenv.js";
 import { MiddlewareRunner, isMiddlewareClass } from "./middleware.js";
 import { decodePercent, matchablePath } from "./request.js";
+import { isAnswered } from "./response.js";
 
 /**
  * Whether `TINA4_TRAILING_SLASH_REDIRECT` is enabled.
@@ -1043,7 +1044,7 @@ export async function runRouteMiddlewares(
       // singletons, so every built-in returns the same pair back; widen the
       // return type if that ever stops being true.
       const [, , proceed] = await MiddlewareRunner.runBefore([spec], req, res);
-      if (!proceed || res.raw.writableEnded) return false;
+      if (!proceed || isAnswered(res)) return false;
       continue;
     }
 
@@ -1052,7 +1053,7 @@ export async function runRouteMiddlewares(
     await mw(req, res, () => {
       nextCalled = true;
     });
-    if (res.raw.writableEnded) return false;
+    if (isAnswered(res)) return false;
     if (!nextCalled) return false;
   }
   return true;

@@ -12,21 +12,32 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  * Mirrors the python parity tests at tina4_python/tests/test_feedback.py
  * and the Tier-3 supervisor proxy pattern in test/devAdmin.test.ts.
  *
+ * Every request case goes through a REAL Tina4 server (startServer, a real
+ * loopback socket). The signed-in user is a real JWT (getToken) sent as a
+ * Bearer token, which the framework verifies. The feedback turn is proxied to
+ * a REAL node:http stand-in for the Rust agent. Widget injection is read off
+ * the HTML the server actually served.
+ *
  * Run with: npx tsx test/feedback.test.ts
  */
 
+import http from "node:http";
+import type { AddressInfo } from "node:net";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   feedbackEnabled,
   feedbackWhitelist,
-  injectFeedbackWidget,
-  handleFeedbackTurn,
-  handleFeedbackWidgetJs,
   Router,
   DevAdmin,
+  startServer,
+  getToken,
+  get,
 } from "../packages/core/src/index.ts";
 import { _resetFeedbackRateLimit } from "../packages/core/src/feedback.ts";
-import type { Tina4Request } from "../packages/core/src/index.ts";
 import { exitOnceDrained } from "../packages/core/src/server.ts";
+import { freePort } from "./freePort.ts";
 
 let pass = 0;
 let fail = 0;
@@ -44,65 +55,6 @@ function assert(name: string, condition: boolean, detail = "") {
 console.log("=== Customer Feedback Widget Tests ===\n");
 
 // ── Helpers ─────────────────────────────────────────────────────
-
-function mockReq(path = "/", headers: Record<string, string> = {}, body?: unknown): Tina4Request {
-  return {
-    url: path,
-    path,
-    method: "GET",
-    headers,
-    body,
-  } as unknown as Tina4Request;
-}
-
-function mockRes() {
-  let json: unknown = undefined;
-  let status: number | undefined = undefined;
-  let rawWriteHeadStatus: number | undefined = undefined;
-  let rawHeaders: Record<string, string | number | string[]> = {};
-  let rawBody: Buffer | undefined = undefined;
-  const chunks: Buffer[] = [];
-  return {
-    json(data: unknown, s?: number) {
-      json = data;
-      status = s;
-    },
-    html(_: unknown, s?: number) {
-      status = s;
-    },
-    raw: {
-      writeHead(code: number, h?: Record<string, string | number | string[]>) {
-        rawWriteHeadStatus = code;
-        if (h) rawHeaders = h;
-      },
-      end(buf?: Buffer | string) {
-        if (buf !== undefined) {
-          const b = Buffer.isBuffer(buf) ? buf : Buffer.from(String(buf));
-          chunks.push(b);
-          rawBody = b;
-        }
-      },
-      write(buf: Buffer | string) {
-        chunks.push(Buffer.isBuffer(buf) ? buf : Buffer.from(String(buf)));
-      },
-    },
-    get result() {
-      return json;
-    },
-    get status() {
-      return status;
-    },
-    get rawStatus() {
-      return rawWriteHeadStatus;
-    },
-    get rawHeaders() {
-      return rawHeaders;
-    },
-    get rawBody() {
-      return rawBody?.toString("utf-8") ?? "";
-    },
-  };
-}
 
 // Snapshot + clean env before each section
 function withEnv(env: Record<string, string | undefined>, fn: () => void | Promise<void>): Promise<void> {
@@ -133,6 +85,7 @@ function withEnv(env: Record<string, string | undefined>, fn: () => void | Promi
 
 const SAMPLE_HTML =
   "<!doctype html><html><head><title>x</title></head><body><h1>Hi</h1></body></html>";
+const FRAGMENT = "<div>partial</div>";
 
 // ── feedbackEnabled / feedbackWhitelist ─────────────────────────
 
@@ -149,204 +102,212 @@ await withEnv({ TINA4_ENABLE_FEEDBACK: "true", TINA4_FEEDBACK_WHITELIST: "Alice@
   assert("whitelist lowercased + trimmed", wl.length === 2 && wl[0] === "alice@example.com" && wl[1] === "bob@x.io");
 });
 
-await withEnv({ TINA4_ENABLE_FEEDBACK: "false", TINA4_FEEDBACK_WHITELIST: "alice@x" }, () => {
+await withEnv({ TINA4_ENABLE_FEEDBACK: "false", TINA4_FEEDBACK_WHITELIST: "alice@x.io" }, () => {
   assert("whitelist empty when master switch off", feedbackWhitelist().length === 0);
 });
 
-// ── injectFeedbackWidget ────────────────────────────────────────
+// ── The real stand-in agent (the supervisor's /feedback/intake) ─
 
-console.log("\n--- injectFeedbackWidget ---");
-
-// 1. "skips injection when disabled" — master switch off → html unchanged
-await withEnv({ TINA4_ENABLE_FEEDBACK: undefined, TINA4_FEEDBACK_WHITELIST: "alice@x.io", TINA4_FEEDBACK_DEV_USER: "alice@x.io" }, () => {
-  const out = injectFeedbackWidget(mockReq("/"), SAMPLE_HTML);
-  assert("skips injection when disabled", out === SAMPLE_HTML);
-});
-
-// 2. "skips injection on /__dev paths" — even when fully enabled
-await withEnv({
-  TINA4_ENABLE_FEEDBACK: "true",
-  TINA4_FEEDBACK_WHITELIST: "alice@x.io",
-  TINA4_FEEDBACK_DEV_USER: "alice@x.io",
-}, () => {
-  const out = injectFeedbackWidget(mockReq("/__dev/whatever"), SAMPLE_HTML);
-  assert("skips injection on /__dev paths", out === SAMPLE_HTML);
-  const out2 = injectFeedbackWidget(mockReq("/__feedback/widget.js"), SAMPLE_HTML);
-  assert("skips injection on /__feedback paths", out2 === SAMPLE_HTML);
-});
-
-// 3. "injects for whitelisted user"
-await withEnv({
-  TINA4_ENABLE_FEEDBACK: "true",
-  TINA4_FEEDBACK_WHITELIST: "alice@x.io",
-  TINA4_FEEDBACK_DEV_USER: "alice@x.io",
-}, () => {
-  const out = injectFeedbackWidget(mockReq("/page"), SAMPLE_HTML);
-  assert("injects for whitelisted user", out.includes('data-tina4-feedback') && out.includes('/__feedback/widget.js'));
-  assert("script inserted before last </body>", out.indexOf("data-tina4-feedback") < out.lastIndexOf("</body>"));
-});
-
-// 4. "is idempotent on re-injection" — second pass doesn't double the tag
-await withEnv({
-  TINA4_ENABLE_FEEDBACK: "true",
-  TINA4_FEEDBACK_WHITELIST: "alice@x.io",
-  TINA4_FEEDBACK_DEV_USER: "alice@x.io",
-}, () => {
-  const once = injectFeedbackWidget(mockReq("/page"), SAMPLE_HTML);
-  const twice = injectFeedbackWidget(mockReq("/page"), once);
-  const occurrences = (twice.match(/data-tina4-feedback/g) ?? []).length;
-  assert("idempotent on re-injection", occurrences === 1);
-});
-
-// Edge: user not in whitelist
-await withEnv({
-  TINA4_ENABLE_FEEDBACK: "true",
-  TINA4_FEEDBACK_WHITELIST: "someone@else.io",
-  TINA4_FEEDBACK_DEV_USER: "alice@x.io",
-}, () => {
-  const out = injectFeedbackWidget(mockReq("/page"), SAMPLE_HTML);
-  assert("non-whitelisted user gets no widget", out === SAMPLE_HTML);
-});
-
-// Edge: html without </body>
-await withEnv({
-  TINA4_ENABLE_FEEDBACK: "true",
-  TINA4_FEEDBACK_WHITELIST: "alice@x.io",
-  TINA4_FEEDBACK_DEV_USER: "alice@x.io",
-}, () => {
-  const fragment = "<div>partial</div>";
-  const out = injectFeedbackWidget(mockReq("/page"), fragment);
-  assert("html with no </body> is returned unchanged", out === fragment);
-});
-
-// ── handleFeedbackTurn (POST /__feedback/api/turn) ──────────────
-
-console.log("\n--- POST /__feedback/api/turn ---");
-
-// 5. "rejects non-whitelisted turn POST"
-await withEnv({
-  TINA4_ENABLE_FEEDBACK: "true",
-  TINA4_FEEDBACK_WHITELIST: "alice@x.io",
-  TINA4_FEEDBACK_DEV_USER: undefined,
-}, async () => {
-  _resetFeedbackRateLimit();
-  const res = mockRes();
-  await handleFeedbackTurn(mockReq("/__feedback/api/turn", {}, { message: "hi" }) as Tina4Request, res as any);
-  assert("rejects non-whitelisted turn POST", res.status === 403);
-});
-
-// 6. "rate limits at 5/hour"
-await withEnv({
-  TINA4_ENABLE_FEEDBACK: "true",
-  TINA4_FEEDBACK_WHITELIST: "alice@x.io",
-  TINA4_FEEDBACK_DEV_USER: "alice@x.io",
-}, async () => {
-  // Spin up a stub that accepts every turn so we can exercise the rate limit
-  // without it tripping on the upstream call.
-  const { createServer } = await import("node:http");
-  const stub = createServer((_req, res) => {
+type Captured = { method: string; url: string; body: string };
+const captured: Captured[] = [];
+const agent = http.createServer((req, res) => {
+  let body = "";
+  req.setEncoding("utf-8");
+  req.on("data", (c) => { body += c; });
+  req.on("end", () => {
+    captured.push({ method: req.method ?? "", url: req.url ?? "", body });
     res.writeHead(200, { "Content-Type": "application/json" });
-    res.end(JSON.stringify({ ok: true }));
+    res.end(JSON.stringify({ ok: true, echo: JSON.parse(body || "{}") }));
   });
-  await new Promise<void>((resolve) => stub.listen(0, "127.0.0.1", resolve));
-  const port = (stub.address() as import("node:net").AddressInfo).port;
-  const priorSupervisor = process.env.TINA4_SUPERVISOR_URL;
-  process.env.TINA4_SUPERVISOR_URL = `http://127.0.0.1:${port}`;
+});
+await new Promise<void>((resolve) => agent.listen(0, "127.0.0.1", resolve));
 
-  try {
-    _resetFeedbackRateLimit();
-    const statuses: Array<number | undefined> = [];
-    for (let i = 0; i < 6; i++) {
-      const res = mockRes();
-      await handleFeedbackTurn(
-        mockReq("/__feedback/api/turn", {}, { message: `turn ${i}` }) as Tina4Request,
-        res as any,
-      );
-      statuses.push(res.status);
-    }
-    const finalStatus = statuses[5];
-    assert(
-      "first 5 turns accepted (status undefined or 200)",
-      statuses.slice(0, 5).every((s) => s === undefined || s === 200),
-    );
-    assert("6th turn is rate-limited with 429", finalStatus === 429);
-  } finally {
-    await new Promise<void>((resolve) => stub.close(() => resolve()));
-    if (priorSupervisor === undefined) delete process.env.TINA4_SUPERVISOR_URL;
-    else process.env.TINA4_SUPERVISOR_URL = priorSupervisor;
-  }
+// ── The real Tina4 server ───────────────────────────────────────
+// TINA4_DEBUG is on at boot so DevAdmin registers the feedback routes, the
+// way a dev server does. The injection cases turn it off per request (it is
+// read on every request) so the dev toolbar does not change the page and the
+// feedback widget is the only thing that can.
+
+process.env.TINA4_DEBUG = "true";
+process.env.TINA4_NO_AI_PORT = "true";
+process.env.TINA4_NO_BROWSER = "true";
+process.env.TINA4_RATE_LIMIT = "100000";
+process.env.TINA4_SECRET = "feedback-test-secret-0123456789abcdef-0123";
+process.env.TINA4_SUPERVISOR_URL = `http://127.0.0.1:${(agent.address() as AddressInfo).port}`;
+delete process.env.TINA4_FEEDBACK_DEV_USER;
+
+// The page the app serves; the idempotence case serves an already-injected copy.
+let pageHtml = SAMPLE_HTML;
+get("/page", async (_req, res) => res.html(pageHtml));
+get("/fragment", async (_req, res) => res.html(FRAGMENT));
+get("/__dev/whatever", async (_req, res) => res.html(SAMPLE_HTML));
+get("/__feedback/page", async (_req, res) => res.html(SAMPLE_HTML));
+
+const APP_DIR = mkdtempSync(join(tmpdir(), "tina4-feedback-"));
+mkdirSync(join(APP_DIR, "src", "routes"), { recursive: true });
+writeFileSync(join(APP_DIR, "package.json"), '{"type":"module"}');
+const ORIG_CWD = process.cwd();
+process.chdir(APP_DIR);
+
+const PORT = await freePort();
+const server = await startServer({
+  port: PORT,
+  routesDir: join(APP_DIR, "src", "routes"),
+  modelsDir: join(APP_DIR, "src", "models"),
+  staticDir: join(APP_DIR, "public"),
 });
 
-// 7. "forwards turn to supervisor" with server-stamped sender
-await withEnv({
-  TINA4_ENABLE_FEEDBACK: "true",
-  TINA4_FEEDBACK_WHITELIST: "alice@x.io",
-  TINA4_FEEDBACK_DEV_USER: "alice@x.io",
-}, async () => {
-  const { createServer } = await import("node:http");
+const ALICE = getToken({ email: "alice@x.io" });
+const BOB = getToken({ email: "bob@x.io" });
 
-  type Captured = { method: string; url: string; body: string };
-  const captured: Captured[] = [];
-  const stub = createServer((req, res) => {
-    let body = "";
-    req.setEncoding("utf-8");
-    req.on("data", (c) => { body += c; });
-    req.on("end", () => {
-      captured.push({ method: req.method ?? "", url: req.url ?? "", body });
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ ok: true, echo: JSON.parse(body || "{}") }));
-    });
-  });
-  await new Promise<void>((resolve) => stub.listen(0, "127.0.0.1", resolve));
-  const port = (stub.address() as import("node:net").AddressInfo).port;
-  const priorSupervisor = process.env.TINA4_SUPERVISOR_URL;
-  process.env.TINA4_SUPERVISOR_URL = `http://127.0.0.1:${port}`;
+interface Reply {
+  status: number;
+  headers: http.IncomingHttpHeaders;
+  body: string;
+}
 
-  try {
-    _resetFeedbackRateLimit();
-    const res = mockRes();
-    // Client attempts to spoof `sender` — handler must overwrite it.
-    await handleFeedbackTurn(
-      mockReq(
-        "/__feedback/api/turn",
-        {},
-        { message: "first thoughts", sender: "evil@attacker.io" },
-      ) as Tina4Request,
-      res as any,
+/** One real request over a fresh loopback connection. */
+function request(method: string, path: string, token?: string, json?: unknown): Promise<Reply> {
+  const payload = json === undefined ? undefined : JSON.stringify(json);
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      {
+        host: "127.0.0.1", port: PORT, path, method, agent: false,
+        headers: {
+          Connection: "close",
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          ...(payload === undefined ? {} : { "Content-Type": "application/json", "Content-Length": String(Buffer.byteLength(payload)) }),
+        },
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (c: Buffer) => chunks.push(c));
+        res.on("end", () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks).toString("utf-8") }));
+      },
     );
+    req.on("error", reject);
+    if (payload !== undefined) req.write(payload);
+    req.end();
+  });
+}
 
+const page = async (path: string, token?: string): Promise<string> => (await request("GET", path, token)).body;
+
+try {
+  // ── Widget injection (what the server serves) ────────────────
+
+  console.log("\n--- widget injection on served HTML ---");
+
+  // 1. "skips injection when disabled" — master switch off → html unchanged
+  await withEnv({ TINA4_DEBUG: "false", TINA4_ENABLE_FEEDBACK: undefined, TINA4_FEEDBACK_WHITELIST: "alice@x.io" }, async () => {
+    const out = await page("/page", ALICE);
+    assert("skips injection when disabled", out === SAMPLE_HTML, out);
+  });
+
+  // 2. "skips injection on /__dev paths" — even when fully enabled
+  await withEnv({ TINA4_DEBUG: "false", TINA4_ENABLE_FEEDBACK: "true", TINA4_FEEDBACK_WHITELIST: "alice@x.io" }, async () => {
+    const out = await page("/__dev/whatever", ALICE);
+    assert("skips injection on /__dev paths", out === SAMPLE_HTML, out);
+    const out2 = await page("/__feedback/page", ALICE);
+    assert("skips injection on /__feedback paths", out2 === SAMPLE_HTML, out2);
+  });
+
+  // 3. "injects for whitelisted user" — the user is the verified JWT
+  await withEnv({ TINA4_DEBUG: "false", TINA4_ENABLE_FEEDBACK: "true", TINA4_FEEDBACK_WHITELIST: "alice@x.io" }, async () => {
+    const out = await page("/page", ALICE);
+    assert("injects for whitelisted user", out.includes("data-tina4-feedback") && out.includes("/__feedback/widget.js"), out);
+    assert("script inserted before last </body>", out.indexOf("data-tina4-feedback") < out.lastIndexOf("</body>"), out);
+    const anon = await page("/page");
+    assert("no token, no widget: the identity is the signed-in user", anon === SAMPLE_HTML, anon);
+  });
+
+  // 4. "is idempotent on re-injection" — an already-injected page is not injected again
+  await withEnv({ TINA4_DEBUG: "false", TINA4_ENABLE_FEEDBACK: "true", TINA4_FEEDBACK_WHITELIST: "alice@x.io" }, async () => {
+    const once = await page("/page", ALICE);
+    pageHtml = once;
+    try {
+      const twice = await page("/page", ALICE);
+      const occurrences = (twice.match(/data-tina4-feedback/g) ?? []).length;
+      assert("idempotent on re-injection", occurrences === 1, twice);
+    } finally {
+      pageHtml = SAMPLE_HTML;
+    }
+  });
+
+  // Edge: user not in whitelist
+  await withEnv({ TINA4_DEBUG: "false", TINA4_ENABLE_FEEDBACK: "true", TINA4_FEEDBACK_WHITELIST: "someone@else.io" }, async () => {
+    const out = await page("/page", ALICE);
+    assert("non-whitelisted user gets no widget", out === SAMPLE_HTML, out);
+  });
+
+  // Edge: html without </body>
+  await withEnv({ TINA4_DEBUG: "false", TINA4_ENABLE_FEEDBACK: "true", TINA4_FEEDBACK_WHITELIST: "alice@x.io" }, async () => {
+    const out = await page("/fragment", ALICE);
+    assert("html with no </body> is returned unchanged", out === FRAGMENT, out);
+  });
+
+  // ── POST /__feedback/api/turn ────────────────────────────────
+
+  console.log("\n--- POST /__feedback/api/turn ---");
+
+  // 5. "rejects non-whitelisted turn POST" — signed in as bob, only alice is listed
+  await withEnv({ TINA4_ENABLE_FEEDBACK: "true", TINA4_FEEDBACK_WHITELIST: "alice@x.io" }, async () => {
+    _resetFeedbackRateLimit();
+    captured.length = 0;
+    const r = await request("POST", "/__feedback/api/turn", BOB, { message: "hi" });
+    assert("rejects non-whitelisted turn POST", r.status === 403, `${r.status} ${r.body}`);
+    assert("a rejected turn never reaches the agent", captured.length === 0);
+  });
+
+  // 6. "rate limits at 5/hour"
+  await withEnv({ TINA4_ENABLE_FEEDBACK: "true", TINA4_FEEDBACK_WHITELIST: "alice@x.io" }, async () => {
+    _resetFeedbackRateLimit();
+    const statuses: number[] = [];
+    for (let i = 0; i < 6; i++) {
+      statuses.push((await request("POST", "/__feedback/api/turn", ALICE, { message: `turn ${i}` })).status);
+    }
+    assert("first 5 turns accepted (200)", statuses.slice(0, 5).every((s) => s === 200), statuses.join(","));
+    assert("6th turn is rate-limited with 429", statuses[5] === 429, statuses.join(","));
+  });
+
+  // 7. "forwards turn to supervisor" with server-stamped sender
+  await withEnv({ TINA4_ENABLE_FEEDBACK: "true", TINA4_FEEDBACK_WHITELIST: "alice@x.io" }, async () => {
+    _resetFeedbackRateLimit();
+    captured.length = 0;
+    // Client attempts to spoof `sender` — the server must overwrite it.
+    const r = await request("POST", "/__feedback/api/turn", ALICE, { message: "first thoughts", sender: "evil@attacker.io" });
+    assert("the agent's reply is relayed (200)", r.status === 200, `${r.status} ${r.body}`);
     assert("outbound POST reached the stub", captured.length === 1);
     assert("outbound path is /feedback/intake", captured[0]?.url === "/feedback/intake");
     assert("outbound method is POST", captured[0]?.method === "POST");
     let body: any = {};
     try { body = JSON.parse(captured[0]?.body ?? "{}"); } catch { /* keep default */ }
-    assert("sender is server-stamped from whitelist identity", body.sender === "alice@x.io");
+    assert("sender is server-stamped from whitelist identity", body.sender === "alice@x.io", captured[0]?.body);
     assert("client-supplied sender is overwritten", body.sender !== "evil@attacker.io");
     assert("message body forwarded verbatim", body.message === "first thoughts");
-  } finally {
-    await new Promise<void>((resolve) => stub.close(() => resolve()));
-    if (priorSupervisor === undefined) delete process.env.TINA4_SUPERVISOR_URL;
-    else process.env.TINA4_SUPERVISOR_URL = priorSupervisor;
+  });
+
+  // ── GET /__feedback/widget.js ────────────────────────────────
+
+  console.log("\n--- GET /__feedback/widget.js ---");
+
+  // 8. "serves widget.js with no-cache headers"
+  {
+    const r = await request("GET", "/__feedback/widget.js");
+    assert("returns 200", r.status === 200, String(r.status));
+    const cacheCtrl = String(r.headers["cache-control"] ?? "").toLowerCase();
+    assert("Cache-Control header present", cacheCtrl.length > 0);
+    assert("Cache-Control marks no-cache", cacheCtrl.includes("no-cache"), cacheCtrl);
+    assert("Cache-Control marks must-revalidate", cacheCtrl.includes("must-revalidate"), cacheCtrl);
+    const ct = String(r.headers["content-type"] ?? "").toLowerCase();
+    assert("Content-Type is application/javascript", ct.includes("application/javascript"), ct);
+    assert("body is non-empty", r.body.length > 0);
   }
-});
-
-// ── handleFeedbackWidgetJs (GET /__feedback/widget.js) ──────────
-
-console.log("\n--- GET /__feedback/widget.js ---");
-
-// 8. "serves widget.js with no-cache headers"
-{
-  const res = mockRes();
-  await handleFeedbackWidgetJs(mockReq("/__feedback/widget.js") as Tina4Request, res as any);
-  assert("returns 200", res.rawStatus === 200);
-  const headers = res.rawHeaders as Record<string, string>;
-  const cacheCtrl = String(headers["Cache-Control"] ?? headers["cache-control"] ?? "").toLowerCase();
-  assert("Cache-Control header present", cacheCtrl.length > 0);
-  assert("Cache-Control marks no-cache", cacheCtrl.includes("no-cache"));
-  assert("Cache-Control marks must-revalidate", cacheCtrl.includes("must-revalidate"));
-  const ct = String(headers["Content-Type"] ?? headers["content-type"] ?? "").toLowerCase();
-  assert("Content-Type is application/javascript", ct.includes("application/javascript"));
-  assert("body is non-empty", res.rawBody.length > 0);
+} finally {
+  server.close();
+  agent.close();
+  process.chdir(ORIG_CWD);
+  try { rmSync(APP_DIR, { recursive: true, force: true }); } catch { /* a Windows handle may linger */ }
 }
 
 // ── route registration smoke ────────────────────────────────────
@@ -372,4 +333,4 @@ console.log(`\n${"=".repeat(50)}`);
 console.log(`Results: \x1b[32m${pass} passed\x1b[0m, \x1b[31m${fail} failed\x1b[0m`);
 console.log(`${"=".repeat(50)}\n`);
 
-if (fail > 0) exitOnceDrained(1);
+exitOnceDrained(fail > 0 ? 1 : 0);
