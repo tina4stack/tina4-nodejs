@@ -775,7 +775,8 @@ export class FirebirdAdapter implements DatabaseAdapter {
       `SELECT RF.RDB$FIELD_NAME, F.RDB$FIELD_TYPE, RF.RDB$NULL_FLAG, RF.RDB$DEFAULT_SOURCE
        FROM RDB$RELATION_FIELDS RF
        JOIN RDB$FIELDS F ON RF.RDB$FIELD_SOURCE = F.RDB$FIELD_NAME
-       WHERE RF.RDB$RELATION_NAME = ?`,
+       WHERE RF.RDB$RELATION_NAME = ?
+       ORDER BY RF.RDB$FIELD_POSITION`,
       [table.toUpperCase()],
     );
 
@@ -783,34 +784,38 @@ export class FirebirdAdapter implements DatabaseAdapter {
     // hardcoded false for every column, so the key was invisible to anything
     // that introspects it -- including the filterless-write guard that lifts the
     // PK out of `data`. Same bug the Python master and the Ruby driver carried.
-    const pkNames = new Set<string>();
+    //
+    // Each key column also carries its 1-based place in the declared key
+    // (primaryKeyPosition, ADR-0044 amendment), so PRIMARY KEY (b, a) sorts
+    // b, a. RDB$FIELD_POSITION in an index segment counts from 0. Row keys
+    // arrive folded by firebirdColumnName, so the all-caps catalogue names are
+    // read in lowercase.
+    const pkPositions = new Map<string, number>();
     try {
       const pkRows = await this.queryAsync<Record<string, unknown>>(
-        `SELECT SG.RDB$FIELD_NAME FROM RDB$INDEX_SEGMENTS SG
+        `SELECT SG.RDB$FIELD_NAME, SG.RDB$FIELD_POSITION FROM RDB$INDEX_SEGMENTS SG
          JOIN RDB$RELATION_CONSTRAINTS RC ON SG.RDB$INDEX_NAME = RC.RDB$INDEX_NAME
-         WHERE RC.RDB$CONSTRAINT_TYPE = 'PRIMARY KEY' AND RC.RDB$RELATION_NAME = ?
-         ORDER BY SG.RDB$FIELD_POSITION`,
+         WHERE RC.RDB$CONSTRAINT_TYPE = 'PRIMARY KEY' AND RC.RDB$RELATION_NAME = ?`,
         [table.toUpperCase()],
       );
       for (const row of pkRows) {
-        const raw = (row["RDB$FIELD_NAME"] ?? row["rdb$field_name"] ?? "") as string;
-        const trimmed = String(raw).trim().toUpperCase();
-        if (trimmed) pkNames.add(trimmed);
+        const name = String(row["rdb$field_name"] ?? "").trim().toUpperCase();
+        if (name) pkPositions.set(name, Number(row["rdb$field_position"]) + 1);
       }
     } catch {
       // A table with no primary key is not an error.
     }
 
     return rows.map((r) => {
-      const name = (r["RDB$FIELD_NAME"] ?? r["rdb$field_name"] ?? "") as string;
+      const name = String(r["rdb$field_name"] ?? "").trim();
+      const position = pkPositions.get(name.toUpperCase()) ?? null;
       return {
-        name: typeof name === "string" ? name.trim() : String(name).trim(),
-        type: firebirdFieldTypeToString(r["RDB$FIELD_TYPE"] ?? r["rdb$field_type"]),
-        nullable: (r["RDB$NULL_FLAG"] ?? r["rdb$null_flag"]) === null,
-        default: r["RDB$DEFAULT_SOURCE"] ?? r["rdb$default_source"],
-        primaryKey: pkNames.has(
-          (typeof name === "string" ? name.trim() : String(name).trim()).toUpperCase(),
-        ),
+        name,
+        type: firebirdFieldTypeToString(r["rdb$field_type"]),
+        nullable: r["rdb$null_flag"] === null,
+        default: r["rdb$default_source"],
+        primaryKey: position !== null,
+        primaryKeyPosition: position,
       };
     });
   }
