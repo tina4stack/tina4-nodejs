@@ -48,6 +48,24 @@ function toSqlParams(params: readonly unknown[]): SqlParam[] {
 }
 
 /**
+ * Hand a BLOB column back as a Buffer, the byte type the pg, mysql2 and mssql
+ * adapters return. node:sqlite gives a bare Uint8Array, whose toString()
+ * ignores an encoding ("0,1,255,..."). Zero-copy: the Buffer views the same
+ * memory. Rows are rewritten in place.
+ */
+function blobsAsBuffers<T>(row: T): T {
+  if (row === null || typeof row !== "object") return row;
+  const record = row as Record<string, unknown>;
+  for (const key in record) {
+    const value = record[key];
+    if (value instanceof Uint8Array && !Buffer.isBuffer(value)) {
+      record[key] = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+    }
+  }
+  return row;
+}
+
+/**
  * Whether the linked SQLite library is at least the given version.
  *
  * Used to gate `UPDATE ... RETURNING` (SQLite >= 3.35) in the atomic
@@ -239,7 +257,9 @@ export class SQLiteAdapter implements DatabaseAdapter {
 
   query<T = Record<string, unknown>>(sql: string, params?: unknown[]): T[] {
     const stmt = this.db.prepare(sql);
-    return (params ? stmt.all(...toSqlParams(params)) : stmt.all()) as T[];
+    const rows = params ? stmt.all(...toSqlParams(params)) : stmt.all();
+    for (const row of rows) blobsAsBuffers(row);
+    return rows as T[];
   }
 
   /**
@@ -274,7 +294,7 @@ export class SQLiteAdapter implements DatabaseAdapter {
   fetchOne<T = Record<string, unknown>>(sql: string, params?: unknown[]): T | null {
     const stmt = this.db.prepare(sql);
     const row = params ? stmt.get(...toSqlParams(params)) : stmt.get();
-    return (row as T) ?? null;
+    return (blobsAsBuffers(row) as T) ?? null;
   }
 
   insert(table: string, data: Record<string, unknown> | Record<string, unknown>[]): DatabaseResult {
