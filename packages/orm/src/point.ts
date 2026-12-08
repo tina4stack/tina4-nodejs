@@ -44,6 +44,8 @@ export class Point {
   get ewkt(): string { return `SRID=${this.srid};${this.wkt}`; }
   get geojson(): GeoJsonPoint { return { type: "Point", coordinates: [this.lon, this.lat] }; }
   toJSON(): GeoJsonPoint { return this.geojson; }
+  /** The response representation (ADR-0050): GeoJSON, the same as toJSON. */
+  toResponseData(): GeoJsonPoint { return this.geojson; }
   toArray(): [number, number] { return [this.lon, this.lat]; }
 
   static parse(value: unknown, srid = DEFAULT_SRID): Point {

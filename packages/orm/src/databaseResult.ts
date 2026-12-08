@@ -7,6 +7,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 */
 
 import type { DatabaseAdapter, ColumnInfo } from "./types.js";
+import { toResponseJson } from "../../core/src/responseJson.js";
 
 // Strip the "(args)" from a column type ("VARCHAR(255)" -> "VARCHAR",
 // "INT(11) UNSIGNED" -> "INT UNSIGNED"). ReDoS-safe: indexOf/slice, not the old
@@ -87,9 +88,17 @@ export class DatabaseResult implements Iterable<Record<string, unknown>> {
     });
   }
 
-  /** JSON string of records. */
+  /** JSON string of records, through the same strict normaliser a response uses (ADR-0050). */
   toJson(): string {
-    return JSON.stringify(this.records);
+    return toResponseJson(this.records);
+  }
+
+  /**
+   * The Tina4 response-data protocol (ADR-0050): a result returned from a
+   * route, at any depth, is its records.
+   */
+  toResponseData(): Record<string, unknown>[] {
+    return this.records;
   }
 
   /** CSV with header row. */

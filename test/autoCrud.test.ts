@@ -12,7 +12,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 import { generateCrudRoutes, initDatabase, getAdapter, adapterExecute, closeDatabase } from "../packages/orm/src/index.ts";
 import type { DiscoveredModel } from "../packages/orm/src/index.ts";
-import { createResponse } from "../packages/core/src/index.ts";
+import { createResponse, commitResponse } from "../packages/core/src/index.ts";
 import type { Tina4Request, Tina4Response } from "../packages/core/src/index.ts";
 import http from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -145,7 +145,8 @@ async function invokeHandler(
         res.end(JSON.stringify({ error: "Unexpected test server error" }));
       }
     }
-    if (!res.writableEnded) res.end();
+    // The dispatcher commits once after the handler (ADR-0050); this harness is the dispatcher.
+    await commitResponse(response);
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const addr = server.address() as { port: number };

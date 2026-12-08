@@ -10,7 +10,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  * Unit tests for the Response module.
  * Run with: npx tsx test/response.test.ts
  */
-import { createResponse } from "../packages/core/src/index.ts";
+import { createResponse, commitResponse } from "../packages/core/src/index.ts";
 import http from "node:http";
 import type { ServerResponse } from "node:http";
 import { exitOnceDrained } from "../packages/core/src/server.ts";
@@ -28,40 +28,11 @@ function assert(name: string, condition: boolean, detail = "") {
   }
 }
 
-/** Create a mock ServerResponse that tracks calls. */
-function mockServerResponse(): {
-  res: ServerResponse;
-  ended: { data: string; statusCode: number; headers: Record<string, string | string[]> };
-} {
-  const state = {
-    data: "",
-    statusCode: 200,
-    headers: {} as Record<string, string | string[]>,
-  };
-
-  const res = {
-    statusCode: 200,
-    setHeader(name: string, value: string | string[]) {
-      state.headers[name.toLowerCase()] = value;
-    },
-    getHeader(name: string) {
-      return state.headers[name.toLowerCase()];
-    },
-    end(data?: unknown) {
-      state.data = data == null ? "" : String(data);
-      state.statusCode = (res as any).statusCode;
-    },
-  } as unknown as ServerResponse;
-
-  return { res, ended: state };
-}
-
 console.log("=== Response Tests ===\n");
 
 // --- Real-server harness ----------------------------------------------------
-// The flagged "smoke"/"existence" cases below were rewritten to drive
-// createResponse() against a REAL node:http ServerResponse over a real socket,
-// rather than the hand-rolled mockServerResponse(). Each probe runs inside a
+// Every case drives createResponse() against a REAL node:http ServerResponse
+// over a real socket. Each probe runs inside a
 // live request handler; we then assert on the bytes/headers/status the HTTP
 // client actually received off the wire — the strongest proof the callable and
 // its methods produce the real observable effect (no fakes, no stubs).
@@ -75,16 +46,17 @@ interface RealResult {
 /**
  * Start a one-shot real HTTP server, run `probe(response, raw)` inside its
  * request handler, fire a single real GET request, and resolve with the actual
- * response the client received. `probe` may end the response itself; if it does
- * not (e.g. it only mutates raw), the harness ends it so the request completes.
+ * response the client received. The harness commits the builder once after the
+ * probe, as the dispatcher does.
  */
 async function withRealResponse(
-  probe: (response: ReturnType<typeof createResponse>, raw: ServerResponse) => void,
+  probe: (response: ReturnType<typeof createResponse>, raw: ServerResponse) => unknown,
 ): Promise<RealResult> {
-  const server = http.createServer((_req, res) => {
+  const server = http.createServer(async (_req, res) => {
     const response = createResponse(res);
-    probe(response, res);
-    if (!res.writableEnded) res.end();
+    await probe(response, res);
+    // The dispatcher's one commit after the handler (ADR-0050); this harness is the dispatcher.
+    await commitResponse(response);
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const addr = server.address() as { port: number };
@@ -258,112 +230,74 @@ console.log("--- createResponse (real socket) ---");
 console.log("\n--- .json() ---");
 
 {
-  const { res, ended } = mockServerResponse();
-  const response = createResponse(res);
-  response.json({ name: "Alice", age: 30 });
-  assert("json sets content-type to application/json", ended.headers["content-type"] === "application/json");
-  assert("json sends JSON string", ended.data === '{"name":"Alice","age":30}');
-  assert("json default status is 200", ended.statusCode === 200);
+  const r = await withRealResponse((response) => { response.json({ name: "Alice", age: 30 }); });
+  assert("json sets content-type to application/json", r.headers["content-type"] === "application/json");
+  assert("json sends JSON string", r.body === '{"name":"Alice","age":30}', r.body);
+  assert("json default status is 200", r.statusCode === 200);
 }
 
 {
-  const { res, ended } = mockServerResponse();
-  const response = createResponse(res);
-  response.json({ created: true }, 201);
-  assert("json with status sets status code", ended.statusCode === 201);
+  const r = await withRealResponse((response) => { response.json({ created: true }, 201); });
+  assert("json with status sets status code", r.statusCode === 201);
 }
 
 {
-  const { res, ended } = mockServerResponse();
-  const response = createResponse(res);
-  const chainResult = response.json([1, 2, 3]);
-  assert("json returns response for chaining", chainResult === response);
-  assert("json handles arrays", ended.data === "[1,2,3]");
+  let chained = false;
+  const r = await withRealResponse((response) => { chained = response.json([1, 2, 3]) === response; });
+  assert("json returns response for chaining", chained);
+  assert("json handles arrays", r.body === "[1,2,3]", r.body);
 }
 
 // --- .html() sends HTML ---
 console.log("\n--- .html() ---");
 
 {
-  const { res, ended } = mockServerResponse();
-  const response = createResponse(res);
-  response.html("<h1>Hello</h1>");
-  assert("html sets content-type to text/html", (ended.headers["content-type"] as string).includes("text/html"));
-  assert("html sends HTML string", ended.data === "<h1>Hello</h1>");
+  const r = await withRealResponse((response) => { response.html("<h1>Hello</h1>"); });
+  assert("html sets content-type to text/html", String(r.headers["content-type"]).includes("text/html"));
+  assert("html sends HTML string", r.body === "<h1>Hello</h1>", r.body);
 }
 
 {
-  const { res, ended } = mockServerResponse();
-  const response = createResponse(res);
-  response.html("<p>Not found</p>", 404);
-  assert("html with status sets status code", ended.statusCode === 404);
+  const r = await withRealResponse((response) => { response.html("<p>Not found</p>", 404); });
+  assert("html with status sets status code", r.statusCode === 404);
 }
 
 // --- .text() sends plain text ---
 console.log("\n--- .text() ---");
 
 {
-  const { res, ended } = mockServerResponse();
-  const response = createResponse(res);
-  response.text("Hello World");
-  assert("text sets content-type to text/plain", (ended.headers["content-type"] as string).includes("text/plain"));
-  assert("text sends string", ended.data === "Hello World");
-}
-
-// --- .status() sets status code ---
-console.log("\n--- .status() ---");
-
-{
-  const { res } = mockServerResponse();
-  const response = createResponse(res);
-  const chainResult = response.status(404);
-  assert("status sets status code on underlying response", res.statusCode === 404);
-  assert("status returns response for chaining", chainResult === response);
+  const r = await withRealResponse((response) => { response.text("Hello World"); });
+  assert("text sets content-type to text/plain", String(r.headers["content-type"]).includes("text/plain"));
+  assert("text sends string", r.body === "Hello World", r.body);
 }
 
 // --- .redirect() sends 302 ---
 console.log("\n--- .redirect() ---");
 
 {
-  const { res, ended } = mockServerResponse();
-  const response = createResponse(res);
-  response.redirect("/login");
-  assert("redirect sets status 302 by default", ended.statusCode === 302);
-  assert("redirect sets Location header", ended.headers["location"] === "/login");
+  const r = await withRealResponse((response) => { response.redirect("/login"); });
+  assert("redirect sets status 302 by default", r.statusCode === 302);
+  assert("redirect sets Location header", r.headers["location"] === "/login");
 }
 
 {
-  const { res, ended } = mockServerResponse();
-  const response = createResponse(res);
-  response.redirect("/new-page", 301);
-  assert("redirect with custom code", ended.statusCode === 301);
-  assert("redirect with custom code sets Location", ended.headers["location"] === "/new-page");
+  const r = await withRealResponse((response) => { response.redirect("/new-page", 301); });
+  assert("redirect with custom code", r.statusCode === 301);
+  assert("redirect with custom code sets Location", r.headers["location"] === "/new-page");
 }
 
 // --- .cookie() sets Set-Cookie header ---
 console.log("\n--- .cookie() ---");
 
 {
-  const { res, ended } = mockServerResponse();
-  const response = createResponse(res);
-  response.cookie("session", "abc123");
-  const cookies = ended.headers["set-cookie"];
-  assert("cookie sets Set-Cookie header", cookies !== undefined);
-  const cookieStr = Array.isArray(cookies) ? cookies[0] : cookies;
-  assert("cookie value is encoded", cookieStr.includes("session=abc123"));
-}
-
-{
-  const { res, ended } = mockServerResponse();
-  const response = createResponse(res);
-  response.cookie("token", "xyz", {
+  const r = await withRealResponse((response) => { response.cookie("token", "xyz", {
     maxAge: 3600,
     path: "/",
     httpOnly: true,
     secure: true,
     sameSite: "Strict",
-  });
-  const cookies = ended.headers["set-cookie"];
+  }); });
+  const cookies = r.headers["set-cookie"];
   const cookieStr = Array.isArray(cookies) ? cookies[0] : String(cookies);
   assert("cookie includes Max-Age", cookieStr.includes("Max-Age=3600"));
   assert("cookie includes Path", cookieStr.includes("Path=/"));
@@ -376,121 +310,84 @@ console.log("\n--- .cookie() ---");
 console.log("\n--- Multiple cookies ---");
 
 {
-  const { res, ended } = mockServerResponse();
-  const response = createResponse(res);
-  response.cookie("a", "1");
-  response.cookie("b", "2");
-  const cookies = ended.headers["set-cookie"];
-  assert("multiple cookies are set", Array.isArray(cookies) && cookies.length === 2);
+  const r = await withRealResponse((response) => { response.cookie("a", "1"); response.cookie("b", "2"); });
+  const cookies = r.headers["set-cookie"];
+  assert("multiple cookies are set", Array.isArray(cookies) && cookies.length === 2, JSON.stringify(cookies));
 }
 
-// --- .clearCookie() ---
-console.log("\n--- .clearCookie() ---");
+// --- Callable response: automatic selection (ADR-0050) ---
+console.log("\n--- Automatic selection ---");
 
 {
-  const { res, ended } = mockServerResponse();
-  const response = createResponse(res);
-  response.clearCookie("session");
-  const cookies = ended.headers["set-cookie"];
-  const cookieStr = Array.isArray(cookies) ? cookies[0] : String(cookies);
-  assert("clearCookie sets Max-Age=0", cookieStr.includes("Max-Age=0"));
-}
-
-// --- .header() sets custom header ---
-console.log("\n--- .header() ---");
-
-{
-  const { res, ended } = mockServerResponse();
-  const response = createResponse(res);
-  const chainResult = response.header("X-Custom", "value");
-  assert("header sets custom header", ended.headers["x-custom"] === "value");
-  assert("header returns response for chaining", chainResult === response);
-}
-
-// --- Callable response auto-detection ---
-console.log("\n--- Auto-detection ---");
-
-{
-  const { res, ended } = mockServerResponse();
-  const response = createResponse(res);
-  response({ users: [] });
-  assert("object auto-detected as JSON", ended.headers["content-type"] === "application/json");
-  assert("object stringified", ended.data === '{"users":[]}');
+  const r = await withRealResponse((response) => { response({ users: [] }); });
+  assert("object is JSON", r.headers["content-type"] === "application/json");
+  assert("object serialised", r.body === '{"users":[]}', r.body);
 }
 
 {
-  const { res, ended } = mockServerResponse();
-  const response = createResponse(res);
-  response("<h1>Hello</h1>");
-  assert("HTML string auto-detected", (ended.headers["content-type"] as string).includes("text/html"));
+  // ADR-0050: markup sniffing is gone. A string is text whatever it contains;
+  // html() is the explicit way to send HTML.
+  const r = await withRealResponse((response) => { response("<h1>Hello</h1>"); });
+  assert("a markup-looking string is text/plain, never sniffed as HTML",
+    String(r.headers["content-type"]).startsWith("text/plain"), String(r.headers["content-type"]));
+  assert("the markup string is sent unchanged", r.body === "<h1>Hello</h1>", r.body);
 }
 
 {
-  const { res, ended } = mockServerResponse();
-  const response = createResponse(res);
-  response("plain text");
-  assert("plain text auto-detected", (ended.headers["content-type"] as string).includes("text/plain"));
+  const r = await withRealResponse((response) => { response("plain text"); });
+  assert("plain text is text/plain", String(r.headers["content-type"]).includes("text/plain"));
 }
 
 {
-  const { res, ended } = mockServerResponse();
-  const response = createResponse(res);
-  response(null);
-  assert("null sends empty string", ended.data === "");
+  // ADR-0050: no data and no chosen status is 204 No Content, with no type.
+  const r = await withRealResponse((response) => { response(null); });
+  assert("null with no status is 204", r.statusCode === 204, String(r.statusCode));
+  assert("null sends no body and no content type", r.body === "" && r.headers["content-type"] === undefined);
 }
 
 {
-  const { res, ended } = mockServerResponse();
-  const response = createResponse(res);
-  response({ ok: true }, 201);
-  assert("callable with status sets status code", ended.statusCode === 201);
+  const r = await withRealResponse((response) => { response({ ok: true }, 201); });
+  assert("callable with status sets status code", r.statusCode === 201);
 }
 
 {
-  const { res, ended } = mockServerResponse();
-  const response = createResponse(res);
-  response("data", 200, "text/csv");
-  assert("explicit content type is used", ended.headers["content-type"] === "text/csv");
+  const r = await withRealResponse((response) => { response("data", 200, "text/csv"); });
+  assert("explicit content type is used", r.headers["content-type"] === "text/csv");
 }
 
 // --- Buffer handling ---
 console.log("\n--- Buffer handling ---");
 
 {
-  const { res, ended } = mockServerResponse();
-  const response = createResponse(res);
-  response(Buffer.from("binary data"));
-  assert("buffer sets application/octet-stream", ended.headers["content-type"] === "application/octet-stream");
+  const r = await withRealResponse((response) => { response(Buffer.from("binary data")); });
+  assert("buffer sets application/octet-stream", r.headers["content-type"] === "application/octet-stream");
+  assert("buffer bytes are sent", r.body === "binary data", r.body);
 }
 
 // --- addHeader (parity with Python/PHP/Ruby) ---
 console.log("\n--- addHeader ---");
 
 {
-  const { res, ended } = mockServerResponse();
-  const response = createResponse(res);
-  assert("response has addHeader method", typeof response.addHeader === "function");
-  response.addHeader("X-Custom", "value-1");
-  assert("addHeader sets header on underlying response", ended.headers["x-custom"] === "value-1");
+  const r = await withRealResponse((response) => {
+    response.addHeader("X-One", "1");
+    response.addHeader("X-Two", "2");
+    response.json({ ok: true });
+  });
+  assert("addHeader + json coexist (X-One)", r.headers["x-one"] === "1");
+  assert("addHeader + json coexist (X-Two)", r.headers["x-two"] === "2");
+  assert("json content-type still set", r.headers["content-type"] === "application/json");
 }
 
 {
-  const { res, ended } = mockServerResponse();
-  const response = createResponse(res);
-  response.addHeader("X-One", "1");
-  response.addHeader("X-Two", "2");
-  response.json({ ok: true });
-  assert("addHeader + json coexist (X-One)", ended.headers["x-one"] === "1");
-  assert("addHeader + json coexist (X-Two)", ended.headers["x-two"] === "2");
-  assert("json content-type still set", ended.headers["content-type"] === "application/json");
-}
-
-{
-  const { res, ended } = mockServerResponse();
-  const response = createResponse(res);
-  const ret = response.addHeader("X-Void", "y") as unknown;
-  assert("addHeader returns void (undefined)", ret === undefined);
-  assert("addHeader still applied header", ended.headers["x-void"] === "y");
+  // ADR-0050: addHeader appends (a second value is a second field line) and
+  // returns the builder so it chains like header().
+  let chained = false;
+  const r = await withRealResponse((response) => {
+    chained = response.addHeader("X-Multi", "a") === response;
+    response.addHeader("X-Multi", "b");
+  });
+  assert("addHeader returns the builder", chained);
+  assert("addHeader appends a second value", r.headers["x-multi"] === "a, b", String(r.headers["x-multi"]));
 }
 
 // Summary

@@ -15,7 +15,7 @@ import { isTruthy } from "./dotenv.js";
 import { defaultRouter, type Router } from "./router.js";
 import { resolveClientIp, isTrustedProxy } from "./trustedProxy.js";
 import { currentCspNonce, resolveCspHeader } from "./csp.js";
-import { getFrond, getFrameworkFrond, wantsJson, negotiatedErrorBody, renderNegotiatedError } from "./response.js";
+import { getFrond, getFrameworkFrond, wantsJson, negotiatedErrorBody, renderNegotiatedError, isAnswered } from "./response.js";
 
 /**
  * Whether to emit a per-request log line (v3.13.14). TINA4_LOG_REQUESTS is
@@ -61,8 +61,9 @@ export class MiddlewareChain {
 
       await this.middlewares[i](req, res, next);
 
-      // The middleware owns the response — stop the chain.
-      if (res.raw.writableEnded) return;
+      // The middleware owns the response — stop the chain. A helper only
+      // selects the response now (ADR-0050), so ask the builder, not the socket.
+      if (isAnswered(res)) return;
 
       // next() was called → advance to the following middleware (exactly one
       // step). next() not called → the middleware short-circuited; stop here.
@@ -73,8 +74,8 @@ export class MiddlewareChain {
 
     await dispatch(0);
 
-    // Completed (handler may proceed) iff no middleware ended the response.
-    return !res.raw.writableEnded;
+    // Completed (handler may proceed) iff no middleware answered the request.
+    return !isAnswered(res);
   }
 }
 
@@ -126,10 +127,7 @@ async function renderForbidden(req: Tina4Request, res: Tina4Response): Promise<v
   const requestId = Log.getRequestId() ?? "";
 
   if (wantsJson(req)) {
-    const body = negotiatedErrorBody(403, "Forbidden", requestId);
-    res.raw.statusCode = HTTP_FORBIDDEN;
-    res.raw.setHeader("Content-Type", "application/json");
-    res.raw.end(JSON.stringify(body));
+    res.json(negotiatedErrorBody(403, "Forbidden", requestId), HTTP_FORBIDDEN);
     return;
   }
 
@@ -150,15 +148,11 @@ async function renderForbidden(req: Tina4Request, res: Tina4Response): Promise<v
   }
 
   if (html) {
-    res.raw.writeHead(HTTP_FORBIDDEN, { "Content-Type": "text/html; charset=utf-8" });
-    res.raw.end(html);
+    res.html(html, HTTP_FORBIDDEN);
     return;
   }
 
-  const body = negotiatedErrorBody(403, "Forbidden", requestId);
-  res.raw.statusCode = HTTP_FORBIDDEN;
-  res.raw.setHeader("Content-Type", "application/json");
-  res.raw.end(JSON.stringify(body));
+  res.json(negotiatedErrorBody(403, "Forbidden", requestId), HTTP_FORBIDDEN);
 }
 
 /**
@@ -191,7 +185,7 @@ async function interpretHookResult(
   }
   if (isResponse(result)) return [req, result, true];
   if (result === false) {
-    if (!res.raw.writableEnded && res.raw.statusCode === HTTP_OK) {
+    if (!isAnswered(res) && res.raw.statusCode === HTTP_OK) {
       await renderForbidden(req, res);
     }
     return [req, res, true];
@@ -234,7 +228,7 @@ async function middleware500(
   // unconditional {error:"Internal Server Error",status:500}. `req` is optional
   // only for backward safety; the runner always passes it, and with a raw
   // response available we negotiate.
-  if (req && res?.raw && typeof res.raw.writeHead === "function" && !res.raw.writableEnded) {
+  if (req && res?.raw && typeof res.raw.writeHead === "function" && !res.raw.headersSent) {
     await renderNegotiatedError(req, res, 500, "Internal Server Error");
     return res;
   }
@@ -408,7 +402,7 @@ export class MiddlewareRunner {
         // return-value contract keeps working. It cannot express a 3xx
         // redirect, which is exactly why a returned Response is the primary
         // rule above.
-        if (res.raw.statusCode >= 400 || res.raw.writableEnded) {
+        if (res.raw.statusCode >= 400 || isAnswered(res)) {
           return [req, res, false];
         }
       }

@@ -144,6 +144,11 @@ export class ObjectId {
     return this.toString();
   }
 
+  /** The response representation (ADR-0050): the 24-hex id, the same as toJSON. */
+  toResponseData(): string {
+    return this.toString();
+  }
+
   equals(other: unknown): boolean {
     return other instanceof ObjectId && other._bytes.equals(this._bytes);
   }

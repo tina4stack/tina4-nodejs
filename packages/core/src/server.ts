@@ -40,7 +40,10 @@ import {
   sessionAutoStart,
 } from "./dispatchPipeline.js";
 import { runWithFormTokenSession, currentFormTokenSessionId } from "./session.js";
-import { createResponse, setDefaultTemplatesDir, wantsJson, negotiatedErrorBody, renderNegotiatedError } from "./response.js";
+import {
+  createResponse, setDefaultTemplatesDir, wantsJson, negotiatedErrorBody, renderNegotiatedError,
+  isAnswered, commitResponse, responseTouches, markHandlerStart, resetResponse, selectNoContent,
+} from "./response.js";
 import { MiddlewareChain, MiddlewareRunner, cors, requestLogger, isMiddlewareClass, attachCsrfFromEnv, SecurityHeadersMiddleware } from "./middleware.js";
 import { tryServeStatic, staticLookupPath } from "./static.js";
 import { loadEnv, isTruthy } from "./dotenv.js";
@@ -1077,10 +1080,11 @@ async function runGlobalMiddlewarePass(
   if (middleware.length === 0) return false;
 
   const [, , proceed] = await MiddlewareRunner.runBefore(middleware as never, req, res);
-  if (proceed && !res.raw.writableEnded) return false;
+  if (proceed && !isAnswered(res)) return false;
 
+  // The response the before hook selected is committed by the dispatcher's
+  // finaliser once this returns, after these after hooks (ADR-0050).
   await MiddlewareRunner.runAfter(middleware as never, req, res);
-  if (!res.raw.writableEnded) res.raw.end();
   return true;
 }
 
@@ -1154,35 +1158,49 @@ async function invokeRouteHandler(
  * string, a Buffer - is left exactly as it was.
  */
 /**
- * Coerce a handler's RETURN value into a response (#289).
+ * Interpret a handler's RETURN value (#289, ADR-0050 automatic selection).
  *
- * Node's idiom is `res.json()` / `res.send()`, but a handler that `return`s a
- * dict / array / string without writing used to answer an empty 200 with no
- * error and no log line — the value was dropped. This mirrors the Python, PHP
- * and Ruby masters, which coerce a bare return: a non-null, non-undefined
- * return is run through the auto-detecting `response()` callable (`res` itself),
- * so `return { open: 3 }` serialises to JSON. It is skipped when the handler
- * already sent (a template render, `res.json()`, a stream) or returned nothing,
- * so an explicit `res.json(...)` is never double-sent.
+ *   a Response builder        used unchanged (the handler already selected)
+ *   nothing (undefined/null)  the response as the handler left it; a response
+ *                             the handler never touched becomes 204
+ *   anything else             automatic selection through the callable `res`:
+ *                             a map, list, model, result, boolean or number is
+ *                             strict JSON, a string text/plain (never sniffed),
+ *                             bytes octet-stream, and anything JSON cannot
+ *                             hold raises ResponseSerializationError -> 500
+ *
+ * Skipped when the handler wrote the raw transport itself or started a stream.
+ *
+ * @param touchesBefore the builder's mutation count when the handler started
  */
-function coerceHandlerResult(res: Tina4Response, result: unknown): void {
+function coerceHandlerResult(res: Tina4Response, result: unknown, touchesBefore: number): void {
   if (res.raw.writableEnded || res.raw.headersSent) return;
-  if (result === undefined || result === null) return;
-  if (result === (res as unknown)) return; // handler returned the response itself
+  if (result === undefined || result === null) {
+    // A forgotten `return` after res.json(...) must never drop the body.
+    if (!isAnswered(res) && responseTouches(res) === touchesBefore) selectNoContent(res);
+    return;
+  }
+  if (result === (res as unknown) || isResponseBuilder(result)) return;
   (res as unknown as (data: unknown) => void)(result);
+}
+
+/** A Tina4Response builder (callable, carrying the raw ServerResponse). */
+function isResponseBuilder(value: unknown): boolean {
+  return typeof value === "function" && typeof (value as { raw?: { end?: unknown } }).raw?.end === "function";
 }
 
 async function renderIfTemplateRoute(
   match: { template?: string },
   res: Tina4Response,
   result: unknown,
-): Promise<void> {
-  if (res.raw.writableEnded) return;
-  if (!match.template) return;
-  if (result === null || result === undefined) return;
-  if (typeof result !== "object" || Buffer.isBuffer(result)) return;
+): Promise<boolean> {
+  if (isAnswered(res)) return false;
+  if (!match.template) return false;
+  if (result === null || result === undefined) return false;
+  if (typeof result !== "object" || Buffer.isBuffer(result)) return false;
 
   await res.render(match.template, result as Record<string, unknown>);
+  return true;
 }
 
 /** State the matched-route pipeline needs. */
@@ -1255,13 +1273,16 @@ async function runMatchedRoute(ctx: MatchedRouteContext): Promise<void> {
   let handlerSkipped = false;
   if (match.middlewares && match.middlewares.length > 0) {
     const proceed = await runRouteMiddlewares(match.middlewares as never, req, res);
-    handlerSkipped = !proceed || res.raw.writableEnded;
+    handlerSkipped = !proceed || isAnswered(res);
   }
 
   if (!handlerSkipped) {
+    markHandlerStart(res);
+    const touchesBefore = responseTouches(res);
     const result = await invokeRouteHandler(match, req, res);
-    await renderIfTemplateRoute(match, res, result);
-    coerceHandlerResult(res, result);
+    // The template's HTML IS the representation of the returned data; the
+    // data is not selected again over it (helpers buffer, the last one wins).
+    if (!(await renderIfTemplateRoute(match, res, result))) coerceHandlerResult(res, result, touchesBefore);
   }
 
   // Global afterX hooks (logging / post-processing), over EVERY global
@@ -1295,14 +1316,14 @@ async function runMatchedRoute(ctx: MatchedRouteContext): Promise<void> {
   // No double-run: when the pre-match pass short-circuits, dispatch returns
   // before ever reaching this.
   //
-  // Header mutations here are no-ops once the response is flushed - Node sends
-  // headers with the body - so response headers belong in beforeX.
+  // The response is still a buffered builder here (ADR-0050): an after hook
+  // may change its status, fields or representation, and the dispatcher's
+  // finaliser commits it once these have unwound. Only a stream, which commits
+  // on its first chunk, is already on the wire.
   const afterMiddleware = [...ctx.allGlobalMiddleware, ...routeMiddlewareClasses];
   if (afterMiddleware.length > 0) {
     await MiddlewareRunner.runAfter(afterMiddleware as never, req, res);
   }
-
-  if (!res.raw.writableEnded) res.raw.end();
 }
 
 /** State the response-end wrappers need. */
@@ -1382,7 +1403,10 @@ function asHtmlString(chunk: unknown): string | null {
  * is the other half: do not TEXT-EDIT a body some earlier stage has encoded.
  */
 function isInjectableHtml(res: Tina4Response): boolean {
-  return isHtmlResponse(res) && !res.raw.getHeader("content-encoding");
+  // A file() or stream body goes out in chunks with its length from the
+  // opened file (ADR-0050): there is no whole body here to inject into.
+  const unbuffered = (res.raw as unknown as Record<symbol, boolean>)[Symbol.for("tina4.response.unbuffered")] === true;
+  return isHtmlResponse(res) && !res.raw.getHeader("content-encoding") && !unbuffered;
 }
 
 /**
@@ -1530,6 +1554,11 @@ async function renderDispatchError(
     return;
   }
 
+  // Nothing the handler selected survives the error (ADR-0050, RT-J08): its
+  // representation and the fields it set are discarded before the 500 is
+  // selected on the same builder, which the finaliser then commits once.
+  resetResponse(res);
+
   if (isDevMode() && err instanceof Error) {
     // OVERLAY-DEC-03: guard the dev-overlay render. This call site sits INSIDE the
     // dispatch catch, so if the overlay itself throws (a malformed frame, an
@@ -1538,9 +1567,7 @@ async function renderDispatchError(
     // bounded 500 — never a crash.
     try {
       const { renderErrorOverlay } = await import("./errorOverlay.js");
-      const overlayHtml = renderErrorOverlay(err, req);
-      res.raw.writeHead(500, { "Content-Type": "text/html; charset=utf-8" });
-      res.raw.end(overlayHtml);
+      res.html(renderErrorOverlay(err, req), 500);
       return;
     } catch (overlayErr) {
       try {
@@ -1565,9 +1592,7 @@ async function renderDispatchError(
   // message is ALWAYS the generic "Internal Server Error" here - CWE-209 -
   // never the real exception (same guarantee as error_message='' below).
   if (wantsJson(req)) {
-    const body = negotiatedErrorBody(500, "Internal Server Error", requestId);
-    res.raw.writeHead(500, { "Content-Type": "application/json" });
-    res.raw.end(JSON.stringify(body));
+    res.json(negotiatedErrorBody(500, "Internal Server Error", requestId), 500);
     return;
   }
 
@@ -1577,10 +1602,9 @@ async function renderDispatchError(
     path: req.path,
   }, templatesDir);
   if (html500) {
-    res.raw.writeHead(500, { "Content-Type": "text/html; charset=utf-8" });
-    res.raw.end(html500);
+    res.html(html500, 500);
   } else {
-    res(negotiatedErrorBody(500, "Internal Server Error", requestId), 500);
+    res.json(negotiatedErrorBody(500, "Internal Server Error", requestId), 500);
   }
 }
 
@@ -1646,8 +1670,7 @@ function serveTemplateFallback(ctx: FallbackContext): boolean {
   const html = ctx.frondEngine
     ? ctx.frondEngine.render(tplFile, {})
     : readFileSync(resolve(ctx.templatesDir, tplFile), "utf-8");
-  ctx.res.raw.writeHead(200, undefined, { "Content-Type": "text/html; charset=utf-8" });
-  ctx.res.raw.end(html);
+  ctx.res.html(html);
   return true;
 }
 
@@ -1662,8 +1685,7 @@ function serveLandingPage(ctx: FallbackContext): boolean {
   if ((ctx.req.method ?? "GET") !== "GET") return false;
   if (ctx.pathname !== "/" || !isDevMode()) return false;
 
-  ctx.res.raw.writeHead(200, undefined, { "Content-Type": "text/html; charset=utf-8" });
-  ctx.res.raw.end(renderLandingPage(ctx.port));
+  ctx.res.html(renderLandingPage(ctx.port));
   return true;
 }
 
@@ -1681,25 +1703,19 @@ function serveMethodNotAllowed(ctx: FallbackContext): boolean {
   const allowHeader = allowedMethods.join(", ");
   const requestMethod = (ctx.req.method ?? "GET").toUpperCase();
 
+  ctx.res.header("Allow", allowHeader);
   if (requestMethod === "OPTIONS") {
-    ctx.res.raw.writeHead(204, undefined, { Allow: allowHeader, "Content-Length": "0" });
-    ctx.res.raw.end();
+    ctx.res.send(null, 204);
     return true;
   }
 
-  const body = JSON.stringify({
+  ctx.res.json({
     error: "Method Not Allowed",
     path: ctx.pathname,
     method: requestMethod,
     allow: allowedMethods,
     statusCode: 405,
-  });
-  ctx.res.raw.writeHead(405, httpReason(405), {
-    Allow: allowHeader,
-    "Content-Type": "application/json",
-    "Content-Length": String(Buffer.byteLength(body)),
-  });
-  ctx.res.raw.end(body);
+  }, 405);
   return true;
 }
 
@@ -1736,18 +1752,15 @@ async function serveNotFound(ctx: FallbackContext): Promise<boolean> {
   // ERR-DEC-02: a JSON API client gets the JSON error body directly - no
   // need to even try the HTML template.
   if (wantsJson(ctx.req)) {
-    const body = negotiatedErrorBody(404, "Not Found", requestId);
-    ctx.res.raw.writeHead(404, httpReason(404), { "Content-Type": "application/json" });
-    ctx.res.raw.end(JSON.stringify(body));
+    ctx.res.json(negotiatedErrorBody(404, "Not Found", requestId), 404);
     return true;
   }
 
   const html404 = await renderErrorPage(404, { path: ctx.pathname, request_id: requestId }, ctx.templatesDir);
   if (html404) {
-    ctx.res.raw.writeHead(404, httpReason(404), { "Content-Type": "text/html; charset=utf-8" });
-    ctx.res.raw.end(html404);
+    ctx.res.html(html404, 404);
   } else {
-    ctx.res(negotiatedErrorBody(404, `No route found for ${ctx.req.method} ${ctx.pathname}`, requestId), 404);
+    ctx.res.json(negotiatedErrorBody(404, `No route found for ${ctx.req.method} ${ctx.pathname}`, requestId), 404);
   }
   return true;
 }
@@ -1881,7 +1894,7 @@ async function dispatchInner(
 
     // Run middleware chain
     await ctx.middleware.run(req, res);
-    if (res.raw.writableEnded) return;
+    if (isAnswered(res)) return;
 
     // Parse request body.
     //
@@ -1990,6 +2003,24 @@ async function dispatchInner(
     }
   } catch (err) {
     await renderDispatchError(err, req, res, ctx.templatesDir);
+  } finally {
+    await finaliseResponse(res);
+  }
+}
+
+/**
+ * FEATURE 31 FINALISER (ADR-0050): every dispatch path only selects state on
+ * the builder; this is the one commit, after the after-hooks unwound. It is a
+ * no-op for a response a stage wrote raw or a stream that committed on its
+ * first chunk. A commit that fails (a file read error mid-stream is handled
+ * inside) is logged and the connection dropped: the head may be gone already.
+ */
+async function finaliseResponse(res: Tina4Response): Promise<void> {
+  try {
+    await commitResponse(res);
+  } catch (commitErr) {
+    Log.error(`Response commit failed: ${commitErr instanceof Error ? `${commitErr.name}: ${commitErr.message}` : String(commitErr)}`);
+    if (!res.raw.writableEnded) res.raw.destroy();
   }
 }
 

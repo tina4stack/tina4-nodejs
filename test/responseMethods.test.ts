@@ -7,11 +7,12 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 */
 
 /**
- * Unit tests for additional Response methods: file(), render(), status().json() chaining.
+ * Response methods over a real socket: file(), render(), status().json() chaining.
  * Run with: npx tsx test/responseMethods.test.ts
  */
-import { createResponse } from "../packages/core/src/index.ts";
-import type { ServerResponse } from "node:http";
+import { createResponse, commitResponse } from "../packages/core/src/index.ts";
+import type { Tina4Response } from "../packages/core/src/types.ts";
+import http from "node:http";
 import { writeFileSync, mkdirSync, rmSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { exitOnceDrained } from "../packages/core/src/server.ts";
@@ -29,40 +30,32 @@ function assert(name: string, condition: boolean, detail = "") {
   }
 }
 
-/** Create a mock ServerResponse that tracks calls. */
-function mockServerResponse(): {
-  res: ServerResponse;
-  ended: { data: string | Buffer; statusCode: number; headers: Record<string, string | string[]>; writableEnded: boolean };
-} {
-  const state = {
-    data: "" as string | Buffer,
-    statusCode: 200,
-    headers: {} as Record<string, string | string[]>,
-    writableEnded: false,
-  };
+type Exchanged = { statusCode: number; headers: http.IncomingHttpHeaders; data: string };
 
-  const res = {
-    statusCode: 200,
-    writableEnded: false,
-    setHeader(name: string, value: string | string[]) {
-      state.headers[name.toLowerCase()] = value;
-    },
-    getHeader(name: string) {
-      return state.headers[name.toLowerCase()];
-    },
-    end(data?: unknown) {
-      if (Buffer.isBuffer(data)) {
-        state.data = data;
-      } else {
-        state.data = data == null ? "" : String(data);
-      }
-      state.statusCode = (res as any).statusCode;
-      state.writableEnded = true;
-      (res as any).writableEnded = true;
-    },
-  } as unknown as ServerResponse;
-
-  return { res, ended: state };
+/**
+ * Run a probe against the framework's own createResponse() over a REAL
+ * node:http ServerResponse, commit it the way the dispatcher does (one commit
+ * after the handler, ADR-0050), and return what a real client received.
+ */
+async function exchange(probe: (response: Tina4Response) => unknown): Promise<Exchanged> {
+  const server = http.createServer(async (_req, res) => {
+    const response = createResponse(res);
+    await probe(response);
+    await commitResponse(response);
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as { port: number };
+  try {
+    return await new Promise<Exchanged>((resolve, reject) => {
+      http.get({ host: "127.0.0.1", port, path: "/" }, (resp) => {
+        const chunks: Buffer[] = [];
+        resp.on("data", (c: Buffer) => chunks.push(c));
+        resp.on("end", () => resolve({ statusCode: resp.statusCode ?? 0, headers: resp.headers, data: Buffer.concat(chunks).toString("utf8") }));
+      }).on("error", reject);
+    });
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
 }
 
 console.log("=== Response Methods Tests ===\n");
@@ -84,25 +77,19 @@ writeFileSync(pdfFile, "fake-pdf-content");
 console.log("--- res.file() ---");
 
 {
-  const { res, ended } = mockServerResponse();
-  const response = createResponse(res);
-  response.file(htmlFile);
-  assert("file() serves HTML with correct MIME", ended.headers["content-type"] === "text/html");
-  assert("file() sets Content-Length", ended.headers["content-length"] !== undefined);
-  assert("file() sends file content", Buffer.isBuffer(ended.data) ? ended.data.toString() === "<h1>Hello</h1>" : ended.data === "<h1>Hello</h1>");
+  const ended = await exchange((response) => response.file(htmlFile));
+  assert("file() serves HTML with the shared table's type", ended.headers["content-type"] === "text/html; charset=utf-8", String(ended.headers["content-type"]));
+  assert("file() sets Content-Length from the opened file", ended.headers["content-length"] === "14");
+  assert("file() sends file content", ended.data === "<h1>Hello</h1>");
 }
 
 {
-  const { res, ended } = mockServerResponse();
-  const response = createResponse(res);
-  response.file(jsonFile);
+  const ended = await exchange((response) => response.file(jsonFile));
   assert("file() serves JSON with correct MIME", ended.headers["content-type"] === "application/json");
 }
 
 {
-  const { res, ended } = mockServerResponse();
-  const response = createResponse(res);
-  response.file(pdfFile);
+  const ended = await exchange((response) => response.file(pdfFile));
   assert("file() serves PDF with correct MIME", ended.headers["content-type"] === "application/pdf");
 }
 
@@ -110,31 +97,25 @@ console.log("--- res.file() ---");
 console.log("\n--- res.file() 404 ---");
 
 {
-  const { res, ended } = mockServerResponse();
-  const response = createResponse(res);
-  response.file("/nonexistent/file.txt");
+  const ended = await exchange((response) => response.file("/nonexistent/file.txt"));
   assert("file() returns 404 for missing file", ended.statusCode === 404);
-  assert("file() sends 'File not found' message", String(ended.data).includes("File not found"));
+  assert("file() sends 'File not found' message", ended.data.includes("File not found"));
 }
 
 // --- res.file() with download sets Content-Disposition ---
 console.log("\n--- res.file() download ---");
 
 {
-  const { res, ended } = mockServerResponse();
-  const response = createResponse(res);
-  response.file(htmlFile, { download: true });
-  const disposition = ended.headers["content-disposition"] as string;
-  assert("file() with download sets Content-Disposition", disposition !== undefined);
+  const ended = await exchange((response) => response.file(htmlFile, { download: true }));
+  const disposition = String(ended.headers["content-disposition"]);
+  assert("file() with download sets Content-Disposition", ended.headers["content-disposition"] !== undefined);
   assert("file() Content-Disposition includes filename", disposition.includes("test.html"));
   assert("file() Content-Disposition is attachment", disposition.startsWith("attachment"));
 }
 
 // --- res.file() with custom contentType ---
 {
-  const { res, ended } = mockServerResponse();
-  const response = createResponse(res);
-  response.file(htmlFile, { contentType: "application/octet-stream" });
+  const ended = await exchange((response) => response.file(htmlFile, { contentType: "application/octet-stream" }));
   assert("file() respects custom contentType", ended.headers["content-type"] === "application/octet-stream");
 }
 
@@ -142,29 +123,24 @@ console.log("\n--- res.file() download ---");
 console.log("\n--- res.status() ---");
 
 {
-  const { res } = mockServerResponse();
-  const response = createResponse(res);
-  const result = response.status(404);
-  assert("status() sets status code", res.statusCode === 404);
-  assert("status() returns response for chaining", result === response);
+  let chained = false;
+  const ended = await exchange((response) => { chained = response.status(404) === response; });
+  assert("status() sets status code", ended.statusCode === 404);
+  assert("status() returns response for chaining", chained);
 }
 
 // --- res.status().json() chaining ---
 console.log("\n--- res.status().json() chaining ---");
 
 {
-  const { res, ended } = mockServerResponse();
-  const response = createResponse(res);
-  response.status(201).json({ created: true });
+  const ended = await exchange((response) => response.status(201).json({ created: true }));
   assert("status().json() chaining sets status", ended.statusCode === 201);
   assert("status().json() chaining sends JSON", ended.data === '{"created":true}');
   assert("status().json() chaining sets content-type", ended.headers["content-type"] === "application/json");
 }
 
 {
-  const { res, ended } = mockServerResponse();
-  const response = createResponse(res);
-  response.status(400).text("Bad request");
+  const ended = await exchange((response) => response.status(400).text("Bad request"));
   assert("status().text() chaining sets status", ended.statusCode === 400);
   assert("status().text() chaining sends text", ended.data === "Bad request");
 }
@@ -173,17 +149,14 @@ console.log("\n--- res.status().json() chaining ---");
 console.log("\n--- res.header() ---");
 
 {
-  const { res, ended } = mockServerResponse();
-  const response = createResponse(res);
-  const result = response.header("X-Custom", "value");
+  let chained = false;
+  const ended = await exchange((response) => { chained = response.header("X-Custom", "value") === response; });
   assert("header() sets custom header", ended.headers["x-custom"] === "value");
-  assert("header() returns response for chaining", result === response);
+  assert("header() returns response for chaining", chained);
 }
 
 {
-  const { res, ended } = mockServerResponse();
-  const response = createResponse(res);
-  response.header("X-Request-Id", "abc").header("X-Version", "1.0").json({ ok: true });
+  const ended = await exchange((response) => response.header("X-Request-Id", "abc").header("X-Version", "1.0").json({ ok: true }));
   assert("header() chaining sets multiple headers", ended.headers["x-request-id"] === "abc");
   assert("header() chaining sets second header", ended.headers["x-version"] === "1.0");
   assert("header() chain to json() works", ended.data === '{"ok":true}');
@@ -193,14 +166,15 @@ console.log("\n--- res.header() ---");
 console.log("\n--- res.cookie() with options ---");
 
 {
-  const { res, ended } = mockServerResponse();
-  const response = createResponse(res);
-  const result = response.cookie("session", "abc123", {
-    path: "/",
-    maxAge: 3600,
-    httpOnly: true,
-    secure: true,
-    sameSite: "Lax",
+  let chained = false;
+  const ended = await exchange((response) => {
+    chained = response.cookie("session", "abc123", {
+      path: "/",
+      maxAge: 3600,
+      httpOnly: true,
+      secure: true,
+      sameSite: "Lax",
+    }) === response;
   });
   const cookies = ended.headers["set-cookie"];
   const cookieStr = Array.isArray(cookies) ? cookies[0] : String(cookies);
@@ -211,26 +185,20 @@ console.log("\n--- res.cookie() with options ---");
   assert("cookie() includes HttpOnly", cookieStr.includes("HttpOnly"));
   assert("cookie() includes Secure", cookieStr.includes("Secure"));
   assert("cookie() includes SameSite", cookieStr.includes("SameSite=Lax"));
-  assert("cookie() returns response for chaining", result === response);
+  assert("cookie() returns response for chaining", chained);
 }
 
-// --- res.render() renders a template (graceful failure without Frond) ---
+// --- res.render() with a template that does not resolve ---
 console.log("\n--- res.render() ---");
 
 {
-  const { res, ended } = mockServerResponse();
-  const response = createResponse(res);
   // @tina4/frond IS installed (the built-in engine), but "test.twig" does not
   // resolve in the default templates dir, so Frond.render() throws
-  // "Template not found: ...". response.render() catches that and takes the
-  // 500 catch branch: statusCode 500 + json({error,statusCode,message}).
-  await response.render("test.twig", { name: "World" });
-
-  // Real status code from the catch branch.
+  // "Template not found: ...". response.render() catches that and answers
+  // 500 with json({error,statusCode,message}).
+  const ended = await exchange((response) => response.render("test.twig", { name: "World" }));
   assert("render() unresolvable template ends with status 500", ended.statusCode === 500);
-
-  // Real response body — the JSON envelope emitted by the catch branch.
-  const body = JSON.parse(String(ended.data)) as { error?: string; statusCode?: number; message?: string };
+  const body = JSON.parse(ended.data) as { error?: string; statusCode?: number; message?: string };
   assert("render() error body.error is 'Template engine error'", body.error === "Template engine error");
   assert("render() error body.statusCode is 500", body.statusCode === 500);
   assert(
@@ -238,7 +206,6 @@ console.log("\n--- res.render() ---");
     typeof body.message === "string" && body.message.includes("test.twig"),
     `message was: ${body.message}`,
   );
-  // The catch branch routes through response.json(), so content-type is JSON.
   assert("render() error sends application/json", String(ended.headers["content-type"]).includes("application/json"));
 }
 

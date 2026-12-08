@@ -45,6 +45,12 @@ import { setFormTokenSession } from "./session.js";
 import { Log } from "./logger.js";
 import { etagMatches } from "./etag.js";
 
+/** Set by response.ts on a file or stream body: it goes out in chunks, never buffered whole. */
+const UNBUFFERED_BODY = Symbol.for("tina4.response.unbuffered");
+
+/** RFC 9110: 204, 205 and 304 carry no content, so they carry no Content-Length either (ADR-0050). */
+const BODYLESS_STATUSES = new Set([204, 205, 304]);
+
 
 /**
  * The prologue, in order. Exported as DATA so the pipeline can be asserted and
@@ -257,7 +263,7 @@ function endBufferedResponse(
   if (applyResponseValidator(rawReq, rawRes, finalBody)) {
     return typeof realCb === "function" ? origEnd(realCb) : origEnd();
   }
-  if (!rawRes.headersSent && (rawRes.statusCode || 200) !== 304) {
+  if (!rawRes.headersSent && !BODYLESS_STATUSES.has(rawRes.statusCode || 200)) {
     rawRes.setHeader("Content-Length", finalBody.length);
   }
   return typeof realCb === "function" ? origEnd(finalBody, realCb) : origEnd(finalBody);
@@ -270,18 +276,22 @@ function endBufferedResponse(
  * `app()` dispatch — the ONE header-builder step every DYNAMIC response
  * funnels through.
  *
- * Node has no single "build the response, then send it" object the way
- * Python/PHP/Ruby do — every response.ts method (json/html/text/xml/send/
- * file/render) calls `res.end()` directly. So this intercepts `write`/`end`
- * on the raw `ServerResponse` and buffers the body until `end()` is finally
- * called, which is the only point a COMPLETE body — and therefore a
- * Content-Length, a gzip candidate, and an ETag — exists to compute.
+ * The response builder (response.ts) buffers its representation and the
+ * dispatcher's finaliser commits it with ONE `res.end(body)` (ADR-0050); a
+ * stage that writes the raw transport itself may still call write()/end().
+ * So this intercepts `write`/`end` on the raw `ServerResponse` and buffers the
+ * body until `end()` is finally called, which is the only point a COMPLETE
+ * body — and therefore a Content-Length, a gzip candidate, and an ETag —
+ * exists to compute.
  *
  * BYPASS: a response that has ALREADY sent its headers by the time
  * write()/end() is first called here (checked via `rawRes.headersSent`) is a
  * streaming response — `response.ts`'s `stream()` calls `res.raw.writeHead()`
  * up front, before any chunk — and is passed straight through unbuffered,
- * exactly like Python's "streaming responses bypass ETag/compression".
+ * exactly like Python's "streaming responses bypass ETag/compression". A
+ * file() body is marked UNBUFFERED_BODY and bypasses the same way: its
+ * Content-Length comes from the opened file and it streams in bounded chunks,
+ * so it is never gathered here.
  *
  * Installed in the PROLOGUE, right after `headStripIntercept`: since the LAST
  * installed wrapper runs FIRST when `end()` is finally called, and
@@ -315,7 +325,7 @@ export function compressionEtagIntercept(rawReq: IncomingMessage, rawRes: Server
   };
 
   rawRes.write = ((chunk?: any, encodingOrCb?: any, cb?: any): boolean => {
-    if (bypass || rawRes.headersSent) {
+    if (bypass || rawRes.headersSent || (rawRes as any)[UNBUFFERED_BODY] === true) {
       bypass = true;
       return origWrite(chunk, encodingOrCb, cb);
     }
@@ -327,7 +337,7 @@ export function compressionEtagIntercept(rawReq: IncomingMessage, rawRes: Server
   }) as typeof rawRes.write;
 
   rawRes.end = ((chunk?: any, encodingOrCb?: any, cb?: any): any => {
-    if (bypass || rawRes.headersSent) {
+    if (bypass || rawRes.headersSent || (rawRes as any)[UNBUFFERED_BODY] === true) {
       return origEnd(chunk, encodingOrCb, cb);
     }
 
@@ -410,46 +420,51 @@ export async function sessionAutoStart(
   // form_token() binds each token to this request's session (CSRF).
   setFormTokenSession(sess);
 
-  const origEnd = rawRes.end.bind(rawRes);
   // Finalise EXACTLY once. Under strict mode the save below re-throws, and the
   // dispatch catch renders its 500 by calling end() again - without this the
   // retry hits the still-dirty save, throws a second time out of the error
   // renderer, and the worker dies on the way to reporting the failure.
+  // A file() body and a stream send their head with the first chunk, before
+  // end(): node:http's implicit head goes through writeHead, so finalising
+  // there as well is what keeps their session cookie (ADR-0050).
   let finalised = false;
-  rawRes.end = function (...args: any[]) {
-    if (finalised) return origEnd(...args);
-    finalised = true;
+  for (const method of ["end", "writeHead"] as const) {
+    const original = (rawRes[method] as (...a: any[]) => any).bind(rawRes);
+    (rawRes as any)[method] = function (...args: any[]) {
+      if (finalised || rawRes.headersSent) return original(...args);
+      finalised = true;
 
-    // Same policy as the start side above: loud, then degrade. Session.save()
-    // already logs a backend write failure and returns false without throwing,
-    // so anything arriving here is a failure OUTSIDE that policy (a strict-mode
-    // re-throw, or the cookie/gc work below) and was previously unguarded - in
-    // res.end, where an uncaught throw is especially bad.
-    try {
-      sess.save();
-    } catch (err) {
-      Log.error(`Session could not be finalised for this response (${errorLabel(err)})`);
-      if (sessionStrictMode()) throw err;
-    }
+      // Same policy as the start side above: loud, then degrade. Session.save()
+      // already logs a backend write failure and returns false without throwing,
+      // so anything arriving here is a failure OUTSIDE that policy (a strict-mode
+      // re-throw, or the cookie/gc work below) and was previously unguarded - in
+      // res.end, where an uncaught throw is especially bad.
+      try {
+        sess.save();
+      } catch (err) {
+        Log.error(`Session could not be finalised for this response (${errorLabel(err)})`);
+        if (sessionStrictMode()) throw err;
+      }
 
-    // Probabilistic garbage collection (~1% of requests)
-    if (Math.floor(Math.random() * 100) === 0) {
-      try { sess.gc(); } catch { /* GC failure is non-critical */ }
-    }
+      // Probabilistic garbage collection (~1% of requests)
+      if (Math.floor(Math.random() * 100) === 0) {
+        try { sess.gc(); } catch { /* GC failure is non-critical */ }
+      }
 
-    const sessionCookie = sessionCookieToSend(sess, existingSid, rawReq, rawRes);
-    if (sessionCookie !== null) {
-      // appendHeader, not setHeader (feature 131 fix, found while proving
-      // TC-DEC-02): setHeader REPLACES any existing Set-Cookie value wholesale,
-      // so a route that had already called response.cookie() of its own — on
-      // the SAME request that also needs a fresh session cookie (first visit
-      // to any route, or a session id rotation) — had its own cookie(s)
-      // silently discarded, live server included, not just under TestClient.
-      // appendHeader adds to whatever is already there (promoting a scalar to
-      // an array, extending an existing array) and behaves exactly like
-      // setHeader when nothing is set yet, so the common case is unchanged.
-      rawRes.appendHeader("Set-Cookie", sessionCookie);
-    }
-    return origEnd(...args);
-  } as typeof rawRes.end;
+      const sessionCookie = sessionCookieToSend(sess, existingSid, rawReq, rawRes);
+      if (sessionCookie !== null) {
+        // appendHeader, not setHeader (feature 131 fix, found while proving
+        // TC-DEC-02): setHeader REPLACES any existing Set-Cookie value wholesale,
+        // so a route that had already called response.cookie() of its own — on
+        // the SAME request that also needs a fresh session cookie (first visit
+        // to any route, or a session id rotation) — had its own cookie(s)
+        // silently discarded, live server included, not just under TestClient.
+        // appendHeader adds to whatever is already there (promoting a scalar to
+        // an array, extending an existing array) and behaves exactly like
+        // setHeader when nothing is set yet, so the common case is unchanged.
+        rawRes.appendHeader("Set-Cookie", sessionCookie);
+      }
+      return original(...args);
+    };
+  }
 }

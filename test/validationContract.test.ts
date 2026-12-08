@@ -31,7 +31,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Validator, createResponse } from "../packages/core/src/index.ts";
+import { Validator, createResponse, commitResponse } from "../packages/core/src/index.ts";
 import type { Tina4Request, Tina4Response } from "../packages/core/src/index.ts";
 import {
   BaseModel, initDatabase, getAdapter, adapterExecute, adapterQuery, closeDatabase,
@@ -234,7 +234,7 @@ async function main(): Promise<void> {
       const response = createResponse(res);
       try { await handler(treq, response); }
       catch (err) { if (!res.writableEnded) { res.statusCode = 500; res.end(JSON.stringify({ error: "Unexpected test server error" })); } }
-      if (!res.writableEnded) res.end();
+      await commitResponse(response);
     });
     await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
     const addr = server.address() as { port: number };

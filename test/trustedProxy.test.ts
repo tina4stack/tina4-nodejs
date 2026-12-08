@@ -28,7 +28,7 @@ import {
   rateLimiter,
 } from "../packages/core/src/index.ts";
 import { createRequest } from "../packages/core/src/request.ts";
-import { createResponse } from "../packages/core/src/response.ts";
+import { createResponse, commitResponse } from "../packages/core/src/response.ts";
 import { freePort } from "./freePort.ts";
 import { exitOnceDrained } from "../packages/core/src/server.ts";
 
@@ -65,10 +65,11 @@ async function withLimitedServer(
   const port = await freePort();
   const limiter = rateLimiter({ limit, windowSeconds: 60 });
 
-  const server = http.createServer((raw, rawRes) => {
+  const server = http.createServer(async (raw, rawRes) => {
     const req = createRequest(raw);
     const res = createResponse(rawRes);
-    limiter(req, res, () => { res({ ok: true }, 200); });
+    await limiter(req, res, () => { res({ ok: true }, 200); });
+    await commitResponse(res);
   });
 
   await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));

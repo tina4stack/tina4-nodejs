@@ -48,7 +48,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import http from "node:http";
 import net from "node:net";
-import { createResponse } from "../packages/core/src/index.ts";
+import { createResponse, commitResponse } from "../packages/core/src/index.ts";
 import { createTina4HttpServer } from "../packages/core/src/transport.ts";
 
 import { TSX_CLI, moduleUrl, killProcessTree } from "./_portableSpawn.ts";
@@ -86,13 +86,15 @@ async function withResponse(
   probe: (response: ReturnType<typeof createResponse>) => void,
 ): Promise<{ thrown: (Error & { code?: string }) | null; status: number; headers: http.IncomingHttpHeaders }> {
   let thrown: (Error & { code?: string }) | null = null;
-  const server = http.createServer((_req, res) => {
+  const server = http.createServer(async (_req, res) => {
+    const response = createResponse(res);
     try {
-      probe(createResponse(res));
+      probe(response);
     } catch (err) {
       thrown = err as Error;
     }
-    if (!res.writableEnded) res.end();
+    // The dispatcher's one commit after the handler (ADR-0050).
+    await commitResponse(response);
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   const { port } = server.address() as net.AddressInfo;

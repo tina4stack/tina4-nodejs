@@ -119,25 +119,62 @@ export interface CookieOptions {
 }
 
 export interface Tina4ResponseMethods {
+  /** Strict JSON (ADR-0050). Raises ResponseSerializationError before anything changes. */
   json(data: unknown, status?: number): Tina4Response;
+  /** text/html; charset=utf-8. A string only: an object is a TypeError, never its string form. */
   html(content: string, status?: number): Tina4Response;
+  /** text/plain; charset=utf-8. A string only. */
   text(content: string, status?: number): Tina4Response;
+  /** application/xml; charset=utf-8. A string only. */
   xml(content: string, status?: number): Tina4Response;
+  /** Bytes unchanged, as the validated content type or application/octet-stream. */
+  binary(data: Uint8Array, status?: number, contentType?: string): Tina4Response;
+  /** Set the status: an integer 200 through 599, else RangeError. */
   status(code: number): Tina4Response;
+  /** Replace a header; names are case-insensitive. */
   header(name: string, value: string | number | readonly string[]): Tina4Response;
-  addHeader(name: string, value: string): void;
-  send(data: unknown, statusCode?: number, contentType?: string): Tina4Response;
+  /** Append a header value (the neutral add_header). */
+  addHeader(name: string, value: string): Tina4Response;
+  /** Automatic selection: the same table as a handler's return value. */
+  send(data?: unknown, statusCode?: number, contentType?: string): Tina4Response;
+  /** 301, 302 (default), 303, 307 or 308; no body, no Content-Type. */
   redirect(url: string, code?: number): Tina4Response;
   cookie(name: string, value: string, options?: CookieOptions): Tina4Response;
   clearCookie(name: string, options?: CookieOptions): Tina4Response;
-  file(path: string, options?: { download?: boolean; contentType?: string }): Tina4Response;
+  /**
+   * Serve a readable regular file, streamed at commit (ADR-0050): the six
+   * canonical arguments positionally, or as one options object.
+   */
+  file(
+    path: string,
+    status?: number | {
+      status?: number;
+      contentType?: string | null;
+      download?: boolean;
+      filename?: string | null;
+      root?: string | null;
+    },
+    contentType?: string | null,
+    download?: boolean,
+    filename?: string | null,
+    root?: string | null,
+  ): Tina4Response;
   error(code: string, message: string, status?: number): Tina4Response;
   render(template: string, data?: Record<string, unknown>, status?: number, templateDir?: string): Promise<Tina4Response>;
   /**
    * Stream response from an async generator (SSE or chunked). String chunks
    * are sent as UTF-8; Buffer / Uint8Array chunks are sent byte-for-byte.
+   * The one exception to the buffered builder: a stream commits on its first chunk.
    */
   stream(source: AsyncIterable<string | Uint8Array>, contentType?: string): Promise<Tina4Response>;
+  /** The status the builder holds. */
+  getStatus(): number;
+  /** One header the builder holds (case-insensitive name). */
+  getHeader(name: string): string | number | string[] | undefined;
+  /** Every header the builder holds, names lower-cased. */
+  getHeaders(): Record<string, string | number | string[] | undefined>;
+  /** The buffered body, or null when none is selected (or a file will be streamed). */
+  getBody(): Buffer | null;
   /** The underlying ServerResponse for advanced use */
   raw: ServerResponse;
   /**
@@ -151,12 +188,13 @@ export interface Tina4ResponseMethods {
 }
 
 /**
- * Tina4 Response — callable AND has methods.
+ * Tina4 Response — the request's one buffered builder, callable AND with
+ * methods. Nothing writes to the socket until the dispatcher commits it.
  *
- *   return response({ users: [] });                    // Auto-JSON
+ *   return response({ users: [] });                    // JSON
  *   return response({ ok: true }, HTTP_CREATED);       // JSON with status
- *   return response("<h1>Hi</h1>");                    // Auto-HTML
- *   return response("Not found", HTTP_NOT_FOUND);      // Plain text
+ *   return response.html("<h1>Hi</h1>");               // HTML is always explicit
+ *   return response("Not found", HTTP_NOT_FOUND);      // Plain text (a string is never sniffed)
  *   return response(data, HTTP_OK, APPLICATION_JSON);  // Explicit
  *   return response.json(data, 201);                   // Explicit method
  *   return response.redirect("/login");                // Special case

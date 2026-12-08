@@ -34,7 +34,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { realpathSync } from "node:fs";
-import { createResponse } from "../packages/core/src/response.ts";
+import { createResponse, commitResponse } from "../packages/core/src/response.ts";
 import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let pass = 0;
@@ -50,6 +50,13 @@ function assert(name: string, condition: boolean, detail = ""): void {
   }
 }
 
+/** A handler that answers with file() and commits once, as the dispatcher does (ADR-0050). */
+async function commitFile(res: http.ServerResponse, path: string, options?: { root?: string }): Promise<void> {
+  const response = createResponse(res);
+  response.file(path, options);
+  await commitResponse(response);
+}
+
 const root = realpathSync(mkdtempSync(join(tmpdir(), "tina4-trav-")));
 mkdirSync(join(root, "downloads"));
 writeFileSync(join(root, "downloads", "report.txt"), "PUBLIC REPORT\n");
@@ -60,7 +67,7 @@ process.chdir(root);
 // The vulnerable spelling: a user-supplied name concatenated onto a directory.
 const server = http.createServer((req, res) => {
   const name = new URL(req.url!, "http://x").searchParams.get("name") ?? "";
-  createResponse(res).file("downloads/" + name);
+  void commitFile(res, "downloads/" + name);
 });
 
 async function get(name: string): Promise<{ status: number; body: string }> {
@@ -87,7 +94,7 @@ assert("refuses a deep traversal chain", deep.status === 403, `got ${deep.status
 // catch this one. Containment applies ONLY when the caller declared a root, so
 // the root is what makes it 403. Served through its own server since the
 // handler above always prefixes "downloads/".
-const absServer = http.createServer((_req, res) => createResponse(res).file("/etc/passwd", { root }));
+const absServer = http.createServer((_req, res) => void commitFile(res, "/etc/passwd", { root }));
 await new Promise<void>((resolve) => absServer.listen(0, "127.0.0.1", resolve));
 const absPort = (absServer.address() as { port: number }).port;
 const abs = await fetch(`http://127.0.0.1:${absPort}/`);
@@ -104,7 +111,7 @@ const outsideFile = join(outsideDir, "outside.txt");
 writeFileSync(outsideFile, "OUTSIDE\n");
 const unrootedServer = http.createServer((req, res) => {
   const name = new URL(req.url!, "http://x").searchParams.get("name") ?? "";
-  createResponse(res).file(name);
+  void commitFile(res, name);
 });
 await new Promise<void>((resolve) => unrootedServer.listen(0, "127.0.0.1", resolve));
 const unrootedPort = (unrootedServer.address() as { port: number }).port;
@@ -122,7 +129,7 @@ rmSync(outsideDir, { recursive: true, force: true });
 // An explicit root wins over the working directory.
 const rootServer = http.createServer((req, res) => {
   const name = new URL(req.url!, "http://x").searchParams.get("name") ?? "";
-  createResponse(res).file(name, { root: join(root, "downloads") });
+  void commitFile(res, name, { root: join(root, "downloads") });
 });
 await new Promise<void>((resolve) => rootServer.listen(0, "127.0.0.1", resolve));
 const rootPort = (rootServer.address() as { port: number }).port;

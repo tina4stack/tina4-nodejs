@@ -19,7 +19,7 @@ import { QueryBuilder } from "./queryBuilder.js";
 import { resolveFieldColumn } from "./query.js";
 import { SQLiteAdapter } from "./adapters/sqlite.js";
 import { QueryCache, SQLTranslator } from "./sqlTranslator.js";
-import { Log } from "../../core/src/index.js";
+import { Log, toResponseJson } from "../../core/src/index.js";
 import type { DatabaseAdapter, FieldDefinition, RelationshipDefinition } from "./types.js";
 import { Point, DEFAULT_SRID, SpatialNotSupportedError } from "./point.js";
 
@@ -938,11 +938,22 @@ export class BaseModel {
   }
 
   /**
-   * Convert to JSON string.
+   * Convert to JSON string, through the same strict normaliser a response uses
+   * (ADR-0050): a Date is ISO 8601 with Z, bytes are base64, and a value JSON
+   * cannot hold raises ResponseSerializationError. So `return model` and
+   * `model.toJson()` give one answer.
    * @param include Optional relationship names to include.
    */
   toJson(include?: string[], case_: "camel" | "snake" = "camel"): string {
-    return JSON.stringify(this.toDict(include, case_));
+    return toResponseJson(this.toDict(include, case_));
+  }
+
+  /**
+   * The Tina4 response-data protocol (ADR-0050): what a response serialises
+   * when this model is returned, at any depth inside lists and maps.
+   */
+  toResponseData(): Record<string, unknown> {
+    return this.toDict();
   }
 
   /**

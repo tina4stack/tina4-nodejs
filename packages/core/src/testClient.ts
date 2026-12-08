@@ -274,9 +274,12 @@ export class TestClient {
     let ended = false;
     Object.defineProperty(rawRes, "writableEnded", { get: () => ended, configurable: true });
 
-    rawRes.write = ((chunk?: any, ..._args: any[]): boolean => {
-      if (ended) return true;
-      if (chunk != null) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
+    rawRes.write = ((chunk?: any, ...args: any[]): boolean => {
+      // Copied, as a socket copies into the kernel: a writer may reuse its
+      // buffer once the write's callback has run (file() streaming does).
+      if (!ended && chunk != null) chunks.push(Buffer.from(Buffer.isBuffer(chunk) ? chunk : String(chunk)));
+      const callback = args[args.length - 1];
+      if (typeof callback === "function") process.nextTick(callback);
       return true;
     }) as typeof rawRes.write;
 
