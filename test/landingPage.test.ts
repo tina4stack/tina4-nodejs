@@ -24,6 +24,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  *
  * Run with: npx tsx test/landingPage.test.ts
  */
+import { realResponse } from "./_realResponse.ts";
 import { mkdirSync, writeFileSync, rmSync, mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import http from "node:http";
@@ -57,24 +58,20 @@ function mockReq(url: string): Tina4Request {
   return { url } as unknown as Tina4Request;
 }
 
-function mockRes(): any {
-  const headers: Record<string, string | number> = {};
-  const state = { body: null as Buffer | string | null, ended: false, headers };
-  return {
-    raw: {
-      writableEnded: false,
-      setHeader(name: string, value: string | number) {
-        state.headers[name] = value;
-      },
-      end(data?: Buffer | string) {
-        state.body = data ?? null;
-        state.ended = true;
-      },
-    },
-    get headersRef() { return state.headers; },
-    get bodyRef() { return state.body; },
-    get endedRef() { return state.ended; },
-  };
+/**
+ * A real response builder (test/_realResponse.ts) with the readers these
+ * cases assert on: the headers it selected, its body, and whether a
+ * representation was selected at all (ADR-0050: nothing is written until the
+ * dispatch finaliser commits).
+ */
+function realRes(): any {
+  const res = realResponse() as any;
+  Object.defineProperties(res, {
+    headersRef: { get: () => new Proxy({}, { get: (_t, name) => (typeof name === "string" ? res.getHeader(name) : undefined) }) },
+    bodyRef: { get: () => res.getBody() },
+    endedRef: { get: () => res.getBody() !== null },
+  });
+  return res;
 }
 
 const TEST_DIR = mkdtempSync(join(tmpdir(), "tina4-landing-test-"));
@@ -233,7 +230,7 @@ console.log("\n--- C. src/public/index.html SPA auto-serve ---");
   writeFileSync(join(publicDir, "index.html"), "<!doctype html><h1>SPA</h1>");
 
   {
-    const res = mockRes();
+    const res = realRes();
     const served = tryServeStatic(publicDir, mockReq("/"), res);
     // Prove the SPA index file content was actually emitted, not just that
     // the call returned true: the bytes written to res must be the exact
@@ -250,7 +247,7 @@ console.log("\n--- C. src/public/index.html SPA auto-serve ---");
   mkdirSync(join(publicDir, "admin"), { recursive: true });
   writeFileSync(join(publicDir, "admin/index.html"), "admin");
   {
-    const res = mockRes();
+    const res = realRes();
     const served = tryServeStatic(publicDir, mockReq("/admin/"), res);
     // Prove the correct subdirectory index body was emitted: the bytes must be
     // exactly the "admin" content of src/public/admin/index.html, served as
@@ -266,7 +263,7 @@ console.log("\n--- C. src/public/index.html SPA auto-serve ---");
   // No index.html → returns false
   rmSync(join(publicDir, "index.html"));
   {
-    const res = mockRes();
+    const res = realRes();
     const served = tryServeStatic(publicDir, mockReq("/"), res);
     assert("no index.html → tryServeStatic returns false", served === false);
   }

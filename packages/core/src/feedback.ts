@@ -243,12 +243,10 @@ export const handleFeedbackWidgetJs: RouteHandler = (_req, res) => {
   } else {
     body = "console.warn('tina4-feedback-widget bundle not built yet');";
   }
-  res.raw.writeHead(200, {
-    "Content-Type": "application/javascript; charset=utf-8",
-    "Cache-Control": "no-cache, must-revalidate",
-    Pragma: "no-cache",
-  });
-  res.raw.end(body);
+  res
+    .header("Cache-Control", "no-cache, must-revalidate")
+    .header("Pragma", "no-cache")
+    .binary(typeof body === "string" ? Buffer.from(body, "utf8") : body, 200, "application/javascript; charset=utf-8");
 };
 
 /**

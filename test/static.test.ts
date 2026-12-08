@@ -10,8 +10,9 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  * Unit tests for static file serving (packages/core/src/static.ts).
  * Run with: npx tsx test/static.test.ts
  */
+import { realResponse } from "./_realResponse.ts";
 import { join, resolve } from "node:path";
-import { mkdtempSync, existsSync } from "node:fs";
+import { mkdtempSync, existsSync, statSync } from "node:fs";
 import { tryServeStatic } from "../packages/core/src/static.ts";
 import type { Tina4Request, Tina4Response } from "../packages/core/src/types.ts";
 
@@ -36,28 +37,20 @@ function mockReq(url: string): Tina4Request {
   return { url } as unknown as Tina4Request;
 }
 
-/** Build a minimal mock Tina4Response that captures headers and body. */
-function mockRes(): any {
-  const headers: Record<string, string | number> = {};
-  const state = { body: null as Buffer | string | null, ended: false, headers };
-  return {
-    headers,
-    body: null,
-    ended: false,
-    raw: {
-      writableEnded: false,
-      setHeader(name: string, value: string | number) {
-        state.headers[name] = value;
-      },
-      end(data?: Buffer | string) {
-        state.body = data ?? null;
-        state.ended = true;
-      },
-    },
-    get headersRef() { return state.headers; },
-    get bodyRef() { return state.body; },
-    get endedRef() { return state.ended; },
-  };
+/**
+ * A real response builder (test/_realResponse.ts) with the readers these
+ * cases assert on: the headers it selected, its body, and whether a
+ * representation was selected at all (ADR-0050: nothing is written until the
+ * dispatch finaliser commits).
+ */
+function realRes(): any {
+  const res = realResponse() as any;
+  Object.defineProperties(res, {
+    headersRef: { get: () => new Proxy({}, { get: (_t, name) => (typeof name === "string" ? res.getHeader(name) : undefined) }) },
+    bodyRef: { get: () => res.getBody() },
+    endedRef: { get: () => res.getBody() !== null },
+  });
+  return res;
 }
 
 console.log("=== Static File Serving Tests ===\n");
@@ -66,41 +59,41 @@ console.log("=== Static File Serving Tests ===\n");
 console.log("--- MIME types ---");
 
 {
-  const res = mockRes();
+  const res = realRes();
   const served = tryServeStatic(corePublicDir, mockReq("/css/tina4.min.css"), res);
   assert("serves .css with text/css", served === true);
   assert("CSS content-type header", String(res.headersRef["Content-Type"]).includes("text/css"));
 }
 
 {
-  const res = mockRes();
+  const res = realRes();
   const served = tryServeStatic(corePublicDir, mockReq("/js/tina4.min.js"), res);
   assert("serves .js with application/javascript", served === true);
   assert("JS content-type header", String(res.headersRef["Content-Type"]).includes("application/javascript"));
 }
 
 {
-  const res = mockRes();
+  const res = realRes();
   const served = tryServeStatic(corePublicDir, mockReq("/nonexistent.html"), res);
   assert("returns false for missing .html", served === false);
 }
 
 {
-  const res = mockRes();
+  const res = realRes();
   const served = tryServeStatic(corePublicDir, mockReq("/nonexistent.json"), res);
   assert("returns false for missing .json", served === false);
 }
 
 {
   for (const ext of [".png", ".jpg", ".svg"]) {
-    const res = mockRes();
+    const res = realRes();
     const served = tryServeStatic(corePublicDir, mockReq(`/img/test${ext}`), res);
     assert(`returns false for missing ${ext}`, served === false);
   }
 }
 
 {
-  const res = mockRes();
+  const res = realRes();
   const served = tryServeStatic(corePublicDir, mockReq("/fonts/test.woff2"), res);
   assert("returns false for missing .woff2", served === false);
 }
@@ -110,7 +103,7 @@ console.log("\n--- Framework public files ---");
 
 {
   assert("tina4.min.css exists", existsSync(join(corePublicDir, "css/tina4.min.css")));
-  const res = mockRes();
+  const res = realRes();
   const served = tryServeStatic(corePublicDir, mockReq("/css/tina4.min.css"), res);
   assert("tina4.min.css is servable", served === true);
   assert("tina4.min.css has Content-Length", res.headersRef["Content-Length"] > 0);
@@ -118,21 +111,21 @@ console.log("\n--- Framework public files ---");
 
 {
   assert("tina4.min.js exists", existsSync(join(corePublicDir, "js/tina4.min.js")));
-  const res = mockRes();
+  const res = realRes();
   const served = tryServeStatic(corePublicDir, mockReq("/js/tina4.min.js"), res);
   assert("tina4.min.js is servable", served === true);
 }
 
 {
   assert("frond.min.js exists", existsSync(join(corePublicDir, "js/frond.min.js")));
-  const res = mockRes();
+  const res = realRes();
   const served = tryServeStatic(corePublicDir, mockReq("/js/frond.min.js"), res);
   assert("frond.min.js is servable", served === true);
 }
 
 {
   assert("tina4js.min.js exists", existsSync(join(corePublicDir, "js/tina4js.min.js")));
-  const res = mockRes();
+  const res = realRes();
   const served = tryServeStatic(corePublicDir, mockReq("/js/tina4js.min.js"), res);
   assert("tina4js.min.js is servable", served === true);
 }
@@ -141,13 +134,13 @@ console.log("\n--- Framework public files ---");
 console.log("\n--- Directory traversal prevention ---");
 
 {
-  const res = mockRes();
+  const res = realRes();
   const served = tryServeStatic(corePublicDir, mockReq("/../package.json"), res);
   assert("rejects path traversal with ..", served === false);
 }
 
 {
-  const res = mockRes();
+  const res = realRes();
   const served = tryServeStatic(corePublicDir, mockReq("/%2e%2e/package.json"), res);
   assert("rejects encoded traversal %2e%2e", served === false);
 }
@@ -156,13 +149,13 @@ console.log("\n--- Directory traversal prevention ---");
 console.log("\n--- 404 for missing files ---");
 
 {
-  const res = mockRes();
+  const res = realRes();
   const served = tryServeStatic(corePublicDir, mockReq("/does-not-exist.txt"), res);
   assert("returns false for non-existent file", served === false);
 }
 
 {
-  const res = mockRes();
+  const res = realRes();
   const served = tryServeStatic(corePublicDir, mockReq("/a/b/c/d/e.js"), res);
   assert("returns false for non-existent nested path", served === false);
 }
@@ -171,20 +164,22 @@ console.log("\n--- 404 for missing files ---");
 console.log("\n--- Response headers ---");
 
 {
-  const res = mockRes();
+  const res = realRes();
   tryServeStatic(corePublicDir, mockReq("/css/tina4.min.css"), res);
   assert("sets Content-Length header", res.headersRef["Content-Length"] !== undefined);
-  assert("Content-Length is number", typeof res.headersRef["Content-Length"] === "number");
+  assert("Content-Length is the file's byte length",
+    Number(res.headersRef["Content-Length"]) === statSync(join(corePublicDir, "css/tina4.min.css")).size,
+    `content-length=${res.headersRef["Content-Length"]}`);
 }
 
 {
-  const res = mockRes();
+  const res = realRes();
   tryServeStatic(corePublicDir, mockReq("/js/tina4.min.js"), res);
   assert("sets Content-Type header", res.headersRef["Content-Type"] !== undefined);
 }
 
 {
-  const res = mockRes();
+  const res = realRes();
   const served = tryServeStatic(corePublicDir, mockReq("/css/tina4.min.css?v=123"), res);
   assert("strips query strings", served === true);
 }
@@ -211,42 +206,42 @@ writeFileSync(join(customDir, "app.js"), "console.log('hello');");
 writeFileSync(join(customDir, "readme.txt"), "Hello world");
 
 {
-  const res = mockRes();
+  const res = realRes();
   const served = tryServeStatic(customDir, mockReq("/index.html"), res);
   assert("serves custom index.html", served === true);
   assert("HTML content-type", String(res.headersRef["Content-Type"]).includes("text/html"));
 }
 
 {
-  const res = mockRes();
+  const res = realRes();
   const served = tryServeStatic(customDir, mockReq("/data/config.json"), res);
   assert("serves nested JSON file", served === true);
   assert("JSON content-type", String(res.headersRef["Content-Type"]).includes("application/json"));
 }
 
 {
-  const res = mockRes();
+  const res = realRes();
   const served = tryServeStatic(customDir, mockReq("/images/logo.png"), res);
   assert("serves PNG image", served === true);
   assert("PNG content-type", String(res.headersRef["Content-Type"]).includes("image/png"));
 }
 
 {
-  const res = mockRes();
+  const res = realRes();
   const served = tryServeStatic(customDir, mockReq("/style.css"), res);
   assert("serves CSS file", served === true);
   assert("CSS content-type", String(res.headersRef["Content-Type"]).includes("text/css"));
 }
 
 {
-  const res = mockRes();
+  const res = realRes();
   const served = tryServeStatic(customDir, mockReq("/app.js"), res);
   assert("serves JS file", served === true);
   assert("JS content-type", String(res.headersRef["Content-Type"]).includes("application/javascript"));
 }
 
 {
-  const res = mockRes();
+  const res = realRes();
   const served = tryServeStatic(customDir, mockReq("/readme.txt"), res);
   assert("serves TXT file", served === true);
   assert("TXT content-type", String(res.headersRef["Content-Type"]).includes("text/plain"));
@@ -256,7 +251,7 @@ writeFileSync(join(customDir, "readme.txt"), "Hello world");
 console.log("\n--- Directory index.html ---");
 
 {
-  const res = mockRes();
+  const res = realRes();
   const served = tryServeStatic(customDir, mockReq("/"), res);
   assert("serves index.html for root /", served === true);
 }
@@ -265,19 +260,19 @@ console.log("\n--- Directory index.html ---");
 console.log("\n--- Security Edge Cases ---");
 
 {
-  const res = mockRes();
+  const res = realRes();
   const served = tryServeStatic(customDir, mockReq("/../../etc/passwd"), res);
   assert("blocks deep traversal", served === false);
 }
 
 {
-  const res = mockRes();
+  const res = realRes();
   const served = tryServeStatic(customDir, mockReq("/.hidden"), res);
   assert("returns false for nonexistent hidden file", served === false);
 }
 
 {
-  const res = mockRes();
+  const res = realRes();
   const served = tryServeStatic(customDir, mockReq("/"), res);
   assert("root serves index.html", served === true);
   assert("root Content-Type is HTML", String(res.headersRef["Content-Type"]).includes("text/html"));
@@ -287,13 +282,13 @@ console.log("\n--- Security Edge Cases ---");
 console.log("\n--- Content-Length Accuracy ---");
 
 {
-  const res = mockRes();
+  const res = realRes();
   tryServeStatic(customDir, mockReq("/readme.txt"), res);
   assert("Content-Length matches file size", res.headersRef["Content-Length"] === 11); // "Hello world" = 11 bytes
 }
 
 {
-  const res = mockRes();
+  const res = realRes();
   tryServeStatic(customDir, mockReq("/style.css"), res);
   // "body { color: red; }" is 20 bytes
   assert("CSS Content-Length is correct", res.headersRef["Content-Length"] === 20);
@@ -316,7 +311,7 @@ writeFileSync(join(c41, "outside-secret.txt"), "SUPER SECRET");
 if (SYMLINKS_PERMITTED) symlinkSync(join(c41, "outside-secret.txt"), join(c41Pub, "leak.txt"));
 
 {
-  const res = mockRes();
+  const res = realRes();
   const served = tryServeStatic(c41Pub, mockReq("/css/app.css"), res);
   assert(
     "a legit asset is served with its content type",
@@ -326,13 +321,13 @@ if (SYMLINKS_PERMITTED) symlinkSync(join(c41, "outside-secret.txt"), join(c41Pub
 }
 
 {
-  const res = mockRes();
+  const res = realRes();
   const served = tryServeStatic(c41Pub, mockReq("/css/../../outside-secret.txt"), res);
   assert("a dot dot traversal path is refused", served === false, `served=${served}`);
 }
 
 if (SYMLINKS_PERMITTED) {
-  const res = mockRes();
+  const res = realRes();
   const served = tryServeStatic(c41Pub, mockReq("/leak.txt"), res);
   assert(
     "a symlink escaping the public dir is refused",
@@ -344,13 +339,13 @@ if (SYMLINKS_PERMITTED) {
 }
 
 {
-  const res = mockRes();
+  const res = realRes();
   const served = tryServeStatic(c41Pub, mockReq("/.env"), res);
   assert("a dotenv file is refused", served === false, `served=${served}`);
 }
 
 {
-  const res = mockRes();
+  const res = realRes();
   const served = tryServeStatic(c41Pub, mockReq("/.git/config"), res);
   assert("a dotgit file is refused", served === false, `served=${served}`);
 }

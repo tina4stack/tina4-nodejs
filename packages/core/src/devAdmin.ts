@@ -25,7 +25,7 @@ import { execFileSyncAllowingBatch } from "./batchSpawn.js";
 import type { Router } from "./router.js";
 import type { RouteHandler, Tina4Request } from "./types.js";
 import { DevMailbox } from "./devMailbox.js";
-import { relayUpstreamResponse } from "./upstreamResponse.js";
+import { relayStatus, relayUpstreamResponse } from "./upstreamResponse.js";
 import { isTruthy } from "./dotenv.js";
 import { fullAnalysis, fileDetail, MetricsEngineError, metricsScanRoot } from "./metrics.js";
 import { registerFeedbackRoutes } from "./feedback.js";
@@ -912,8 +912,7 @@ export class DevAdmin {
 
 const handleDashboard: RouteHandler = (_req, res) => {
   const spa = '<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0"><title>Tina4 Dev Admin</title></head><body><div id="app" data-framework="nodejs" data-color="#22c55e"></div><script src="/__dev/js/tina4-dev-admin.min.js"></script></body></html>';
-  res.raw.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
-  res.raw.end(spa);
+  res.html(spa);
 };
 
 // Reload mtime counter — updated by POST /__dev/api/reload from Rust CLI
@@ -1722,32 +1721,40 @@ function buildSupervisorBody(method: string, body: unknown): string | undefined 
 }
 
 /**
- * Relay an upstream text/event-stream to the client chunk by chunk as it
- * arrives, always clearing the request timer and ending the response when the
- * stream finishes (or the upstream carried no body).
+ * The upstream body's chunks as they arrive. When the client goes away the
+ * response's stream pump closes this generator, and the upstream read is
+ * cancelled so its connection is released.
  */
-async function streamEventStream(res: any, upstream: Response, timer: ReturnType<typeof setTimeout>): Promise<void> {
-  res.raw.writeHead(upstream.status || 200, {
-    "Content-Type": upstream.headers.get("content-type") ?? "text/event-stream",
-    "Cache-Control": "no-cache",
-    Connection: "keep-alive",
-  });
-  if (typeof (res.raw as any).flushHeaders === "function") (res.raw as any).flushHeaders();
-  if (!upstream.body) {
-    res.raw.end();
-    clearTimeout(timer);
-    return;
-  }
+async function* upstreamChunks(upstream: Response): AsyncGenerator<Uint8Array> {
+  if (!upstream.body) return;
   const reader = upstream.body.getReader();
+  let finished = false;
   try {
-    while (true) {
+    for (;;) {
       const { done, value } = await reader.read();
-      if (done) break;
-      if (value) res.raw.write(Buffer.from(value));
+      if (done) {
+        finished = true;
+        return;
+      }
+      if (value) yield value;
     }
   } finally {
+    if (!finished) await reader.cancel().catch(() => undefined);
+  }
+}
+
+/**
+ * Relay an upstream text/event-stream to the client chunk by chunk as it
+ * arrives, through the builder's stream() (upstream status and Content-Type
+ * kept, client backpressure and disconnect honoured), always clearing the
+ * request timer when the stream finishes.
+ */
+async function streamEventStream(res: any, upstream: Response, timer: ReturnType<typeof setTimeout>): Promise<void> {
+  try {
+    res.status(relayStatus(upstream.status));
+    await res.stream(upstreamChunks(upstream), upstream.headers.get("content-type") ?? "text/event-stream");
+  } finally {
     clearTimeout(timer);
-    res.raw.end();
   }
 }
 
@@ -2560,7 +2567,7 @@ const handleFileRaw: RouteHandler = (req, res) => {
   }
   try {
     const buf = readDevFile(target);
-    if (buf === null) { res.raw.writeHead(404); res.raw.end("Not found"); return; }
+    if (buf === null) { res.text("Not found", 404); return; }
     const ext = target.slice(target.lastIndexOf(".") + 1).toLowerCase();
     const mime: Record<string, string> = {
       js: "application/javascript", ts: "text/plain", json: "application/json",
@@ -2568,11 +2575,9 @@ const handleFileRaw: RouteHandler = (req, res) => {
       png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif",
       md: "text/markdown", txt: "text/plain",
     };
-    res.raw.writeHead(200, { "Content-Type": mime[ext] || "application/octet-stream" });
-    res.raw.end(buf);
+    res.binary(buf, 200, mime[ext] || "application/octet-stream");
   } catch (e) {
-    res.raw.writeHead(500);
-    res.raw.end((e as Error).message);
+    res.text((e as Error).message, 500);
   }
 };
 
@@ -2797,7 +2802,9 @@ function applyMcpOutcome(
     res.send("", outcome.status);
     return;
   }
-  res.json(JSON.parse(outcome.body), outcome.status);
+  // The JSON-RPC text is already encoded: send its bytes, never a re-parse
+  // (a re-parse rounds integers past 2^53 and can fail strict JSON).
+  res(outcome.body, outcome.status, "application/json");
 }
 
 const handleMcpStreamable: RouteHandler = async (req, res) => {
@@ -3093,17 +3100,15 @@ const handleDevAdminJs: RouteHandler = async (_req, res) => {
   for (const jsPath of candidates) {
     if (existsSync(jsPath)) {
       try {
-        const content = readFileSync(jsPath, "utf-8");
-        res.raw.writeHead(200, { "Content-Type": "application/javascript; charset=utf-8", "Cache-Control": "no-cache" });
-        res.raw.end(content);
+        const content = readFileSync(jsPath);
+        res.header("Cache-Control", "no-cache").binary(content, 200, "application/javascript; charset=utf-8");
         return;
       } catch { /* try next */ }
     }
   }
 
   // File not found — no legacy fallback
-  res.raw.writeHead(404, { "Content-Type": "text/plain" });
-  res.raw.end("tina4-dev-admin.min.js not found");
+  res.text("tina4-dev-admin.min.js not found", 404);
 };
 
 // ---------------------------------------------------------------------------
@@ -3127,15 +3132,13 @@ const handleDevAdminSplit: RouteHandler = async (_req, res) => {
     if (existsSync(path)) {
       try {
         const content = readFileSync(path, "utf-8");
-        res.raw.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-cache" });
-        res.raw.end(content);
+        res.header("Cache-Control", "no-cache").html(content);
         return;
       } catch { /* try next */ }
     }
   }
 
-  res.raw.writeHead(404, { "Content-Type": "text/plain" });
-  res.raw.end("tina4-dev-admin-split.html not found");
+  res.text("tina4-dev-admin-split.html not found", 404);
 };
 
 // ---------------------------------------------------------------------------
@@ -3368,11 +3371,9 @@ export function toolbarJs(): string {
 const handleToolbarCss: RouteHandler = (_req, res) => {
   // text()+header rather than html() so the toolbar is never injected into its
   // own asset (parity with PHP's DevAdmin route registration).
-  res.raw.writeHead(200, { "Content-Type": "text/css; charset=utf-8", "Cache-Control": "no-cache" });
-  res.raw.end(toolbarCss());
+  res.header("Cache-Control", "no-cache").binary(Buffer.from(toolbarCss(), "utf8"), 200, "text/css; charset=utf-8");
 };
 
 const handleToolbarJs: RouteHandler = (_req, res) => {
-  res.raw.writeHead(200, { "Content-Type": "application/javascript; charset=utf-8", "Cache-Control": "no-cache" });
-  res.raw.end(toolbarJs());
+  res.header("Cache-Control", "no-cache").binary(Buffer.from(toolbarJs(), "utf8"), 200, "application/javascript; charset=utf-8");
 };

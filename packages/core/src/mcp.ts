@@ -713,7 +713,9 @@ export class McpServer {
     const apply = (response: Resp, outcome: { status: number; headers: Record<string, string>; body: string }) => {
       for (const [n, v] of Object.entries(outcome.headers)) response.addHeader?.(n, v);
       if (!outcome.body) return response("", outcome.status);
-      return response(JSON.parse(outcome.body), outcome.status);
+      // The JSON-RPC text is already encoded: send its bytes, never a re-parse
+      // (a re-parse rounds integers past 2^53 and can fail strict JSON).
+      return response(outcome.body, outcome.status, "application/json");
     };
 
     router

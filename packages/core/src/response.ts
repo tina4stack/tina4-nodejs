@@ -581,7 +581,8 @@ export function createResponse(res: ServerResponse): Tina4Response {
     touch();
     res.removeHeader("Content-Length");
     (res as unknown as Record<symbol, boolean>)[UNBUFFERED_BODY] = true;
-    res.writeHead(200, {
+    // A status chosen before stream() is kept, as for every other helper.
+    res.writeHead(state.statusChosen ? res.statusCode : 200, {
       "Content-Type": contentType,
       "Cache-Control": "no-cache",
       "Connection": "keep-alive",

@@ -1347,8 +1347,7 @@ interface ResponseWrapContext {
 function blockAiPortReload(res: Tina4Response, pathname: string, isAiPortRequest: boolean): boolean {
   if (!isAiPortRequest || pathname !== "/__dev_reload") return false;
 
-  res.raw.writeHead(404, { "Content-Type": "application/json" });
-  res.raw.end(JSON.stringify({ error: "Not available on AI port" }));
+  res.json({ error: "Not available on AI port" }, 404);
   return true;
 }
 
@@ -1924,11 +1923,9 @@ async function dispatchInner(
       }
       const status = (err as { statusCode?: number })?.statusCode;
       if (typeof status === "number" && status >= 400 && status < 500) {
-        if (!rawRes.writableEnded) {
-          rawRes.statusCode = status;
-          rawRes.setHeader("content-type", "application/json");
-          rawRes.end(JSON.stringify({ error: (err as Error).message }));
-        }
+        // A request the body parser refused: selected on the builder and
+        // committed by the finaliser like any other answer (ADR-0050).
+        res.json({ error: (err as Error).message }, status);
         return;
       }
       throw err;

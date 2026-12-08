@@ -15,6 +15,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  * Run with: npx tsx test/feedback.test.ts
  */
 
+import { realResponse } from "./_realResponse.ts";
 import {
   feedbackEnabled,
   feedbackWhitelist,
@@ -55,51 +56,31 @@ function mockReq(path = "/", headers: Record<string, string> = {}, body?: unknow
   } as unknown as Tina4Request;
 }
 
-function mockRes() {
-  let json: unknown = undefined;
-  let status: number | undefined = undefined;
-  let rawWriteHeadStatus: number | undefined = undefined;
-  let rawHeaders: Record<string, string | number | string[]> = {};
-  let rawBody: Buffer | undefined = undefined;
-  const chunks: Buffer[] = [];
+/**
+ * A real response builder (test/_realResponse.ts) and the readers these cases
+ * assert on. A handler only selects a representation (ADR-0050), so status,
+ * headers and body are read from the builder; `builder` is what the handler gets.
+ */
+function realRes() {
+  const builder = realResponse();
+  const selected = () => builder.getBody() !== null;
   return {
-    json(data: unknown, s?: number) {
-      json = data;
-      status = s;
+    builder,
+    get result(): unknown {
+      const body = builder.getBody();
+      return body === null ? undefined : JSON.parse(body.toString("utf-8"));
     },
-    html(_: unknown, s?: number) {
-      status = s;
+    get status(): number | undefined {
+      return selected() ? builder.getStatus() : undefined;
     },
-    raw: {
-      writeHead(code: number, h?: Record<string, string | number | string[]>) {
-        rawWriteHeadStatus = code;
-        if (h) rawHeaders = h;
-      },
-      end(buf?: Buffer | string) {
-        if (buf !== undefined) {
-          const b = Buffer.isBuffer(buf) ? buf : Buffer.from(String(buf));
-          chunks.push(b);
-          rawBody = b;
-        }
-      },
-      write(buf: Buffer | string) {
-        chunks.push(Buffer.isBuffer(buf) ? buf : Buffer.from(String(buf)));
-      },
+    get rawStatus(): number | undefined {
+      return selected() ? builder.getStatus() : undefined;
     },
-    get result() {
-      return json;
+    get rawHeaders(): Record<string, unknown> {
+      return builder.getHeaders();
     },
-    get status() {
-      return status;
-    },
-    get rawStatus() {
-      return rawWriteHeadStatus;
-    },
-    get rawHeaders() {
-      return rawHeaders;
-    },
-    get rawBody() {
-      return rawBody?.toString("utf-8") ?? "";
+    get rawBody(): string {
+      return builder.getBody()?.toString("utf-8") ?? "";
     },
   };
 }
@@ -230,8 +211,8 @@ await withEnv({
   TINA4_FEEDBACK_DEV_USER: undefined,
 }, async () => {
   _resetFeedbackRateLimit();
-  const res = mockRes();
-  await handleFeedbackTurn(mockReq("/__feedback/api/turn", {}, { message: "hi" }) as Tina4Request, res as any);
+  const res = realRes();
+  await handleFeedbackTurn(mockReq("/__feedback/api/turn", {}, { message: "hi" }) as Tina4Request, res.builder as any);
   assert("rejects non-whitelisted turn POST", res.status === 403);
 });
 
@@ -257,10 +238,10 @@ await withEnv({
     _resetFeedbackRateLimit();
     const statuses: Array<number | undefined> = [];
     for (let i = 0; i < 6; i++) {
-      const res = mockRes();
+      const res = realRes();
       await handleFeedbackTurn(
         mockReq("/__feedback/api/turn", {}, { message: `turn ${i}` }) as Tina4Request,
-        res as any,
+        res.builder as any,
       );
       statuses.push(res.status);
     }
@@ -304,7 +285,7 @@ await withEnv({
 
   try {
     _resetFeedbackRateLimit();
-    const res = mockRes();
+    const res = realRes();
     // Client attempts to spoof `sender` — handler must overwrite it.
     await handleFeedbackTurn(
       mockReq(
@@ -312,7 +293,7 @@ await withEnv({
         {},
         { message: "first thoughts", sender: "evil@attacker.io" },
       ) as Tina4Request,
-      res as any,
+      res.builder as any,
     );
 
     assert("outbound POST reached the stub", captured.length === 1);
@@ -336,8 +317,8 @@ console.log("\n--- GET /__feedback/widget.js ---");
 
 // 8. "serves widget.js with no-cache headers"
 {
-  const res = mockRes();
-  await handleFeedbackWidgetJs(mockReq("/__feedback/widget.js") as Tina4Request, res as any);
+  const res = realRes();
+  await handleFeedbackWidgetJs(mockReq("/__feedback/widget.js") as Tina4Request, res.builder as any);
   assert("returns 200", res.rawStatus === 200);
   const headers = res.rawHeaders as Record<string, string>;
   const cacheCtrl = String(headers["Cache-Control"] ?? headers["cache-control"] ?? "").toLowerCase();
