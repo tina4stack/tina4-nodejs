@@ -338,6 +338,20 @@ export class PayloadTooLargeError extends Error {
   }
 }
 
+/**
+ * The text of a JSON request body, as received, kept on the request under this
+ * internal key. JSON.parse rounds an integer past 2^53; a protocol that must
+ * echo a value back exactly (the JSON-RPC id the MCP routes answer with) reads
+ * it from here. Not part of the public request surface.
+ */
+export const RAW_JSON_BODY = Symbol.for("tina4.request.rawJsonBody");
+
+/** The JSON body text a request arrived with, or undefined when it was not JSON. */
+export function rawJsonBody(req: unknown): string | undefined {
+  const text = (req as Record<symbol, unknown> | null | undefined)?.[RAW_JSON_BODY];
+  return typeof text === "string" ? text : undefined;
+}
+
 async function parseBody(req: Tina4Request, routeLimit?: number): Promise<void> {
   const method = req.method?.toUpperCase();
   if (method === "GET" || method === "HEAD" || method === "OPTIONS") return;
@@ -400,6 +414,7 @@ async function parseBody(req: Tina4Request, routeLimit?: number): Promise<void> 
     }
   } else if (contentType.includes("application/json")) {
     const str = raw.toString("utf-8");
+    (req as unknown as Record<symbol, string>)[RAW_JSON_BODY] = str;
     try {
       const parsed = JSON.parse(str);
       // An escaped half of a surrogate pair (a high one with no low one after

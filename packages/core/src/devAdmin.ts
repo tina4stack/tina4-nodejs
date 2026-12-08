@@ -39,6 +39,7 @@ import net from "node:net";
 // monorepo layout).
 import { TINA4_VERSION } from "./version.js";
 import { redactCredentials } from "./urlRedaction.js";
+import { rawJsonBody } from "./request.js";
 
 const cpuCount = osCpus().length;
 
@@ -2816,7 +2817,7 @@ const handleMcpStreamable: RouteHandler = async (req, res) => {
     const { getDefaultDevServer } = await import("./mcp.js");
     const server = getDefaultDevServer();
     const sessionId = req.header("mcp-session-id") ?? "";
-    applyMcpOutcome(res, await server.dispatchHttp(mcpNormalizeBody(req.body), sessionId));
+    applyMcpOutcome(res, await server.dispatchHttp(rawJsonBody(req) ?? mcpNormalizeBody(req.body), sessionId));
   } catch (e) {
     res.json({ error: (e as Error).message }, 500);
   }
@@ -2858,7 +2859,7 @@ const handleMcpLegacyMessage: RouteHandler = async (req, res) => {
     const { getDefaultDevServer } = await import("./mcp.js");
     const server = getDefaultDevServer();
     const sessionId = (req.query?.sessionId as string) || (req.header("mcp-session-id") ?? "");
-    applyMcpOutcome(res, await server.dispatchSseMessage(mcpNormalizeBody(req.body), sessionId));
+    applyMcpOutcome(res, await server.dispatchSseMessage(rawJsonBody(req) ?? mcpNormalizeBody(req.body), sessionId));
   } catch (e) {
     res.json({ error: (e as Error).message }, 500);
   }

@@ -31,6 +31,7 @@ import { createRequire } from "node:module";
 import { randomBytes } from "node:crypto";
 import { TINA4_VERSION } from "./version.js";
 import { redactCredentials } from "./urlRedaction.js";
+import { rawJsonBody } from "./request.js";
 
 // Synchronous CommonJS-style require that works under real ESM (where the
 // bare `require` global is undefined). Dev-tool handlers are synchronous, so
@@ -145,6 +146,28 @@ export function encodeNotification(method: string, params?: Record<string, unkno
   return JSON.stringify(msg);
 }
 
+type RawJson = (text: string) => unknown;
+
+/**
+ * Parse JSON-RPC text keeping a top-level integer id past 2^53 exactly: it is
+ * held as raw JSON (JSON.rawJSON), so the reply echoes the digits the client
+ * sent instead of the nearest double. A reviver sees every "id" key at any
+ * depth; only the message's own id (its holder is the parsed root) is kept.
+ */
+function parseRpcText(text: string): unknown {
+  const rawJSON = (JSON as unknown as { rawJSON?: RawJson }).rawJSON;
+  const exact = new Map<object, unknown>();
+  const parsed: unknown = JSON.parse(text, function (this: object, key: string, value: unknown, context?: { source?: string }) {
+    const source = context?.source;
+    if (key === "id" && rawJSON && typeof value === "number" && !Number.isSafeInteger(value) && source && /^-?\d+$/.test(source)) {
+      exact.set(this, rawJSON(source));
+    }
+    return value;
+  });
+  if (parsed !== null && typeof parsed === "object" && exact.has(parsed)) (parsed as Record<string, unknown>).id = exact.get(parsed);
+  return parsed;
+}
+
 export function decodeRequest(data: string | Record<string, unknown>): {
   method: string;
   params: Record<string, unknown>;
@@ -154,7 +177,7 @@ export function decodeRequest(data: string | Record<string, unknown>): {
 
   if (typeof data === "string") {
     try {
-      msg = JSON.parse(data) as Record<string, unknown>;
+      msg = parseRpcText(data) as Record<string, unknown>;
     } catch (e) {
       throw new Error(`Invalid JSON: ${(e as Error).message}`);
     }
@@ -721,7 +744,7 @@ export class McpServer {
     router
       .post(this.path, async (req: unknown, res: unknown) => {
         const request = req as { body: unknown; headers?: Record<string, string> };
-        return apply(res as Resp, await server.dispatchHttp(server._normalizeBody(request.body), session(request)));
+        return apply(res as Resp, await server.dispatchHttp(rawJsonBody(req) ?? server._normalizeBody(request.body), session(request)));
       })
       .noAuth();
 
@@ -729,7 +752,7 @@ export class McpServer {
       .post(`${this.path}/message`, async (req: unknown, res: unknown) => {
         const request = req as { body: unknown; headers?: Record<string, string>; query?: Record<string, string> };
         const sessionId = (request.query?.sessionId as string) || session(request);
-        return apply(res as Resp, await server.dispatchSseMessage(server._normalizeBody(request.body), sessionId));
+        return apply(res as Resp, await server.dispatchSseMessage(rawJsonBody(req) ?? server._normalizeBody(request.body), sessionId));
       })
       .noAuth();
 
