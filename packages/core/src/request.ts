@@ -125,19 +125,22 @@ function parseRequestTarget(target: string, proto: string, host: string): {
   return { pathname, search, searchParams: new URLSearchParams(search), fullUrl: `${base}${pathname}${search}` };
 }
 
-export function createRequest(req: IncomingMessage): Tina4Request {
-  const tReq = req as Tina4Request;
-  // Construction-only mutable view of the same object — the core wire-derived
-  // fields (path/queryString/url/ip/remoteIp/cookies/contentType/query) are
-  // `readonly` on Tina4Request itself; this alias is how THIS function is
-  // still allowed to set them exactly once, the same way PHP's constructor
-  // writes its own `readonly` properties.
-  const w = tReq as Writable<Tina4Request>;
-  // Wrap `req.headers` so mixed-case lookups work — Node's underlying object
-  // is already lower-cased, this just lets readers use any casing they like.
-  (tReq as unknown as { headers: IncomingHttpHeaders }).headers =
-    makeCaseInsensitiveHeaders(req.headers);
+/** The path, query and absolute URL of a request, read from its head. */
+interface RequestTarget {
+  /** The path as sent, still percent-encoded, without the query string. */
+  path: string;
+  queryString: string;
+  fullUrl: string;
+}
 
+/**
+ * Read a request's target from its head: the ONE place the path the router
+ * matches on is taken from the request line. createRequest() builds
+ * `req.rawPath` from it, and the transport reads it to find the route whose
+ * body limit applies before the body arrives (ADR-0121 s3), so the two can
+ * never name different routes.
+ */
+function requestTarget(req: IncomingMessage): RequestTarget {
   // Resolve scheme + host honouring proxy headers — parity with PHP/Python/Ruby.
   const trustedPeer = isTrustedProxy(req.socket?.remoteAddress ?? "");
   const xfProto = trustedPeer ? req.headers["x-forwarded-proto"] : undefined;
@@ -154,13 +157,45 @@ export function createRequest(req: IncomingMessage): Tina4Request {
   // (unauthenticated remote DoS — scanners send `//` routinely). Guard it: on a
   // parse failure, derive the path/query straight from the raw target so routing
   // proceeds to a normal 404 instead of taking the process down. (#33)
-  const query: Record<string, string> = {};
-  let path: string;
-  let queryString: string;
-  let fullUrl: string;
   try {
     const url = parseRequestTarget(req.url ?? "/", proto, host);
-    for (const [key, value] of url.searchParams) {
+    return { path: url.pathname, queryString: url.search.replace(/^\?/, ""), fullUrl: url.fullUrl };
+  } catch {
+    const rawTarget = req.url ?? "/";
+    const questionIdx = rawTarget.indexOf("?");
+    return {
+      path: questionIdx >= 0 ? rawTarget.slice(0, questionIdx) : rawTarget,
+      queryString: questionIdx >= 0 ? rawTarget.slice(questionIdx + 1) : "",
+      fullUrl: `${proto}://${host}${rawTarget}`,
+    };
+  }
+}
+
+/**
+ * The path a request will be routed on, as sent (still percent-encoded, no
+ * query string): the same value createRequest() stores as `req.rawPath`.
+ */
+export function requestRawPath(req: IncomingMessage): string {
+  return requestTarget(req).path;
+}
+
+export function createRequest(req: IncomingMessage): Tina4Request {
+  const tReq = req as Tina4Request;
+  // Construction-only mutable view of the same object — the core wire-derived
+  // fields (path/queryString/url/ip/remoteIp/cookies/contentType/query) are
+  // `readonly` on Tina4Request itself; this alias is how THIS function is
+  // still allowed to set them exactly once, the same way PHP's constructor
+  // writes its own `readonly` properties.
+  const w = tReq as Writable<Tina4Request>;
+  // Wrap `req.headers` so mixed-case lookups work — Node's underlying object
+  // is already lower-cased, this just lets readers use any casing they like.
+  (tReq as unknown as { headers: IncomingHttpHeaders }).headers =
+    makeCaseInsensitiveHeaders(req.headers);
+
+  const { path, queryString, fullUrl } = requestTarget(req);
+  const query: Record<string, string> = {};
+  try {
+    for (const [key, value] of new URLSearchParams(queryString)) {
       if (isUnsafeFieldName(key)) continue;
       // Reflect.set, not query[key]=value: the key is already filtered
       // (isUnsafeFieldName drops __proto__/constructor/prototype), and the
@@ -168,22 +203,7 @@ export function createRequest(req: IncomingMessage): Tina4Request {
       // (js/remote-property-injection).
       Reflect.set(query, key, value);
     }
-    path = url.pathname;
-    queryString = url.search.replace(/^\?/, "");
-    fullUrl = url.fullUrl;
-  } catch {
-    const rawTarget = req.url ?? "/";
-    const questionIdx = rawTarget.indexOf("?");
-    path = questionIdx >= 0 ? rawTarget.slice(0, questionIdx) : rawTarget;
-    queryString = questionIdx >= 0 ? rawTarget.slice(questionIdx + 1) : "";
-    try {
-      for (const [key, value] of new URLSearchParams(queryString)) {
-        if (isUnsafeFieldName(key)) continue;
-        Reflect.set(query, key, value);  // filtered key; reflective write (see above)
-      }
-    } catch { /* unparseable query — leave query empty, still route the path */ }
-    fullUrl = `${proto}://${host}${rawTarget}`;
-  }
+  } catch { /* unparseable query — leave query empty, still route the path */ }
 
   tReq.params = {};
   w.query = query;
@@ -239,8 +259,8 @@ export function createRequest(req: IncomingMessage): Tina4Request {
     return tReq.params[key] ?? tReq.query[key] ?? defaultValue;
   };
 
-  tReq.parseBody = function (): Promise<void> {
-    return parseBody(tReq);
+  tReq.parseBody = function (routeLimit?: number): Promise<void> {
+    return parseBody(tReq, routeLimit);
   };
 
   return tReq;
@@ -279,31 +299,56 @@ export function maxUploadSize(): number {
   return resolveLimit("TINA4_MAX_UPLOAD_SIZE", DEFAULT_MAX_UPLOAD_SIZE);
 }
 
-/** The one 413 wording (ADR-0068 section 4). */
-export function bodyTooLargeMessage(bytes: number | bigint | string, limit: number): string {
-  return `Request body (${bytes} bytes) exceeds TINA4_MAX_UPLOAD_SIZE (${limit} bytes)`;
+/** What a 413 names when the global cap refused the body. */
+export const GLOBAL_BODY_LIMIT = "TINA4_MAX_UPLOAD_SIZE";
+/** What a 413 names when the matched route's own cap refused it (ADR-0121 s5). */
+export const ROUTE_BODY_LIMIT = "the route's max_body_size";
+
+/** The cap a request body is held to, and the name its 413 gives it. */
+export interface BodyCap {
+  limit: number;
+  source: string;
 }
 
+/**
+ * The body cap for a request: the matched route's own `maxBodySize` when it
+ * sets one (ADR-0121), else TINA4_MAX_UPLOAD_SIZE (also for a path that
+ * matches no route).
+ */
+export function bodyCap(routeLimit: number | undefined): BodyCap {
+  return routeLimit === undefined
+    ? { limit: maxUploadSize(), source: GLOBAL_BODY_LIMIT }
+    : { limit: routeLimit, source: ROUTE_BODY_LIMIT };
+}
 
+/**
+ * The 413 wording (ADR-0068 section 4, ADR-0121 s5). It names the cap that
+ * refused the body: TINA4_MAX_UPLOAD_SIZE, or "the route's max_body_size" -
+ * written so in all four frameworks, as the contract's name for the setting.
+ */
+export function bodyTooLargeMessage(bytes: number | bigint | string, limit: number, source: string = GLOBAL_BODY_LIMIT): string {
+  return `Request body (${bytes} bytes) exceeds ${source} (${limit} bytes)`;
+}
 
 export class PayloadTooLargeError extends Error {
   public statusCode = 413;
-  constructor(actual: number, limit: number) {
-    super(bodyTooLargeMessage(actual, limit));
+  constructor(actual: number, limit: number, source: string = GLOBAL_BODY_LIMIT) {
+    super(bodyTooLargeMessage(actual, limit, source));
     this.name = "PayloadTooLargeError";
   }
 }
 
-async function parseBody(req: Tina4Request): Promise<void> {
+async function parseBody(req: Tina4Request, routeLimit?: number): Promise<void> {
   const method = req.method?.toUpperCase();
   if (method === "GET" || method === "HEAD" || method === "OPTIONS") return;
 
-  // Check content-length header against upload size limit before reading body
-  const uploadLimit = maxUploadSize();
+  // Check content-length header against the cap before reading the body: the
+  // route's own maxBodySize when it has one, else TINA4_MAX_UPLOAD_SIZE.
+  const { limit: uploadLimit, source } = bodyCap(routeLimit);
 
   const declaredLength = parseInt(req.headers["content-length"] ?? "0", 10);
   if (declaredLength > uploadLimit) {
-    throw new PayloadTooLargeError(declaredLength, uploadLimit);
+    throw new PayloadTooLargeError(declaredLength, uploadLimit, source);
   }
 
   const contentType = req.headers["content-type"] ?? "";
@@ -330,7 +375,7 @@ async function parseBody(req: Tina4Request): Promise<void> {
       if (received > uploadLimit) {
         refused = true;
         chunks.length = 0; // drop what we have; the request is dead
-        reject(new PayloadTooLargeError(received, uploadLimit));
+        reject(new PayloadTooLargeError(received, uploadLimit, source));
         return;
       }
       chunks.push(chunk);

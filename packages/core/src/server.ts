@@ -8,7 +8,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import { createServer, IncomingMessage, ServerResponse } from "node:http";
 import { trimSlashes } from "./slashTrim.js";
-import { createTina4HttpServer, guardUnsafeHeaders, sendTransportRejection } from "./transport.js";
+import { createTina4HttpServer, guardUnsafeHeaders, sendTransportRejection, type Tina4HttpServerOptions } from "./transport.js";
 import { randomBytes } from "node:crypto";
 import { resolve, dirname, join } from "node:path";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
@@ -1889,15 +1889,22 @@ async function dispatchInner(
     // server's. PayloadTooLargeError already carried `statusCode = 413` and
     // nothing read it, so an oversized upload answered 500 - which tells the
     // caller to retry the exact request that will fail again.
+    //
+    // The cap is the matched route's own maxBodySize when it sets one, else
+    // TINA4_MAX_UPLOAD_SIZE (ADR-0121), looked up with the method and raw path
+    // the route match below uses. The transport already refused a declared
+    // length over it on the head; this holds a chunked body to it as it
+    // arrives, and covers an in-process caller (TestClient) with no transport.
     try {
-      await req.parseBody();
+      await req.parseBody(ctx.router.bodyLimit(req.method ?? "GET", req.rawPath ?? req.path));
     } catch (err) {
       // The transport already answered (a 408 for a stalled body) and the
       // connection is going away: nothing left to say.
       if (rawRes.writableEnded) return;
-      // A body over TINA4_MAX_UPLOAD_SIZE is a transport rejection (ADR-0068
-      // section 4): exact body, security headers, and Connection: close, so
-      // node:http does not go on reading the rest of the upload.
+      // A body over its cap (TINA4_MAX_UPLOAD_SIZE or the route's own) is a
+      // transport rejection (ADR-0068 section 4): exact body, security
+      // headers, and Connection: close, so node:http does not go on reading
+      // the rest of the upload.
       if (err instanceof PayloadTooLargeError) {
         sendTransportRejection(rawRes, 413, err.message);
         return;
@@ -2075,6 +2082,7 @@ function startLoopbackSiblings(
   port: number,
   host: string,
   dispatch: (req: IncomingMessage, res: ServerResponse) => Promise<void>,
+  serverOptions: Tina4HttpServerOptions,
 ): Promise<ReturnType<typeof createServer>[]> {
   const siblingHosts = loopbackBindHosts(host);
   if (siblingHosts.length === 0) return Promise.resolve([]);
@@ -2083,7 +2091,7 @@ function startLoopbackSiblings(
     siblingHosts.map(
       (siblingHost) =>
         new Promise<ReturnType<typeof createServer> | null>((resolveSibling) => {
-          const sibling = createTina4HttpServer(dispatch);
+          const sibling = createTina4HttpServer(dispatch, serverOptions);
           let settled = false;
           sibling.on("error", (err: NodeJS.ErrnoException) => {
             const expected =
@@ -2424,7 +2432,13 @@ export async function startServer(config?: Tina4Config): Promise<{
   // dev; the stable AI port (port+1000, created below) suppresses reload/toolbar so an
   // AI tool can drive it without its own edits triggering refreshes. The tina4 client
   // posts /__dev/api/reload to the MAIN port. Matches Python (master).
-  const server = createTina4HttpServer(dispatch);
+  // Every listener below (this one, its loopback siblings, the AI port; a
+  // cluster worker runs this same path) finds a route's own body limit from
+  // the request head on THIS router, the one dispatch matches on (ADR-0121).
+  const serverOptions: Tina4HttpServerOptions = {
+    routeBodyLimit: (method, rawPath) => router.bodyLimit(method, rawPath),
+  };
+  const server = createTina4HttpServer(dispatch, serverOptions);
 
   // WebSocket upgrade handling on the MAIN port. Two responsibilities:
   //
@@ -2493,7 +2507,7 @@ export async function startServer(config?: Tina4Config): Promise<{
       // fails the primary startup (see startLoopbackSiblings). Parity with PHP
       // PR #206 / Python / Ruby. Awaited so it is settled before the caller's
       // promise resolves (a client can then rely on both families being up).
-      const siblingServers = await startLoopbackSiblings(port, host, dispatch);
+      const siblingServers = await startLoopbackSiblings(port, host, dispatch, serverOptions);
 
       // Raw TCP services start LATER, only after the SIGTERM/SIGINT handlers are
       // armed (see startAllTcpServices below). Binding a port that accepts work
@@ -2548,7 +2562,7 @@ export async function startServer(config?: Tina4Config): Promise<{
         aiServer = createTina4HttpServer(async (req, res) => {
           (req as any)._tina4AiPort = true;
           await dispatch(req, res);
-        });
+        }, serverOptions);
 
         // Stable AI port never accepts /__dev_reload (or any) WS upgrade — an AI
         // tool driving it must never get a reload channel that its own edits trip.

@@ -101,8 +101,11 @@ export interface Tina4Request extends IncomingMessage {
    * may be coerced numbers (e.g. `{id:int}`); query params are always strings.
    */
   param(key: string, defaultValue?: string | number): string | number | undefined;
-  /** Parse the request body based on content type. */
-  parseBody(): Promise<void>;
+  /**
+   * Parse the request body based on content type. `routeLimit` is the matched
+   * route's own `maxBodySize` (ADR-0121); undefined means TINA4_MAX_UPLOAD_SIZE.
+   */
+  parseBody(routeLimit?: number): Promise<void>;
 }
 
 export interface CookieOptions {
@@ -190,6 +193,11 @@ export interface RouteDefinition {
   noAuth?: boolean;
   /** Opt out of CSRF form-token validation (webhooks / server-to-server callbacks) — #265 */
   noCsrf?: boolean;
+  /**
+   * This route's request body cap in bytes, replacing TINA4_MAX_UPLOAD_SIZE on
+   * it (ADR-0121). A whole number >= 0; anything else throws at registration.
+   */
+  maxBodySize?: number;
   /** RBAC role guard groups (Feature 138): OR within a group, AND across groups */
   requiredRoles?: string[][];
   /** RBAC permission guard groups (Feature 138) */

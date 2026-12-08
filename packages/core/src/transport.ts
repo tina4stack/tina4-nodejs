@@ -19,9 +19,10 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  *  - TINA4_MAX_REQUEST_HEADER caps the head (431) and TINA4_REQUEST_TIMEOUT
  *    answers a request that stalls part-way (408) and closes a keep-alive
  *    connection left idle between requests;
- *  - a declared body over TINA4_MAX_UPLOAD_SIZE is refused before any of it is
- *    read, and a refused upload is closed - node:http would otherwise read and
- *    discard the rest of it to keep the connection alive;
+ *  - a declared body over TINA4_MAX_UPLOAD_SIZE - or over the matched route's
+ *    own maxBodySize (ADR-0121) - is refused before any of it is read, and a
+ *    refused upload is closed - node:http would otherwise read and discard the
+ *    rest of it to keep the connection alive;
  *  - a header node:http refuses natively still produces the fixture's answer
  *    (500 {"error":"Invalid response header"}), not a route error page.
  */
@@ -31,7 +32,21 @@ import type { Socket } from "node:net";
 import { SecurityHeadersMiddleware } from "./middleware.js";
 import { Log } from "./logger.js";
 import { quoteHeaderName } from "./response.js";
-import { resolveLimit, maxUploadSize, bodyTooLargeMessage } from "./request.js";
+import { resolveLimit, bodyCap, bodyTooLargeMessage, requestRawPath } from "./request.js";
+
+/**
+ * Finds the body limit of the route a request will reach (ADR-0121): the
+ * route's own maxBodySize, or undefined for TINA4_MAX_UPLOAD_SIZE. Given the
+ * method and the raw path (as sent, no query string) - the values the
+ * dispatcher matches on.
+ */
+export type RouteBodyLimit = (method: string, rawPath: string) => number | undefined;
+
+/** Options for {@link createTina4HttpServer}. */
+export interface Tina4HttpServerOptions {
+  /** Resolve a route's own body limit from the request head. Without it every request has TINA4_MAX_UPLOAD_SIZE. */
+  routeBodyLimit?: RouteBodyLimit;
+}
 
 const DEFAULT_MAX_REQUEST_HEADER = 65_536;
 const DEFAULT_REQUEST_TIMEOUT_SECONDS = 30;
@@ -240,9 +255,10 @@ export function guardUnsafeHeaders(res: ServerResponse): void {
  * Refuse a request on its head alone, before a body byte is read: a
  * Transfer-Encoding other than exactly `chunked` (node:http has already
  * refused one combined with Content-Length, or repeated), and a declared
- * Content-Length over TINA4_MAX_UPLOAD_SIZE. Returns true when it answered.
+ * Content-Length over the body cap - the matched route's own maxBodySize when
+ * it sets one, else TINA4_MAX_UPLOAD_SIZE. Returns true when it answered.
  */
-function rejectOnHead(req: IncomingMessage, res: ServerResponse): boolean {
+function rejectOnHead(req: IncomingMessage, res: ServerResponse, routeBodyLimit?: RouteBodyLimit): boolean {
   const transferEncoding = req.headers["transfer-encoding"];
   if (transferEncoding !== undefined && transferEncoding.trim().toLowerCase() !== "chunked") {
     sendTransportRejection(res, 400, "Invalid Transfer-Encoding");
@@ -250,10 +266,13 @@ function rejectOnHead(req: IncomingMessage, res: ServerResponse): boolean {
   }
   const contentLength = req.headers["content-length"];
   if (contentLength !== undefined) {
-    const limit = maxUploadSize();
+    // The route is looked up only for a request that declares a body. Same
+    // method and raw path the dispatcher will match, so the request is never
+    // measured against one route and served by another.
+    const { limit, source } = bodyCap(routeBodyLimit?.(req.method ?? "GET", requestRawPath(req)));
     const declared = BigInt(contentLength); // node:http accepts digits only
     if (declared > BigInt(limit)) {
-      sendTransportRejection(res, 413, bodyTooLargeMessage(declared, limit));
+      sendTransportRejection(res, 413, bodyTooLargeMessage(declared, limit, source));
       return true;
     }
   }
@@ -348,7 +367,10 @@ function onClientError(err: NodeJS.ErrnoException, socket: Socket): void {
  * siblings, the AI port and every cluster worker - so every one of them keeps
  * the same limits and answers.
  */
-export function createTina4HttpServer(handler: (req: IncomingMessage, res: ServerResponse) => unknown): Server {
+export function createTina4HttpServer(
+  handler: (req: IncomingMessage, res: ServerResponse) => unknown,
+  options: Tina4HttpServerOptions = {},
+): Server {
   const maxRequestHeader = resolveLimit("TINA4_MAX_REQUEST_HEADER", DEFAULT_MAX_REQUEST_HEADER);
   const idleSeconds = resolveLimit("TINA4_REQUEST_TIMEOUT", DEFAULT_REQUEST_TIMEOUT_SECONDS, true);
   const timeouts =
@@ -361,7 +383,7 @@ export function createTina4HttpServer(handler: (req: IncomingMessage, res: Serve
       : {};
 
   const server = createServer({ maxHeaderSize: maxRequestHeader, ...timeouts }, (req, res) => {
-    if (rejectOnHead(req, res)) return;
+    if (rejectOnHead(req, res, options.routeBodyLimit)) return;
     watchBody(req, res, idleSeconds);
     return handler(req, res);
   });
