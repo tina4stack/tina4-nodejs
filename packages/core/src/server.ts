@@ -37,9 +37,11 @@ import {
   resetRequestCaches,
   headStripIntercept,
   compressionEtagIntercept,
+  csrfCookieIntercept,
   sessionAutoStart,
 } from "./dispatchPipeline.js";
 import { runWithFormTokenSession, currentFormTokenSessionId } from "./session.js";
+import { runWithCsrfCookie, currentCsrfCookieBinding } from "./csrfCookie.js";
 import {
   createResponse, setDefaultTemplatesDir, wantsJson, negotiatedErrorBody, renderNegotiatedError,
   isAnswered, commitResponse, responseTouches, markHandlerStart, resetResponse, selectNoContent,
@@ -1809,9 +1811,10 @@ export async function buildDispatchContext(router: Router, base?: string): Promi
 
   let frondEngine: DispatchContext["frondEngine"] = null;
   try {
-    const { Frond, setCspNonceProvider, setFormTokenSessionProvider } = await import("../../frond/src/engine.js");
+    const { Frond, setCspNonceProvider, setFormTokenSessionProvider, setFormTokenCookieProvider } = await import("../../frond/src/engine.js");
     setCspNonceProvider(currentCspNonce);
     setFormTokenSessionProvider(currentFormTokenSessionId);
+    setFormTokenCookieProvider(currentCsrfCookieBinding);
     frondEngine = new Frond(templatesDir);
   } catch {
     // Frond not available — template-route fallback stays inert, same guard startServer() uses.
@@ -1870,6 +1873,10 @@ async function dispatchInner(
   // interceptors) AFTER the dev-toolbar/feedback injection but BEFORE the
   // HEAD body-strip - see compressionEtagIntercept's docblock.
   compressionEtagIntercept(rawReq, rawRes);
+  // ADR-0119: the signed CSRF cookie for anonymous form tokens, and the
+  // no-store rule for the page that carries one. Installed before the session
+  // finaliser and the response cache wrap end(), so it runs after both.
+  csrfCookieIntercept(rawReq, rawRes);
 
   // res.render() is handled natively by response.ts via Frond
 
@@ -2052,7 +2059,7 @@ export async function runDispatch(
   const requestNonce = generateNonce();
   return Log.runWithRequestId(requestId, () =>
     runWithCspNonce(requestNonce, () =>
-      runWithFormTokenSession(() => dispatchInner(ctx, rawReq, rawRes, requestId)),
+      runWithFormTokenSession(() => runWithCsrfCookie(() => dispatchInner(ctx, rawReq, rawRes, requestId))),
     ),
   );
 }
@@ -2335,9 +2342,10 @@ export async function startServer(config?: Tina4Config): Promise<{
   let frondEngine: any = null;
   setDefaultTemplatesDir(templatesDir);
   try {
-    const { Frond, setCspNonceProvider, setFormTokenSessionProvider } = await import("../../frond/src/engine.js");
+    const { Frond, setCspNonceProvider, setFormTokenSessionProvider, setFormTokenCookieProvider } = await import("../../frond/src/engine.js");
     setCspNonceProvider(currentCspNonce);
     setFormTokenSessionProvider(currentFormTokenSessionId);
+    setFormTokenCookieProvider(currentCsrfCookieBinding);
     frondEngine = new Frond(templatesDir);
 
     // Always-on Frond {% live %} refresh endpoint. Re-renders a server-rendered
