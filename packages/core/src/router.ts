@@ -113,7 +113,7 @@ interface CompiledRoute {
   cached?: boolean;
   noAuth?: boolean;
   noCsrf?: boolean;
-  cacheStore?: Map<string, { data: unknown; expires: number }>;
+  /** The TTL `.cache(ttl)` declared, in seconds; undefined uses TINA4_CACHE_TTL. */
   cacheTtl?: number;
   template?: string;
   /** RBAC guard groups (Feature 138): OR within a group, AND across groups. */
@@ -238,9 +238,22 @@ export class RouteRef {
     return this;
   }
 
-  /** Mark this route's response as cacheable. */
-  cache(): this {
-    for (const route of this.routes) route.cached = true;
+  /**
+   * Serve this route through the response cache. `ttl` is the entry's lifetime
+   * in seconds; omitted, it is TINA4_CACHE_TTL (default 60). The route gets
+   * `responseCache` with all of its rules (ADR-0020, RFC 9111 freshness,
+   * ADR-0119); one it already lists is used, not doubled, and a declared `ttl`
+   * replaces its lifetime.
+   */
+  cache(ttl?: number): this {
+    if (ttl !== undefined && (!Number.isInteger(ttl) || ttl < 0)) {
+      throw new RangeError(`cache() ttl must be a whole number of seconds >= 0, got ${String(ttl)}`);
+    }
+    for (const route of this.routes) {
+      route.cached = true;
+      if (ttl !== undefined) route.cacheTtl = ttl;
+      applyRouteCache(route);
+    }
     return this;
   }
 
@@ -267,9 +280,35 @@ export class RouteRef {
   middleware(...middlewareClasses: MiddlewareSpec[]): this {
     for (const route of this.routes) {
       route.middlewares = [...(route.middlewares ?? []), ...middlewareClasses];
+      applyRouteCache(route);
     }
     return this;
   }
+}
+
+/** The marker `responseCache()` stamps on the middleware it returns. */
+const RESPONSE_CACHE_MARK = Symbol.for("tina4.responseCache");
+
+function isResponseCacheSpec(spec: MiddlewareSpec): boolean {
+  if (typeof spec === "string") return spec.split(":")[0] === "ResponseCache";
+  return typeof spec === "function" && (spec as any)[RESPONSE_CACHE_MARK] === true;
+}
+
+/**
+ * Keep exactly one response cache on a route declared cached. A listed one is
+ * kept unless `.cache(ttl)` declared a lifetime, which replaces it; with none
+ * listed, the string spec is added (resolved lazily, so the router carries no
+ * import-time dependency on the cache module).
+ */
+function applyRouteCache(route: CompiledRoute): void {
+  if (!route.cached) return;
+  const specs = route.middlewares ?? [];
+  const first = specs.findIndex(isResponseCacheSpec);
+  const declared: MiddlewareSpec = route.cacheTtl !== undefined ? `ResponseCache:${route.cacheTtl}` : "ResponseCache";
+  const keep = route.cacheTtl === undefined && first >= 0 ? specs[first] : declared;
+  const rest = specs.filter((spec) => !isResponseCacheSpec(spec));
+  rest.splice(first >= 0 ? first : rest.length, 0, keep);
+  route.middlewares = rest;
 }
 
 export interface RouteInfo {
@@ -369,6 +408,7 @@ export class Router {
       requiredPerms: definition.requiredPerms,
       maxBodySize,
     };
+    applyRouteCache(compiled);
     routes.push(compiled);
     return compiled;
   }

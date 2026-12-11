@@ -696,7 +696,7 @@ post("/api/files", upload).noAuth().maxBodySize(50 * 1024 * 1024);  // bytes; re
 ```
 
 Route chain methods (`RouteRef`, returned by every registration, `any()` and group routes included):
-`.secure()`, `.noAuth()`, `.noCsrf()`, `.role(...)`, `.can(...)`, `.cache()`, `.middleware(...)`,
+`.secure()`, `.noAuth()`, `.noCsrf()`, `.role(...)`, `.can(...)`, `.cache(ttl?)`, `.middleware(...)`,
 `.maxBodySize(bytes)`. The raw definition takes the same keys (`router.addRoute({ ..., noAuth: true,
 maxBodySize: n })`), and a file-based route exports `noAuth`, `secure`, `noCsrf` and `maxBodySize`
 (`export const noAuth = true;`, `export const maxBodySize = n;`).
@@ -1217,7 +1217,11 @@ import {
   responseCache, cacheGet, cacheSet, cacheDelete, cacheClear, cacheStats,
 } from "@tina4/core";
 
-// Middleware on a route
+// Declare the route cached (TTL in seconds; omitted = TINA4_CACHE_TTL, default 60).
+// No middleware needed; a responseCache the route already lists is used, not doubled.
+get("/api/products", listProducts).cache(60);
+
+// Or list the middleware yourself
 get("/api/products", listProducts).middleware(responseCache({ ttl: 60 }));
 
 // Direct key/value usage — Node's KV API is ASYNC (await), matching Node's
