@@ -399,14 +399,22 @@ console.log("\n--- transport-headers-and-methods ---");
   const hits = join(SCRATCH, "transport-hits.txt");
   writeFileSync(hits, "");
   const transport = FIXTURE.transport;
-  await withApp({ TEST_BLOCKING_MW: "1", TEST_HITS_FILE: hits }, async ({ port }) => {
+  // CORS is ON for this app and every probe request is cross-origin: a system
+  // path is never given CORS headers (the fixture's system-route-tier
+  // consumers), so a probe that reached the CORS stage - a refused method that
+  // was answered and then fell through, say - shows up as an Access-Control-*
+  // header even when the status is still right.
+  const ORIGIN = "http://probe.example";
+  const corsHeaders = (r: Reply): string[] => Object.keys(r.headers).filter((h) => h.startsWith("access-control-"));
+  await withApp({ TEST_BLOCKING_MW: "1", TEST_HITS_FILE: hits, TINA4_CORS_ORIGINS: ORIGIN }, async ({ port }) => {
     const wrong: string[] = [];
     for (const path of SYSTEM_PATHS) {
       for (const method of transport.success_methods as string[]) {
         // An If-None-Match a cache might send must never turn into a 304.
         for (const conditional of [{}, { "If-None-Match": "*" }]) {
-          const r = await request(port, method, path, conditional);
+          const r = await request(port, method, path, { ...conditional, Origin: ORIGIN });
           if (r.status !== 200) wrong.push(`${method} ${path} ${JSON.stringify(conditional)} -> ${r.status}`);
+          if (corsHeaders(r).length > 0) wrong.push(`${method} ${path}: CORS ${corsHeaders(r)}`);
           for (const [name, value] of Object.entries(transport.required_headers as Record<string, string>)) {
             if (r.headers[name.toLowerCase()] !== value) wrong.push(`${method} ${path}: ${name}=${r.headers[name.toLowerCase()]}`);
           }
@@ -433,9 +441,9 @@ console.log("\n--- transport-headers-and-methods ---");
 
     const optionsWrong: string[] = [];
     for (const path of SYSTEM_PATHS) {
-      const r = await request(port, "OPTIONS", path);
-      if (r.status !== transport.options.status || r.headers.allow !== transport.options.allow) {
-        optionsWrong.push(`${path}: ${r.status} allow=${r.headers.allow}`);
+      const r = await request(port, "OPTIONS", path, { Origin: ORIGIN });
+      if (r.status !== transport.options.status || r.headers.allow !== transport.options.allow || corsHeaders(r).length > 0) {
+        optionsWrong.push(`${path}: ${r.status} allow=${r.headers.allow} cors=${corsHeaders(r)}`);
       }
     }
     assert("options answers 204 with allow", optionsWrong.length === 0, optionsWrong.join("; "));
@@ -443,15 +451,20 @@ console.log("\n--- transport-headers-and-methods ---");
     const refusedWrong: string[] = [];
     for (const path of SYSTEM_PATHS) {
       for (const method of transport.refused_methods as string[]) {
-        const r = await request(port, method, path);
-        if (r.status !== transport.refused_status || r.headers.allow !== transport.options.allow) {
-          refusedWrong.push(`${method} ${path}: ${r.status} allow=${r.headers.allow}`);
+        const r = await request(port, method, path, { Origin: ORIGIN });
+        if (r.status !== transport.refused_status || r.headers.allow !== transport.options.allow || corsHeaders(r).length > 0) {
+          refusedWrong.push(`${method} ${path}: ${r.status} allow=${r.headers.allow} cors=${corsHeaders(r)}`);
         }
       }
     }
     const fellThrough = readFileSync(hits, "utf8");
-    assert("other methods answer 405 with allow", refusedWrong.length === 0 && fellThrough === "",
-      `${refusedWrong.join("; ")} middleware saw: ${JSON.stringify(fellThrough)}`);
+    // The CORS stage is live for an application path, so "no CORS header on a
+    // probe" above is a real negative, not a policy that never fires.
+    const appPage = await request(port, "GET", "/some-page", { Origin: ORIGIN });
+    assert("other methods answer 405 with allow",
+      refusedWrong.length === 0 && fellThrough === "" && appPage.headers["access-control-allow-origin"] === ORIGIN,
+      `${refusedWrong.join("; ")} middleware saw: ${JSON.stringify(fellThrough)} `
+        + `app page ACAO=${appPage.headers["access-control-allow-origin"]}`);
   });
 }
 
