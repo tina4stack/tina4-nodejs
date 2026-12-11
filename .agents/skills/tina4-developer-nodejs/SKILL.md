@@ -712,13 +712,13 @@ The genuine technical limits — keep them:
    writing `style="..."`, make a CSS class instead. (Browser-side JS and reactive components are the
    `tina4-js` skill's domain.)
 
-8. **A foreign key field makes no foreign key in the database, PostgreSQL included.**
+8. **Index every foreign key column yourself: PostgreSQL won't, and Tina4 doesn't.**
    A `foreignKey` field wires the relationship accessors and stops there: Tina4 writes no
-   `REFERENCES` or `ON DELETE` clause on any engine, and PostgreSQL won't add one for you. Without
-   a constraint, a parent row can be deleted under its children and a foreign key column can
-   point at nothing. When the database must enforce the link, write the constraint in a
-   migration, and on PostgreSQL index the column in the same migration, since PostgreSQL never
-   indexes a referencing column by itself. The example is in `references/data-and-orm.md`.
+   index, no `REFERENCES` and no `ON DELETE` clause on any engine. PostgreSQL never indexes a
+   referencing column, even when the constraint is there, so every join on that column and every
+   delete of a parent row scans the whole child table. Put the index in a migration beside the
+   table, and add the constraint there too when the database must refuse orphan rows. The example
+   is in `references/data-and-orm.md`.
 
 ### Authentication — Secure by Default, Don't Open Write Routes Casually
 
