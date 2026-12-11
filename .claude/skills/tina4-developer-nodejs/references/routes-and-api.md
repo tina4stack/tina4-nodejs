@@ -131,6 +131,34 @@ The framework already installs CORS, request logging, and rate limiting globally
 middleware classes exported from `tina4-nodejs` include `CorsMiddleware`, `RateLimiterMiddleware`,
 `SecurityHeadersMiddleware`, `CsrfMiddleware`, `RequestLogger`.
 
+A middleware CLASS has static `beforeX` / `afterX` hooks (`Router.use(Cls)` globally, or pass the
+class to `.middleware(...)`). What each hook returns decides what happens next (ADR-0045):
+
+- `beforeX`: return the response to answer and stop (any status, so a redirect works too), `false`
+  to refuse with a 403, or nothing to continue. `[req, res]` also continues; it does not swap
+  objects. A response left at 400 or more, or one already written, stops the chain. Anything else
+  is a logged 500.
+- `afterX`: change the response in place and return nothing (or return the response). Returning
+  `[req, res]`, `false` or anything else is a logged 500. Every `afterX` runs, whatever an earlier
+  one returned.
+
+```typescript
+import { Router } from "tina4-nodejs";
+import type { Tina4Request, Tina4Response } from "tina4-nodejs";
+
+class Stamp {
+  static beforeStamp(req: Tina4Request, res: Tina4Response) {
+    if (!req.headers["x-api-key"]) return res.json({ error: "Unauthorized" }, 401);  // answers, stops
+    return undefined;                                                                // continues
+  }
+  static afterStamp(req: Tina4Request, res: Tina4Response) {
+    res.header("X-Served-By", "tina4");                                              // keep the response
+  }
+}
+
+Router.use(Stamp);
+```
+
 ## Swagger / OpenAPI
 
 Auto-generated at `/swagger`. Add per-route metadata by exporting `meta` from the route file:
