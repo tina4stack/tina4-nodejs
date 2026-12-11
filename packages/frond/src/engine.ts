@@ -2076,6 +2076,20 @@ export function setFormTokenSessionProvider(fn: () => string): void {
   _formTokenSessionProvider = fn;
 }
 
+// Form-token CSRF cookie provider (ADR-0119). Core registers the function that,
+// during a request, gives a visitor with no session the csrf_cookie claim: the
+// keyed hash of the signed tina4_csrf cookie the response will carry. Default
+// returns "" (no request), so standalone Frond use is unchanged.
+let _formTokenCookieProvider: (secret: string) => string = () => "";
+
+/**
+ * Register the function that binds an anonymous visitor's form token to the
+ * signed CSRF cookie instead of a stored session (ADR-0119).
+ */
+export function setFormTokenCookieProvider(fn: (secret: string) => string): void {
+  _formTokenCookieProvider = fn;
+}
+
 // CSP nonce provider (ADR-0088). Frond never imports @tina4/core (that would be
 // circular — core depends on frond), so core injects the per-response nonce
 // source through this setter. Default returns "" for standalone Frond use.
@@ -2142,10 +2156,20 @@ function _buildFormTokenJwt(descriptor: string = ""): string {
     }
   }
 
-  // Include session_id for CSRF session binding
-  const sessionId = _formTokenSessionProvider() || _formTokenSessionId;
+  // Bind the token (CSRF-DEC-02, ADR-0119): to the visitor's session when it
+  // has one; otherwise, during a request, to the signed tina4_csrf cookie, so an
+  // anonymous form page stores no session; outside a request, to the legacy
+  // module-level id when one was set.
+  const sessionId = _formTokenSessionProvider();
   if (sessionId) {
     payload.session_id = sessionId;
+  } else {
+    const cookieBinding = _formTokenCookieProvider(secret);
+    if (cookieBinding) {
+      payload.csrf_cookie = cookieBinding;
+    } else if (_formTokenSessionId) {
+      payload.session_id = _formTokenSessionId;
+    }
   }
 
   const h = _b64url(Buffer.from(JSON.stringify(header)));

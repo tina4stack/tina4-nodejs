@@ -8,6 +8,12 @@ https://tina4.com/nodejs/36-releases
 
 ## Unreleased (3.13.171)
 
+### A public form page stores no session (ADR-0119)
+
+- `{{ form_token() }}` rendered for a visitor without a session binds the token to a signed `tina4_csrf` cookie (HttpOnly, SameSite=Lax, Path=/, Secure on HTTPS, browser-session lifetime) instead of storing a session. A visitor with a session keeps the session binding. `CsrfMiddleware` refuses a cookie-bound token without its cookie, with a cookie whose signature does not verify, or with another visitor's cookie (403 `CSRF_INVALID`).
+- A response carrying a cookie-bound token is sent `Cache-Control: no-store`, replacing any `Cache-Control` the route set, and `responseCache` never stores it.
+- Upgrading: forms rendered before the upgrade keep working (their session was stored and lives until it expires). During a rolling upgrade, an anonymous form rendered by 3.13.171 and posted to an older instance is refused with 403.
+
 ### Breaking: one buffered response, strict JSON, explicit types (ADR-0050)
 
 - **A string is never sniffed as HTML.** `response("<h1>x</h1>")` and `send("<h1>x</h1>")` are `text/plain; charset=utf-8`. To send HTML, call `res.html(...)` (or pass `"text/html"`). Migration: grep your routes for `response(`/`send(`/`return` of a markup string and switch them to `res.html(...)`.
@@ -18,6 +24,18 @@ https://tina4.com/nodejs/36-releases
 - **`addHeader()` appends** a value (a second field line) and returns the builder; `header()` still replaces.
 - `status()` and the status arguments accept only a whole number from 200 to 599 (`TypeError`/`RangeError`); `redirect()` only 301, 302, 303, 307 and 308. `html()`, `text()` and `xml()` take a string only (`TypeError` otherwise).
 - New exports: `ResponseSerializationError`, `ResponseAlreadyCommitted`, `toResponseData`, `toResponseJson`, `isoInstant`, `MIME_TABLE`, `isAnswered`, `commitResponse`. New readers on the builder: `getStatus()`, `getHeader()`, `getHeaders()`, `getBody()`.
+
+### Added
+
+- **`TINA4_COEP`, an opt-in Cross-Origin-Embedder-Policy header (ADR-0097).** Unset or blank sends
+  no header, as before. `require-corp`, `credentialless` or `unsafe-none` is sent as written on
+  every response the security headers reach (routed, static, 404); with `TINA4_COOP=same-origin`
+  that makes the page cross-origin isolated, which `SharedArrayBuffer` and WASM threads need.
+  Any other value sends no header and logs one warning naming it. Proven by `test/coepContract.test.ts` on a
+  real server.
+- **`ormcollection_contract.json` (ADR-0064).** The shared fixture ADR-0064 owed now drives
+  `test/ormCollectionContract.test.ts` against a real SQLite file and real PostgreSQL. No behaviour change: all
+  four frameworks already agreed on every call.
 
 ### Changed
 
