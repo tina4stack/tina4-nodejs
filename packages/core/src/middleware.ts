@@ -704,7 +704,9 @@ function isCorsPreflight(method: string | undefined, requestOrigin: string): boo
  * an allowed Origin (ADR-0049: a 429 carries them), without answering anything.
  */
 export function applyCorsForRefusal(req: Tina4Request, res: Tina4Response): void {
-  const requestOrigin = String(req.headers.origin ?? "");
+  // node:http already refuses CR/LF in a header; stripping them again keeps the
+  // origin a CORS warning may quote on one log line.
+  const requestOrigin = String(req.headers.origin ?? "").replace(/[\r\n]/g, "");
   applyCorsHeaders(res, new CorsPolicy().headersFor(requestOrigin, false, isSameOriginRequest(req)));
 }
 

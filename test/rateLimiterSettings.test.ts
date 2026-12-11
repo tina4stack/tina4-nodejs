@@ -319,7 +319,7 @@ export default async function(req: any, res: any) { res.json({ ok: true }); }
   assert("a long run of slashes in the URL is refused, naming the setting", named.includes("TINA4_RATE_LIMIT_URL"), named.slice(0, 80));
   assert("a long run of slashes in the URL is parsed in linear time", ms < 250, `${ms.toFixed(0)} ms`);
   assert("slashes around the database number are still trimmed",
-    parseRateLimitUrl("redis://cache:6379//2//").db === 2, JSON.stringify(parseRateLimitUrl("redis://cache:6379//2//")));
+    parseRateLimitUrl("redis://cache:6379//2//").db === 2, `db ${parseRateLimitUrl("redis://cache:6379//2//").db}`);
 }
 
 try { rmSync(TEST_DIR, { recursive: true, force: true }); } catch { /* best effort */ }
