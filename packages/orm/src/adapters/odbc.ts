@@ -445,7 +445,7 @@ export class OdbcAdapter implements DatabaseAdapter {
   }
 
   /** Create a table from a FieldDefinition map. Uses generic SQL — works with most ODBC sources. */
-  async createTableAsync(name: string, columns: Record<string, FieldDefinition>): Promise<void> {
+  async createTableAsync(name: string, columns: Record<string, FieldDefinition>, constraints: string[] = []): Promise<void> {
     const colDefs: string[] = [];
     for (const [colName, def] of Object.entries(columns)) {
       const sqlType = fieldTypeToOdbc(def);
@@ -461,6 +461,8 @@ export class OdbcAdapter implements DatabaseAdapter {
       if (def.type !== "json" && def.default === "now") parts.push("DEFAULT CURRENT_TIMESTAMP");
       colDefs.push(parts.join(" "));
     }
+    // Table-level clauses from the model (ADR-0122 FOREIGN KEY ... REFERENCES ...).
+    colDefs.push(...constraints);
     await this.connection.query(`CREATE TABLE IF NOT EXISTS "${name}" (${colDefs.join(", ")})`);
   }
 
@@ -502,6 +504,7 @@ export class OdbcAdapter implements DatabaseAdapter {
 function fieldTypeToOdbc(def: FieldDefinition): string {
   switch (def.type) {
     case "integer": return "INTEGER";
+    case "foreignKey": return "INTEGER";   // the referenced integer key (ADR-0122)
     case "number":
     case "numeric": return "DOUBLE PRECISION";
     case "decimal": return `DECIMAL(${def.precision ?? 10},${def.scale ?? 2})`;

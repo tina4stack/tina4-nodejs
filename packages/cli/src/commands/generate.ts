@@ -40,10 +40,11 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  *   tina4nodejs generate websocket chat
  *   tina4nodejs generate listener user.created
  */
-import { existsSync, mkdirSync, writeFileSync, readdirSync, copyFileSync, rmdirSync, statSync, unlinkSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync, readdirSync, readFileSync, copyFileSync, rmdirSync, statSync, unlinkSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseFlags } from "../util.js";
+import { fkIndexName } from "../../../orm/src/fkIndexName.js";
 
 // ── Field type mapping ──────────────────────────────────────────────
 const FIELD_TYPE_MAP: Record<string, { orm: string; sql: string; defaultVal: string }> = {
@@ -60,7 +61,67 @@ const FIELD_TYPE_MAP: Record<string, { orm: string; sql: string; defaultVal: str
   text:     { orm: '"string"',   sql: "TEXT",    defaultVal: "''" },
   datetime: { orm: '"datetime"', sql: "TIMESTAMP", defaultVal: "NULL" },
   blob:     { orm: '"string"',   sql: "BLOB",    defaultVal: "NULL" },
+  // tina4: ADR-0122 - <column>:fk:<Model>[:<action>]; see parseFkSpecs.
+  fk:       { orm: '"foreignKey"', sql: "INTEGER", defaultVal: "NULL" },
 };
+
+/**
+ * The fourth part of an fk field spec: the ON DELETE action, which is also the
+ * opt-in to a real FOREIGN KEY constraint (ADR-0122).
+ */
+const FK_ACTIONS: Record<string, string> = {
+  cascade: "cascade", set_null: "set null", restrict: "restrict", no_action: "no action",
+};
+
+/**
+ * `author_id:fk:Author[:cascade]` -> `{ author_id: { model: "Author", action: "cascade" } }`.
+ *
+ * tina4: ADR-0122. The model keeps its case. The optional fourth part is the ON
+ * DELETE action and the opt-in to a real constraint: cascade, set_null,
+ * restrict or no_action. Anything else - or a missing model - throws, so the
+ * generator refuses before it writes a file.
+ */
+export function parseFkSpecs(fieldsStr: string): Record<string, { model: string; action: string | null }> {
+  const specs: Record<string, { model: string; action: string | null }> = {};
+  for (const part of (fieldsStr || "").split(",")) {
+    const bits = part.trim().split(":").map((b) => b.trim());
+    if (bits.length < 2 || bits[1].toLowerCase() !== "fk") continue;
+    if (bits.length < 3 || !bits[2]) {
+      throw new Error(`'${part.trim()}': an fk field needs a model, e.g. ${bits[0]}:fk:Author`);
+    }
+    let action: string | null = null;
+    if (bits.length > 3) {
+      const key = bits[3].toLowerCase();
+      if (!(key in FK_ACTIONS) || bits.length > 4) {
+        throw new Error(
+          `'${part.trim()}': unknown foreign key action '${bits[3]}'; use one of: ${Object.keys(FK_ACTIONS).join(", ")}`,
+        );
+      }
+      action = FK_ACTIONS[key];
+    }
+    specs[bits[0]] = { model: bits[2], action };
+  }
+  return specs;
+}
+
+/** The model-file line for an fk field spec. */
+function fkFieldLine(fname: string, spec: { model: string; action: string | null }): string {
+  const opts = spec.action ? `, constraint: true, onDelete: "${spec.action}"` : "";
+  return `    ${fname}: { type: "foreignKey" as const, references: "${spec.model}"${opts} },`;
+}
+
+/** True when a migration in ./migrations already creates `table`. */
+function migrationCreatesTable(table: string): boolean {
+  const folder = resolve("migrations");
+  if (!existsSync(folder)) return false;
+  const escaped = table.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const pattern = new RegExp(`CREATE\\s+TABLE\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?${escaped}\\b`, "i");
+  for (const file of readdirSync(folder)) {
+    if (!file.endsWith(".sql") || file.endsWith(".down.sql")) continue;
+    if (pattern.test(readFileSync(join(folder, file), "utf-8"))) return true;
+  }
+  return false;
+}
 
 // ── Helpers ─────────────────────────────────────────────────────────
 
@@ -1036,6 +1097,8 @@ export async function generateProgrammatic(
 // ── Model ───────────────────────────────────────────────────────────
 
 function generateModel(name: string, flags: Record<string, string | boolean>, emitTest = true): void {
+  // ADR-0122: an fk spec with an unknown action throws HERE, before any write.
+  const fkSpecs = parseFkSpecs((flags.fields as string) || "");
   const fields = fieldsOrDefault((flags.fields as string) || "");
   // The table is BORN here — announce=true, so a reserved-word rename (Order ->
   // orders) or a forced-reserved --table-name is said out loud, not silent (#123).
@@ -1062,6 +1125,10 @@ function generateModel(name: string, flags: Record<string, string | boolean>, em
     `    // tina4:edit add or change fields for this model (string,int,float,bool,text,datetime)`,
   ];
   for (const [fname, ftype] of fields) {
+    if (ftype === "fk" && fkSpecs[fname]) {
+      fieldLines.push(fkFieldLine(fname, fkSpecs[fname]));
+      continue;
+    }
     const info = FIELD_TYPE_MAP[ftype] || FIELD_TYPE_MAP.string;
     fieldLines.push(`    ${fname}: { type: ${info.orm} as const },`);
   }
@@ -1575,6 +1642,8 @@ export function generateMigration(
   tableOverride?: string,
   emitTest = true,
 ): void {
+  // ADR-0122: an fk spec with an unknown action throws HERE, before any write.
+  const fkSpecs = parseFkSpecs((flags.fields as string) || "");
   const ts = timestamp();
   const dir = resolve("migrations");
   ensureDir(dir);
@@ -1657,10 +1726,37 @@ export function generateMigration(
     }
     colLines.push("    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP");
 
+    // tina4: ADR-0122 - every fk column is indexed; a fourth part in the spec
+    // opts in to a real FOREIGN KEY with that ON DELETE action. The referenced
+    // table is the one `generate model <Model>` would create.
+    const indexLines: string[] = [];
+    for (const [fname, ftype] of fields) {
+      if (ftype !== "fk" || !fkSpecs[fname]) continue;
+      const { model, action } = fkSpecs[fname];
+      // The name `generate model <Model>` gives the table - computed without
+      // toTableName()'s side effect, which would record the parent's rename on
+      // THIS run's resolution envelope.
+      const refSnake = toSnake(model);
+      const refTable = SQL_RESERVED_TABLE_NAMES.has(refSnake) ? pluralizeReserved(refSnake) : refSnake;
+      if (action) {
+        let clause = `    FOREIGN KEY (${fname}) REFERENCES ${refTable} (id)`;
+        if (action !== "no action") clause += ` ON DELETE ${action.toUpperCase()}`;
+        colLines.push(clause);
+      }
+      indexLines.push(`CREATE INDEX IF NOT EXISTS ${fkIndexName(table, fname)} ON ${table} (${fname});`);
+      if (refTable !== table && !migrationCreatesTable(refTable)) {
+        console.error(
+          `  ! ${fname} references ${refTable}, and no migration creates it yet. Generate ${model} ` +
+          "first, or this migration will fail on PostgreSQL, MySQL and MSSQL.",
+        );
+      }
+    }
+
     upSql =
       `CREATE TABLE IF NOT EXISTS ${table} (\n` +
       `    -- tina4:edit  add columns beyond id + created_at\n` +
       `${colLines.join(",\n")}\n);`;
+    if (indexLines.length > 0) upSql += `\n\n${indexLines.join("\n")}`;
     downSql =
       `-- tina4:edit  mirror the CREATE's added columns in the rollback\n` +
       `DROP TABLE IF EXISTS ${table};`;

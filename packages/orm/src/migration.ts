@@ -18,6 +18,8 @@ import { fieldTypeToMysql } from "./adapters/mysql.js";
 import { fieldTypeToMssql } from "./adapters/mssql.js";
 import { fbQuote, fieldTypeToFirebird } from "./adapters/firebird.js";
 import type { DiscoveredModel } from "./model.js";
+import { planForeignKeys, singlePrimaryKey } from "./foreignKeys.js";
+import { ensureIndex, fkIndexName, rewriteCreateIndex, skipCreateIndex } from "./indexes.js";
 import {
   getAdapter,
   adapterQuery, adapterExecute, adapterTableExists,
@@ -181,8 +183,11 @@ export async function shouldSkipCreateTable(
  */
 export async function syncModels(models: DiscoveredModel[]): Promise<void> {
   const adapter = getAdapter();
+  // ADR-0122: a foreignKey constraint references another model by class name.
+  const byName = new Map(models.map((m) => [discoveredName(m), m] as const));
 
-  for (const { definition } of models) {
+  for (const discovered of parentsFirst(models)) {
+    const { definition } = discovered;
     const { tableName, fields, softDelete, fieldMapping } = definition;
     const mapping = fieldMapping ?? {};
 
@@ -206,9 +211,37 @@ export async function syncModels(models: DiscoveredModel[]): Promise<void> {
     }
 
     if (!(await adapterTableExists(adapter, tableName))) {
+      // ADR-0122: the same foreign key DDL Model.createTable() writes - the
+      // opt-in constraints and an index per foreign key column. A model whose
+      // foreign keys cannot be honoured (a constraint on Firebird, a bad
+      // onDelete, a missing referenced table) is logged and NOT created, so no
+      // table is born without the constraint it asked for.
+      let fks: ReturnType<typeof planForeignKeys>;
+      try {
+        fks = planForeignKeys({
+          db: adapter, model: discoveredName(discovered), table: tableName, fields,
+          column: getDbCol, resolve: (ref) => foreignKeyTarget(byName, discovered, ref),
+        });
+        const missing: string[] = [];
+        for (const ref of fks.references) {
+          if (!(await adapterTableExists(adapter, ref))) missing.push(ref);
+        }
+        if (missing.length > 0) {
+          throw new Error(
+            `it references ${missing.join(", ")}, which does not exist yet. Create the referenced ` +
+            "model's table first (parents before children).",
+          );
+        }
+      } catch (err) {
+        Log.error(`Model sync could not create ${tableName}: ${err instanceof Error ? err.message : String(err)}`);
+        continue;
+      }
       // adapterCreateTable prefers createTableAsync — engine-aware DDL on
       // PostgreSQL/MySQL/MSSQL/Firebird (TIMESTAMP/BOOLEAN/SERIAL etc.).
-      await adapterCreateTable(adapter, tableName, dbFields);
+      await adapterCreateTable(adapter, tableName, dbFields, fks.constraints);
+      for (const col of fks.indexColumns) {
+        await ensureIndex(adapter, tableName, col, fkIndexName(tableName, col));
+      }
       console.log(`    Created table: ${tableName}`);
     } else {
       // Check for new columns. SQLite exposes the legacy getTableColumns/
@@ -237,6 +270,50 @@ export async function syncModels(models: DiscoveredModel[]): Promise<void> {
       }
     }
   }
+}
+
+/** The class name a discovered model is referenced by (`references: "Author"`). */
+function discoveredName(m: DiscoveredModel): string {
+  return m.definition.className ?? m.modelClass?.name ?? m.definition.tableName;
+}
+
+/** The referenced discovered model's table and single key column, or null when unknown. */
+function foreignKeyTarget(
+  byName: Map<string, DiscoveredModel>, self: DiscoveredModel, ref: string,
+): { table: string; primaryKey: string } | null {
+  const target = ref === discoveredName(self) ? self : byName.get(ref);
+  if (!target) return null;
+  const mapping = target.definition.fieldMapping ?? {};
+  return {
+    table: target.definition.tableName,
+    primaryKey: singlePrimaryKey(ref, target.definition.fields, (f) => mapping[f] ?? f),
+  };
+}
+
+/**
+ * Discovered models ordered so a model whose foreignKey constraint references
+ * another discovered model comes after it (parents before children). A cycle
+ * keeps the declared order; createTable's missing-table check reports it.
+ */
+function parentsFirst(models: DiscoveredModel[]): DiscoveredModel[] {
+  const names = new Set(models.map(discoveredName));
+  const parents = (m: DiscoveredModel): string[] => Object.values(m.definition.fields ?? {})
+    .filter((d) => d?.type === "foreignKey" && d.constraint && d.references
+      && d.references !== discoveredName(m) && names.has(d.references))
+    .map((d) => String(d.references));
+  const done = new Set<string>();
+  const out: DiscoveredModel[] = [];
+  let pending = [...models];
+  while (pending.length > 0) {
+    const ready = pending.filter((m) => parents(m).every((p) => done.has(p)));
+    const batch = ready.length > 0 ? ready : [pending[0]];
+    for (const m of batch) {
+      out.push(m);
+      done.add(discoveredName(m));
+    }
+    pending = pending.filter((m) => !batch.includes(m));
+  }
+  return out;
 }
 
 /**
@@ -1282,13 +1359,18 @@ async function runPendingMigrations(
         // and CREATE TABLE on Firebird/MSSQL. Pre-check the catalogue so a genuine
         // already-exists is skipped instead of raising — every other error still
         // raises (rolls the file back).
+        // ADR-0122: CREATE INDEX IF NOT EXISTS on MySQL/MSSQL/Firebird is
+        // skipped when the catalogue has the index, else run without the IF NOT
+        // EXISTS those engines cannot parse.
         const skipReason =
-          (await shouldSkipForFirebird(db, stmt)) ?? (await shouldSkipCreateTable(db, stmt));
+          (await shouldSkipForFirebird(db, stmt))
+          ?? (await shouldSkipCreateTable(db, stmt))
+          ?? (await skipCreateIndex(db, stmt));
         if (skipReason) {
           console.log(`  Migration ${file}: ${skipReason}`);
           continue;
         }
-        await adapterExecute(db, stmt);
+        await adapterExecute(db, rewriteCreateIndex(db, stmt));
       }
 
       // Record as applied (passed = 1) via recordApplied(), which DELETEs any

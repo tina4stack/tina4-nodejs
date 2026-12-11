@@ -589,11 +589,11 @@ export class MssqlAdapter implements DatabaseAdapter {
     return (rows[0]?.cnt ?? 0) > 0;
   }
 
-  createTable(name: string, columns: Record<string, FieldDefinition>): void {
+  createTable(name: string, columns: Record<string, FieldDefinition>, _constraints?: string[]): void {
     throw new Error("Use createTableAsync() for MSSQL.");
   }
 
-  async createTableAsync(name: string, columns: Record<string, FieldDefinition>): Promise<void> {
+  async createTableAsync(name: string, columns: Record<string, FieldDefinition>, constraints: string[] = []): Promise<void> {
     const colDefs: string[] = [];
 
     for (const [colName, def] of Object.entries(columns)) {
@@ -613,6 +613,8 @@ export class MssqlAdapter implements DatabaseAdapter {
 
       colDefs.push(parts.join(" "));
     }
+    // Table-level clauses from the model (ADR-0122 FOREIGN KEY ... REFERENCES ...).
+    colDefs.push(...constraints);
 
     // MSSQL doesn't have IF NOT EXISTS — use conditional DDL
     const sql = `IF NOT EXISTS (SELECT * FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME = '${name}') CREATE TABLE [${name}] (${colDefs.join(", ")})`;
@@ -626,6 +628,7 @@ export function fieldTypeToMssql(def: FieldDefinition): string {
   }
   switch (def.type) {
     case "integer":
+    case "foreignKey":   // A foreignKey column holds the referenced integer key (ADR-0122).
       return "INT";
     case "number":
     case "numeric":

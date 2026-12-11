@@ -492,7 +492,7 @@ export class SQLiteAdapter implements DatabaseAdapter {
     return !!result;
   }
 
-  createTable(name: string, columns: Record<string, FieldDefinition>): void {
+  createTable(name: string, columns: Record<string, FieldDefinition>, constraints: string[] = []): void {
     const colDefs: string[] = [];
     // A COMPOSITE key is declared ONCE, at table level (below). An inline
     // PRIMARY KEY per column is invalid DDL - SQLite rejects it outright with
@@ -515,6 +515,8 @@ export class SQLiteAdapter implements DatabaseAdapter {
     if (composite) {
       colDefs.push(`PRIMARY KEY (${pkCols.map((c) => `"${c}"`).join(", ")})`);
     }
+    // Table-level clauses from the model (ADR-0122 FOREIGN KEY ... REFERENCES ...).
+    colDefs.push(...constraints);
     this.db.exec(`CREATE TABLE IF NOT EXISTS "${name}" (${colDefs.join(", ")})`);
   }
 
@@ -534,6 +536,7 @@ export class SQLiteAdapter implements DatabaseAdapter {
 function fieldTypeToSQLite(def: FieldDefinition): string {
   switch (def.type) {
     case "integer": return "INTEGER";
+    case "foreignKey": return "INTEGER";   // A foreignKey column holds the referenced integer key (ADR-0122).
     case "number": case "numeric": return "REAL";
     case "decimal": return `DECIMAL(${def.precision ?? 10},${def.scale ?? 2})`;
     case "boolean": return "INTEGER";

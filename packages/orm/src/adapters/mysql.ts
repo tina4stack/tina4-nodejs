@@ -421,11 +421,11 @@ export class MysqlAdapter implements DatabaseAdapter {
     return rows.length > 0;
   }
 
-  createTable(name: string, columns: Record<string, FieldDefinition>): void {
+  createTable(name: string, columns: Record<string, FieldDefinition>, _constraints?: string[]): void {
     throw new Error("Use createTableAsync() for MySQL.");
   }
 
-  async createTableAsync(name: string, columns: Record<string, FieldDefinition>): Promise<void> {
+  async createTableAsync(name: string, columns: Record<string, FieldDefinition>, constraints: string[] = []): Promise<void> {
     const colDefs: string[] = [];
 
     for (const [colName, def] of Object.entries(columns)) {
@@ -446,6 +446,8 @@ export class MysqlAdapter implements DatabaseAdapter {
 
       colDefs.push(parts.join(" "));
     }
+    // Table-level clauses from the model (ADR-0122 FOREIGN KEY ... REFERENCES ...).
+    colDefs.push(...constraints);
 
     const sql = `CREATE TABLE IF NOT EXISTS \`${name}\` (${colDefs.join(", ")}) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`;
     await this.executeAsync(sql);
@@ -458,6 +460,7 @@ export function fieldTypeToMysql(def: FieldDefinition): string {
   }
   switch (def.type) {
     case "integer":
+    case "foreignKey":   // A foreignKey column holds the referenced integer key (ADR-0122).
       return "INT";
     case "number":
     case "numeric":
