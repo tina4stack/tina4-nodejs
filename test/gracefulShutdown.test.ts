@@ -242,10 +242,19 @@ async function writeApp(opts: AppOptions = {}): Promise<App> {
 }
 
 /** Poll until the app's port accepts, failing fast if the server died during boot. */
+/**
+ * Poll until the app ANSWERS, failing fast if the server died during boot.
+ *
+ * An accepted TCP connection is not readiness: before the server listens,
+ * startServer()'s port-takeover probe (a child that binds the port for a
+ * moment) accepts too. A case that signalled on that accept caught the server
+ * mid-boot - the intermittent "a teardown throw during shutdown still exits 0
+ * (code=null signal=SIGTERM)" CI failure - so readiness is a real 200.
+ */
 async function waitReady(app: App, died: () => boolean): Promise<void> {
   const deadline = Date.now() + 60_000;
   while (Date.now() < deadline) {
-    if (await portAccepts(app.port)) return;
+    if ((await httpGet(app.port, "/fast", 2000)).status === 200) return;
     if (died()) {
       throw new Error(`child died during boot:\n${readFileSync(app.logPath, "utf8").slice(-2000)}`);
     }
@@ -462,7 +471,7 @@ if (SIGNALS_DELIVERABLE) {
     // Fire the slow request, let it get INTO the handler, then signal.
     const inFlight = httpGet(b.port, "/slow");
     await sleep(600);
-    const signalledAt = Date.now();
+    const signalledAt = performance.now();
     kill(b.child, "SIGTERM");
 
     // The listener must be gone while the in-flight request is still running.
@@ -486,7 +495,7 @@ if (SIGNALS_DELIVERABLE) {
 
     // The drain must have actually WAITED - an exit faster than the remaining
     // handler time would mean the request was cut off, not drained.
-    const drainMs = Date.now() - signalledAt;
+    const drainMs = performance.now() - signalledAt;
     assert("SIGTERM drains rather than exiting immediately", drainMs >= 1000,
       `(exited ${drainMs}ms after the signal; the handler had ~1400ms left)`);
 
@@ -537,7 +546,7 @@ if (process.platform !== "win32") {
 
     const inFlight = httpGet(b.port, "/slow");
     await sleep(600);
-    const signalledAt = Date.now();
+    const signalledAt = performance.now();
     const sent = await b.server.sendBreak();
     assert("CTRL_BREAK_EVENT is delivered to the server's console process group", sent === "SENT 1 0",
       `(helper reported ${JSON.stringify(sent)})`);
@@ -546,7 +555,7 @@ if (process.platform !== "win32") {
 
     const slow = await inFlight;
     const code = await Promise.race([b.server.exit, sleep(40_000).then(() => "timeout" as const)]);
-    const drainMs = Date.now() - signalledAt;
+    const drainMs = performance.now() - signalledAt;
 
     assert("SIGBREAK lets the in-flight request finish",
       slow.status === 200 && slow.body === "SLOW-DONE",
@@ -667,10 +676,10 @@ if (SIGNALS_DELIVERABLE) {
   try {
     const inFlight = httpGet(b.port, "/slow", 20_000);
     await sleep(400);
-    const signalledAt = Date.now();
+    const signalledAt = performance.now();
     await b.signal();
     const exit = await b.exit(20_000);
-    const elapsed = Date.now() - signalledAt;
+    const elapsed = performance.now() - signalledAt;
     void inFlight;
 
     assert("TINA4_SHUTDOWN_TIMEOUT bounds the drain",
