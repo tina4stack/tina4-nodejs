@@ -107,6 +107,26 @@ export function resetResponse(res: Tina4Response): void {
   }
 }
 
+/**
+ * Drop the selected representation so an error response can replace it: the
+ * body, an open file and the fields that describe that body (Content-Type,
+ * Content-Length, Content-Disposition). Every other field already set - a
+ * cookie, the request id, security and CORS headers, anything the handler or
+ * a hook added - stays, as it does in tina4-python, tina4-php and tina4-ruby.
+ * A failed HANDLER is different: dispatch calls resetResponse() first, which
+ * puts the fields back to their state before the handler ran.
+ */
+export function dropRepresentation(res: Tina4Response): void {
+  const state = stateOf(res);
+  if (!state || state.raw.headersSent) return;
+  closeFile(state);
+  state.body = null;
+  state.selected = false;
+  state.raw.removeHeader("Content-Type");
+  state.raw.removeHeader("Content-Length");
+  state.raw.removeHeader("Content-Disposition");
+}
+
 /** Mark the handler's untouched, empty response as 204 No Content (ADR-0050 amendment). */
 export function selectNoContent(res: Tina4Response): void {
   const state = stateOf(res);
