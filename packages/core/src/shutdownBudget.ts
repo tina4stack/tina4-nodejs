@@ -36,6 +36,16 @@ export interface ShutdownBudget {
   drainSeconds: number;
 }
 
+/** Trim ASCII space, tab, CR and LF only (a loop: an anchored regex here backtracks polynomially). */
+function trimAsciiWhitespace(value: string): string {
+  const blank = (c: string): boolean => c === " " || c === "\t" || c === "\r" || c === "\n";
+  let start = 0;
+  let end = value.length;
+  while (start < end && blank(value[start])) start++;
+  while (end > start && blank(value[end - 1])) end--;
+  return value.slice(start, end);
+}
+
 /**
  * Split TINA4_SHUTDOWN_TIMEOUT into the drain and the cleanup reserve.
  * `raw` defaults to the environment; unset or blank selects 30 seconds.
@@ -43,7 +53,7 @@ export interface ShutdownBudget {
  * plain positive decimal number of seconds.
  */
 export function resolveShutdownBudget(raw: string | null | undefined = process.env[SHUTDOWN_ENV]): ShutdownBudget {
-  const text = (raw ?? "").replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, "");
+  const text = trimAsciiWhitespace(raw ?? "");
   let timeout = DEFAULT_SHUTDOWN_TIMEOUT_SECONDS;
   if (text !== "") {
     if (!DECIMAL.test(text) || Number(text) <= 0) {

@@ -27,6 +27,7 @@ import { request } from "node:http";
 import { pathToFileURL } from "node:url";
 import { moduleUrl, killProcessTree } from "./_portableSpawn.ts";
 import { resolveShutdownBudget, drainWholeSeconds, ShutdownCoordinator, ShutdownConfigError } from "../packages/core/src/shutdown.ts";
+import { ShutdownLifecycle, SHUTDOWN_STATES } from "../packages/core/src/shutdownLifecycle.ts";
 
 const REPO = resolve(import.meta.dirname, "..");
 const TSX_LOADER = pathToFileURL(join(REPO, "node_modules", "tsx", "dist", "loader.mjs")).href;
@@ -271,6 +272,11 @@ const fresh = (): [ShutdownCoordinator, Recorder] => {
   const log = new Recorder();
   return [new ShutdownCoordinator(resolveShutdownBudget("4"), log), log];
 };
+{ // the coordinator is the shared six-state machine, in the fixture's order
+  const [c] = fresh();
+  assert("the coordinator is the ShutdownLifecycle state machine",
+    c instanceof ShutdownLifecycle && JSON.stringify(SHUTDOWN_STATES) === JSON.stringify(FIXTURE.constants.states));
+}
 { // SD_S01
   const [c] = fresh();
   assert("coordinator_starts_in_starting", c.state === "STARTING" && c.shuttingDown() === false);
