@@ -149,12 +149,16 @@ async function main() {
     });
 
     await check("a route declared cached keeps a response no longer than its own max age", async () => {
+      // Proven by expiry, not by X-Cache-TTL (whose meaning differs across the
+      // four frameworks): within max-age the entry is served, and once max-age
+      // has passed the handler runs again, although the route's own TTL has not.
       const first = await get("/route-cache/max-age");
       const second = await get("/route-cache/max-age");
-      const max = VALUES.response_max_age;
-      return (first.headers.get("x-cache") === "MISS" && ttlOf(first.headers) <= max
-        && second.headers.get("x-cache") === "HIT" && ttlOf(second.headers) <= max && callsOf(second.body) === 1)
-        || `x-cache=${first.headers.get("x-cache")},${second.headers.get("x-cache")} ttl=${first.headers.get("x-cache-ttl")},${second.headers.get("x-cache-ttl")} calls=${second.body}`;
+      await new Promise((resolve) => setTimeout(resolve, (VALUES.response_max_age + 1) * 1000));
+      const third = await get("/route-cache/max-age");
+      return (first.headers.get("x-cache") === "MISS" && second.headers.get("x-cache") === "HIT"
+        && callsOf(second.body) === 1 && third.headers.get("x-cache") !== "HIT" && callsOf(third.body) === 2)
+        || `x-cache=${first.headers.get("x-cache")},${second.headers.get("x-cache")},${third.headers.get("x-cache")} calls=${first.body},${second.body},${third.body}`;
     });
 
     await check("a route declared cached never stores a page with a cookie bound form token", async () => {

@@ -1905,10 +1905,9 @@ export function responseCache(config?: ResponseCacheConfig): Middleware {
     if (cached) {
       // Cache HIT — serve from the (possibly distributed) backend.
       res.header("X-Cache", "HIT");
-      // X-Cache-TTL is the seconds the entry has left (parity with Python, which
-      // sets it alongside X-Cache).
-      const left = typeof cached.expiresAt === "number" ? Math.ceil((cached.expiresAt - Date.now()) / 1000) : ttl;
-      res.header("X-Cache-TTL", String(Math.max(0, left)));
+      // X-Cache-TTL advertises the configured cache lifetime in seconds
+      // (parity with Python/PHP/Ruby, which set it alongside X-Cache).
+      res.header("X-Cache-TTL", String(ttl));
       res.header("Content-Type", cached.contentType);
       res(cached.body, cached.statusCode, cached.contentType);
       return;
@@ -1945,9 +1944,7 @@ export function responseCache(config?: ResponseCacheConfig): Middleware {
       }
 
       res.header("X-Cache", "MISS");
-      // The lifetime the entry was stored with: the TTL cut to the response's
-      // own freshness (RFC 9111 s4.2.1), so the header never promises more.
-      res.header("X-Cache-TTL", String(captured ? storeTtl : ttl));
+      res.header("X-Cache-TTL", String(ttl));
       return originalEnd(chunk, ...args);
     } as any;
 
