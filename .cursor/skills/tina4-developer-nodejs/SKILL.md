@@ -712,6 +712,14 @@ The genuine technical limits — keep them:
    writing `style="..."`, make a CSS class instead. (Browser-side JS and reactive components are the
    `tina4-js` skill's domain.)
 
+8. **A foreign key field makes no foreign key in the database, PostgreSQL included.**
+   A `foreignKey` field wires the relationship accessors and stops there: Tina4 writes no
+   `REFERENCES` or `ON DELETE` clause on any engine, and PostgreSQL won't add one for you. Without
+   a constraint, a parent row can be deleted under its children and a foreign key column can
+   point at nothing. When the database must enforce the link, write the constraint in a
+   migration, and on PostgreSQL index the column in the same migration, since PostgreSQL never
+   indexes a referencing column by itself. The example is in `references/data-and-orm.md`.
+
 ### Authentication — Secure by Default, Don't Open Write Routes Casually
 
 **Tina4 Node is secure by default.** File-based **GET** routes are public; file-based
