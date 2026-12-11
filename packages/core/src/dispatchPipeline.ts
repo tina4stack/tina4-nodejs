@@ -253,6 +253,11 @@ function clearNotModifiedHeaders(rawRes: ServerResponse): void {
 
 function applyResponseValidator(rawReq: IncomingMessage, rawRes: ServerResponse, body: Buffer): boolean {
   if ((rawRes.statusCode || 200) !== 200 || body.length === 0) return false;
+  // A no-store response gets no validator and is never answered 304: nothing
+  // may keep it, so nothing can revalidate it, and a health probe answered 304
+  // from an old ETag is a healthy answer for the wrong moment (ADR-0046).
+  const cacheControl = [rawRes.getHeader("cache-control") ?? ""].flat().join(",");
+  if (/(^|,)\s*no-store\s*(,|$)/i.test(cacheControl)) return false;
   let etag = rawRes.getHeader("etag");
   if (!etag) {
     etag = `"${createHash("md5").update(body).digest("hex").slice(0, 16)}"`;

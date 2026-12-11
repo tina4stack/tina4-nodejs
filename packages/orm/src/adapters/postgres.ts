@@ -319,6 +319,31 @@ export class PostgresAdapter implements DatabaseAdapter {
     }
   }
 
+  /**
+   * The readiness probe (ADR-0046): `SELECT 1` with pg's per-query
+   * `query_timeout` set to the time left, so a server that accepted the
+   * statement and never answers releases the probe AT the deadline. A link the
+   * server dropped is rebuilt first, its connect bounded the same way
+   * (connectTimeoutMillis reads the readiness deadline). On any failure the
+   * link is ended and marked dead: a query pg gave up on may still be answered
+   * later, and the next statement must not read that answer as its own.
+   */
+  async readinessProbe(budgetMs: number): Promise<void> {
+    try {
+      await this.ensureLiveConnection();
+      this.ensureConnected();
+      await this.client!.query({ text: "SELECT 1", query_timeout: Math.max(1, Math.ceil(budgetMs)) } as any);
+    } catch (error) {
+      this.connectionIsDead = true;
+      const client = this.client as unknown as { end(): Promise<void>; connection?: { stream?: { destroy?(): void } } } | null;
+      if (client) {
+        void Promise.resolve(client.end()).catch(() => { /* already gone */ });
+        client.connection?.stream?.destroy?.(); // end() waits on a peer that may never answer
+      }
+      throw error;
+    }
+  }
+
   // Transaction control (BEGIN/COMMIT/ROLLBACK) runs RAW - no reconnect, no
   // pre-heal. A failed BEGIN/COMMIT/ROLLBACK must surface so the connection-pool
   // layer can discard the connection and restore capacity; reconnecting or

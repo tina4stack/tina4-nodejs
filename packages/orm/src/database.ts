@@ -15,6 +15,8 @@ import { canonicalConnectionUrl, splitConnectionUrl } from "../../core/src/conne
 import { CachedDatabaseAdapter, type CachedAdapterOptions } from "./cachedDatabase.js";
 import { QueryCache, SQLTranslator } from "./sqlTranslator.js";
 import { quoteIdentifierAnsi, assertColumnNames } from "./adapters/sqlDialect.js";
+import { Readiness } from "../../core/src/readiness.js";
+import { withReadinessDeadline } from "./connectTimeout.js";
 
 /**
  * v3.13.12 — strip trailing `;` and whitespace from user-supplied SQL
@@ -465,6 +467,36 @@ export function setAdapter(adapter: DatabaseAdapter): DatabaseAdapter {
  *
  * Returns the same instance so it composes cleanly around a `return`.
  */
+/**
+ * The open Database instances, held weakly, for the framework `database`
+ * readiness check (ADR-0046). A Database leaves it when it is closed or
+ * collected; a closed connection is never probed.
+ */
+const liveDatabases = new Set<WeakRef<Database>>();
+
+/** The engine's cheapest non-mutating statement, for the readiness probe. */
+export function readinessStatement(engine: string): string {
+  return engine === "firebird" ? "SELECT 1 FROM RDB$DATABASE" : "SELECT 1";
+}
+
+/**
+ * The framework `database` readiness check (ADR-0046 decision D): every open
+ * Database in this process is probed, all together, each with the engine's
+ * cheapest non-mutating round trip. A Database that is open and cannot answer
+ * makes the instance not ready.
+ */
+async function databaseReadinessCheck(remainingMs: number): Promise<boolean> {
+  const deadline = performance.now() + remainingMs;
+  const open: Database[] = [];
+  for (const ref of [...liveDatabases]) {
+    const db = ref.deref();
+    if (db) open.push(db);
+    else liveDatabases.delete(ref);
+  }
+  await Promise.all(open.map((db) => db._readinessProbe(deadline)));
+  return true;
+}
+
 function exposeDb(db: Database): Database {
   (globalThis as any).__tina4_db = db;
   return db;
@@ -718,6 +750,46 @@ export class Database {
   constructor(adapter: DatabaseAdapter) {
     this.adapter = adapter;
     if (adapter) lenders.set(adapter, this);
+    // An opened connection is an ACTIVATED dependency: it gates readiness by
+    // default, unless the application downgraded it with
+    // Readiness.unregister("database") (ADR-0046 decision D).
+    this.readinessRef = new WeakRef(this);
+    liveDatabases.add(this.readinessRef);
+    Readiness._registerFramework("database", databaseReadinessCheck);
+  }
+
+  /** This Database's entry in the readiness set; removed by close(). */
+  private readinessRef: WeakRef<Database> | null = null;
+
+  /**
+   * One non-mutating round trip on a borrowed connection; throws when it cannot
+   * answer by `deadline` (a performance.now() instant). @internal
+   *
+   * Bounded at the driver where the driver allows (ADR-0046 decision B): a
+   * reconnect's connect timeout is cut to the time left (withReadinessDeadline),
+   * and an adapter with a readinessProbe() bounds its own statement. A
+   * connection that fails the probe is retired, not lent again, so the next
+   * borrower opens a fresh one instead of drawing a dead socket.
+   */
+  async _readinessProbe(deadline: number): Promise<void> {
+    await withReadinessDeadline(deadline, async () => {
+      const adapter = await this.acquireAdapter({});
+      let failed = false;
+      try {
+        const raw = adapter instanceof CachedDatabaseAdapter ? adapter.rawAdapter() : adapter;
+        const remaining = Math.max(1, Math.ceil(deadline - performance.now()));
+        if (typeof raw.readinessProbe === "function") {
+          await raw.readinessProbe(remaining);
+        } else {
+          await directFetchOne(raw, readinessStatement(raw.getDatabaseType()));
+        }
+      } catch (error) {
+        failed = true;
+        throw error;
+      } finally {
+        await this.releaseAdapter(adapter, failed);
+      }
+    });
   }
 
   /** @internal The connection this async context holds (transaction or operation), or null. */
@@ -1502,6 +1574,8 @@ export class Database {
 
   /** Close all database connections (pool or single). */
   close(): void {
+    if (this.readinessRef) liveDatabases.delete(this.readinessRef);
+    this.readinessRef = null;
     this.discardedSlots.clear();
     if (this._poolSize > 0) {
       for (let i = 0; i < this.pool.length; i++) {

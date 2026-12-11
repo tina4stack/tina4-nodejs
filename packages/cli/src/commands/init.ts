@@ -23,6 +23,31 @@ export function changeDirectoryHint(absPath: string, platform: NodeJS.Platform =
   return platform === "win32" ? `pushd "${absPath}"` : `cd "${absPath}"`;
 }
 
+/**
+ * The Dockerfile `init` scaffolds. Exported so the health contract runner
+ * checks the exact text a new project gets (ADR-0046: one HEALTHCHECK on
+ * /health, runtime-native).
+ */
+export const SCAFFOLD_DOCKERFILE = `# Build stage
+FROM node:24-alpine3.23 AS build
+WORKDIR /app
+COPY package*.json ./
+RUN npm ci --production
+COPY . .
+
+# Runtime stage
+FROM node:24-alpine3.23
+WORKDIR /app
+COPY --from=build /app .
+ENV HOST=0.0.0.0
+ENV PORT=7148
+EXPOSE 7148
+# Liveness on /health with the node already in the image: a 2xx is healthy,
+# anything else (404, 503, refused, a hang past 2.5s) is not.
+HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 CMD ["node", "-e", "setTimeout(()=>process.exit(1),2500).unref();require('http').get({host:'127.0.0.1',port:process.env.PORT||7148,path:'/health',timeout:2000},r=>process.exit(r.statusCode>=200&&r.statusCode<300?0:1)).on('error',()=>process.exit(1)).on('timeout',()=>process.exit(1))"]
+CMD ["npx", "tina4nodejs", "serve", "--production"]
+`;
+
 export async function initProject(name: string): Promise<void> {
   const targetDir = name === "." ? process.cwd() : resolve(name);
   const projectName = name === "." ? basename(process.cwd()) : basename(name);
@@ -139,22 +164,7 @@ data/
   if (!existsSync(join(targetDir, "Dockerfile"))) {
     writeFileSync(
       join(targetDir, "Dockerfile"),
-      `# Build stage
-FROM node:24-alpine3.23 AS build
-WORKDIR /app
-COPY package*.json ./
-RUN npm ci --production
-COPY . .
-
-# Runtime stage
-FROM node:24-alpine3.23
-WORKDIR /app
-COPY --from=build /app .
-ENV HOST=0.0.0.0
-ENV PORT=7148
-EXPOSE 7148
-CMD ["npx", "tina4nodejs", "serve", "--production"]
-`
+      SCAFFOLD_DOCKERFILE
     );
   }
 

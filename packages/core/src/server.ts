@@ -51,7 +51,7 @@ import { tryServeStatic, staticLookupPath } from "./static.js";
 import { loadEnv, isTruthy } from "./dotenv.js";
 import { isDebugMode } from "./errorOverlay.js";
 import { generateNonce, runWithCspNonce, currentCspNonce } from "./csp.js";
-import { createHealthRoutes } from "./health.js";
+import { SystemRoutes, configureSystemRoutes, currentSystemRoutes, answerSystemRoute, reservedConflicts, SystemRouteError } from "./health.js";
 import { rateLimiter, loadRateLimitPolicy } from "./rateLimiter.js";
 import { Log } from "./logger.js";
 import { DevAdmin, RequestInspector, WsTracker, devRequestDenial, devHostAllowed, devPeerAllowed, devToolbarAllowed } from "./devAdmin.js";
@@ -1654,6 +1654,13 @@ export interface DispatchContext {
   templatesDir: string;
   frondEngine: { render(file: string, data: Record<string, unknown>): string } | null;
   swaggerAssetsEnabled: boolean;
+  /**
+   * This server instance's health and readiness routes (ADR-0046): paths and
+   * readiness deadline fixed at startServer, and its one uptime start point.
+   * Absent on a context built without a server (buildDispatchContext): those
+   * read the environment per request (currentSystemRoutes).
+   */
+  system?: SystemRoutes;
 }
 
 /**
@@ -1881,6 +1888,12 @@ async function dispatchInner(
   // res.render() is handled natively by response.ts via Frond
 
   try {
+    // SYSTEM ROUTES FIRST (ADR-0046): health and readiness are answered before
+    // the session load, CORS, rate limiting, every middleware and route
+    // matching, so no application code can turn a probe into a 503 or shadow
+    // it with a catch-all. See answerSystemStage.
+    if (await answerSystemStage(ctx, req, res)) return;
+
     // Gate before middleware, matching and automatic OPTIONS handling (ADR-0082).
     // Tested on the path the ROUTER matches (matchablePath), never the path as
     // sent: the router decodes "/__d%65v/api/status" to the /__dev/api/status
@@ -2010,6 +2023,25 @@ async function dispatchInner(
   } finally {
     await finaliseResponse(res);
   }
+}
+
+/**
+ * The system-route stage (ADR-0046): answer health and readiness with
+ * framework transport only, or return false for any other path.
+ *
+ * Only the request id (stamped by runDispatch before this), the security
+ * headers and the request log touch a system route, and none of them can
+ * change its status. The transport interceptors installed above still apply:
+ * HEAD keeps the GET headers and drops the body, and the ETag step skips a
+ * no-store response.
+ */
+async function answerSystemStage(ctx: DispatchContext, req: Tina4Request, res: Tina4Response): Promise<boolean> {
+  const system = ctx.system ?? currentSystemRoutes();
+  const rawPath = matchablePath(req.rawPath ?? req.path);
+  if (system.pathOf(rawPath) === null) return false;
+  requestLogger()(req, res, () => { /* logs on finish */ });
+  SecurityHeadersMiddleware.beforeSecurity(req, res);
+  return answerSystemRoute(system, req, res, rawPath, TINA4_VERSION);
 }
 
 /**
@@ -2278,6 +2310,13 @@ export async function startServer(config?: Tina4Config): Promise<{
   // a RateLimitConfigError naming the setting.
   loadRateLimitPolicy();
 
+  // Health and readiness paths and the readiness deadline (ADR-0046), read
+  // after dotenv and fixed for this server instance. An invalid or colliding
+  // TINA4_HEALTH_PATH / TINA4_READINESS_PATH, or an invalid
+  // TINA4_READINESS_TIMEOUT, stops the start with a SystemRouteError naming
+  // the setting. This is also the instance's one uptime start point.
+  const system = configureSystemRoutes();
+
   // Refuse to boot with pre-3.12 un-prefixed env vars set.
   _checkLegacyEnvVars();
 
@@ -2332,11 +2371,8 @@ export async function startServer(config?: Tina4Config): Promise<{
     router.addRoute(route);
   }
 
-  // Register health check endpoint(s). createHealthRoutes returns both the
-  // env-configured path (default /__health) and a /health legacy alias.
-  for (const healthRoute of createHealthRoutes(TINA4_VERSION)) {
-    router.addRoute(healthRoute);
-  }
+  // Health and readiness are NOT routes in this table: they are system routes
+  // answered before it (ADR-0046, answerSystemStage).
 
   // Initialize Frond template engine
   let frondEngine: any = null;
@@ -2453,8 +2489,20 @@ export async function startServer(config?: Tina4Config): Promise<{
   // calls for an in-process request; wiring both to one function is the
   // fix for feature 131 TC-DEC-01 (Node used to re-implement the dispatch
   // order in TestClient instead of calling this).
+  // An application route on an EXACT reserved path could never run: the system
+  // tier answers every method there. Fail the start naming it, rather than
+  // leave the app's own /health silently dead (ADR-0046 decision C).
+  const conflicts = reservedConflicts(system, router.getRoutes());
+  if (conflicts.length > 0) {
+    throw new SystemRouteError(
+      `${conflicts.join(", ")}: ${conflicts.length === 1 ? "this path is" : "these paths are"} reserved `
+      + `for the health and readiness probes (${[...system.paths.all].join(", ")}). Move the `
+      + `application route; a parameterised route such as /{slug} is allowed.`,
+    );
+  }
+
   const dispatchCtx: DispatchContext = {
-    router, middleware, port, staticDir, srcPublicDir, templatesDir, frondEngine, swaggerAssetsEnabled,
+    router, middleware, port, staticDir, srcPublicDir, templatesDir, frondEngine, swaggerAssetsEnabled, system,
   };
   const dispatch = (rawReq: IncomingMessage, rawRes: ServerResponse): Promise<void> =>
     runDispatch(dispatchCtx, rawReq, rawRes);

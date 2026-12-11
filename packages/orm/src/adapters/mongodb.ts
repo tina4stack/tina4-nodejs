@@ -567,6 +567,18 @@ export class MongodbAdapter implements DatabaseAdapter {
     }
   }
 
+  /**
+   * The readiness probe (ADR-0046): the `ping` command, Mongo's cheapest
+   * non-mutating round trip, with the driver's per-operation `timeoutMS` set
+   * to the time left (client-side, so it covers server selection as well as
+   * the reply).
+   */
+  async readinessProbe(budgetMs: number): Promise<void> {
+    this.ensureConnected();
+    const reply = await this.db.command({ ping: 1 }, { timeoutMS: Math.max(1, Math.ceil(budgetMs)) });
+    if (!reply || Number(reply.ok) !== 1) throw new Error("MongoDB ping was not acknowledged");
+  }
+
   /** Execute a SQL-like statement translated to a MongoDB operation. */
   execute(sql: string, params?: unknown[]): unknown {
     throw new Error("Use executeAsync() for MongoDB — async adapter requires async methods.");

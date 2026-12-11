@@ -60,7 +60,14 @@ export { tryServeStatic } from "./static.js";
 export { loadEnv, getEnv, requireEnv, hasEnv, allEnv, resetEnv, isTruthy } from "./dotenv.js";
 export { Env } from "./env.js";
 export { Log, LogConfigurationError, LogArgumentError, LogWriteError } from "./logger.js";
-export { createHealthRoute, createHealthRoutes, healthPath } from "./health.js";
+export {
+  healthPath, readinessPath, isSystemPath, SystemRouteError, SystemRoutes, validateSystemPath,
+  resolveSystemPaths, resolveReadinessTimeout, configureSystemRoutes, currentSystemRoutes,
+  HEALTH_DEFAULT, HEALTH_ALIAS, READY_DEFAULT, READY_ALIAS, READINESS_TIMEOUT_DEFAULT,
+} from "./health.js";
+export type { SystemPaths } from "./health.js";
+export { Readiness, READINESS_NAME_PATTERN } from "./readiness.js";
+export type { ReadinessCheck, ReadinessCheckResult, ReadinessOwner } from "./readiness.js";
 export { rateLimiter, RateLimitConfigError } from "./rateLimiter.js";
 export { isTrustedProxy, trustedProxyNetworks, resolveClientIp, resetTrustedProxyCache } from "./trustedProxy.js";
 export type { RateLimiterConfig } from "./rateLimiter.js";

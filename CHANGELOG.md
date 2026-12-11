@@ -25,6 +25,17 @@ https://tina4.com/nodejs/36-releases
 - `status()` and the status arguments accept only a whole number from 200 to 599 (`TypeError`/`RangeError`); `redirect()` only 301, 302, 303, 307 and 308. `html()`, `text()` and `xml()` take a string only (`TypeError` otherwise).
 - New exports: `ResponseSerializationError`, `ResponseAlreadyCommitted`, `toResponseData`, `toResponseJson`, `isoInstant`, `MIME_TABLE`, `isAnswered`, `commitResponse`. New readers on the builder: `getStatus()`, `getHeader()`, `getHeaders()`, `getBody()`.
 
+### Breaking: health and readiness are system routes (ADR-0046)
+
+- **An application route on an exact reserved path fails startup.** `/health`, `/ready`, `/__health`, `/__ready` and the configured `TINA4_HEALTH_PATH` / `TINA4_READINESS_PATH` belong to the framework; a route of any method on one of them stops `startServer()` with an error naming the path and the word "reserved". Migration: move your own `/health` or `/ready` route to another path (a parameterised route such as `/{slug}` is still allowed and never answers a probe).
+- **Health paths are validated literally, never repaired.** `TINA4_HEALTH_PATH=alive` used to become `/alive` and `" /x "` was trimmed; both now fail startup naming the variable. A path is one leading `/` and segments of `A-Z a-z 0-9 . _ ~ -` (no trailing slash, parameters, query or `.`/`..`). Unset or empty selects the default; the health and readiness sets must not overlap. Migration: correct the environment value.
+- **Health bypasses application middleware.** Probes are answered before the session load, CORS, rate limiting, every global/group/route middleware (before and after), the auth gate and route matching. Only the request id, the security headers and the request log touch them. Migration: move probe-specific telemetry out of middleware.
+- **Readiness is new:** `/__ready` (`TINA4_READINESS_PATH`) and the permanent `/ready` answer `{status, uptime, framework, checks}` (+ `version` in debug): 200 when every registered check passes or none exist, else 503. Each check is `{status, latency_ms}` only, sorted by name; no error text is ever exposed. `Readiness.register/unregister/list/clearApplicationChecks` is exported; a check passes only on exactly `true`. All checks run together against one `TINA4_READINESS_TIMEOUT` deadline (seconds, default 5; invalid fails startup). Opening a database registers the framework `database` check (`SELECT 1`, Firebird `SELECT 1 FROM RDB$DATABASE`, MongoDB `ping`); `Readiness.unregister("database")` downgrades it for good.
+- GET/HEAD on a probe send `Cache-Control: no-store` and no `ETag`/`Last-Modified`; `If-None-Match` never yields 304. OPTIONS answers 204 and other methods 405, both with `Allow: GET, HEAD, OPTIONS`. Any response carrying `no-store` no longer gets the automatic ETag.
+- Uptime is monotonic (`process.hrtime`) from one start point per server instance; registering routes no longer resets it.
+- `createHealthRoute()` and `createHealthRoutes()` are removed (health is no longer an ordinary route); `healthPath()` remains and now throws on an invalid value. New exports: `Readiness`, `isSystemPath`, `readinessPath`, `SystemRouteError`, `SystemRoutes`.
+- **The base image and the `init` Dockerfile carry a `HEALTHCHECK`** on `http://127.0.0.1:$PORT/health`, using the image's own `node` (no curl or wget). Deployment tooling must not assume an `unhealthy` status alone restarts the container.
+
 ### Added
 
 - **`TINA4_COEP`, an opt-in Cross-Origin-Embedder-Policy header (ADR-0097).** Unset or blank sends
