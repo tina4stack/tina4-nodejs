@@ -1876,10 +1876,10 @@ export function responseCache(config?: ResponseCacheConfig): Middleware {
 
   if (ttl <= 0) {
     // Cache disabled — pass through
-    return (_req, _res, next) => next();
+    return markResponseCache((_req, _res, next) => next());
   }
 
-  return async (req, res, next) => {
+  return markResponseCache(async (req, res, next) => {
     // Only cache GET requests
     if (req.method !== "GET") {
       next();
@@ -1949,7 +1949,14 @@ export function responseCache(config?: ResponseCacheConfig): Middleware {
     } as any;
 
     next();
-  };
+  });
+}
+
+/** Stamp a middleware as the response cache, so a route declared cached can
+ * recognise one it already lists (router.ts, `.cache()`). */
+function markResponseCache(mw: Middleware): Middleware {
+  Object.defineProperty(mw, Symbol.for("tina4.responseCache"), { value: true });
+  return mw;
 }
 
 /**

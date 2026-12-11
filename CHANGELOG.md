@@ -8,6 +8,11 @@ https://tina4.com/nodejs/36-releases
 
 ## Unreleased (3.13.171)
 
+### `.cache()` really caches
+
+- `.cache()` on a route set a flag nothing read, so the route was never cached unless `responseCache` was also listed as middleware. Now `.cache()` puts the route behind the response cache with no middleware listed, for every route the ref holds (`any()` and group routes included). `.cache(ttl)` takes an optional TTL in seconds; with none it is `TINA4_CACHE_TTL` (default 60). It is the same `responseCache` with the same rules (no-store, RFC 9111 freshness, per-credential entries, never a page with a cookie-bound form token). A route that also lists `responseCache` runs it once.
+- Upgrading: a route marked `.cache()` that relied on the declaration doing nothing will now serve cached responses for its TTL. Remove `.cache()` from any route whose GET response must be fresh on every request.
+
 ### A public form page stores no session (ADR-0119)
 
 - `{{ form_token() }}` rendered for a visitor without a session binds the token to a signed `tina4_csrf` cookie (HttpOnly, SameSite=Lax, Path=/, Secure on HTTPS, browser-session lifetime) instead of storing a session. A visitor with a session keeps the session binding. `CsrfMiddleware` refuses a cookie-bound token without its cookie, with a cookie whose signature does not verify, or with another visitor's cookie (403 `CSRF_INVALID`).
