@@ -59,7 +59,6 @@ function assert(label: string, condition: boolean, detail = ""): void {
 
 const SECRET = "test-secure-handoff-secret-01234";
 process.env.TINA4_SECRET = SECRET;
-process.env.TINA4_RATE_LIMIT = "100000";
 
 const root = mkdtempSync(join(tmpdir(), "tina4-securehandoff-"));
 mkdirSync(join(root, "src/routes/api/login"), { recursive: true });
@@ -157,7 +156,6 @@ try {
 } finally {
   server.close();
   try { rmSync(root, { recursive: true }); } catch { /* ignore */ }
-  delete process.env.TINA4_RATE_LIMIT;
 }
 
 console.log(`\n${"=".repeat(50)}`);

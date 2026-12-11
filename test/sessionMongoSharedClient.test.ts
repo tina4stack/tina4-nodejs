@@ -159,7 +159,6 @@ delete process.env.TINA4_SESSION_MONGO_URI;
 delete process.env.TINA4_SESSION_MONGO_URL;
 delete process.env.TINA4_MONGO_FORCE_RAW;
 process.env.TINA4_DEBUG = "false";
-process.env.TINA4_RATE_LIMIT = "100000";
 
 function visit(cookie = ""): Promise<{ status: number; cookie: string; visits: number }> {
   return new Promise((resolveVisit, reject) => {

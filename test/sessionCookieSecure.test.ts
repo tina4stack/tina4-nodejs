@@ -78,10 +78,9 @@ export default async function (req: any, res: any) {
 }
 `);
 
-// Isolate session files to a temp dir; keep the rate limiter out of the way.
+// Isolate session files to a temp dir.
 const sessDir = mkdtempSync(join(tmpdir(), "tina4-sess-"));
 process.env.TINA4_SESSION_PATH = sessDir;
-process.env.TINA4_RATE_LIMIT = "100000";
 // Ensure a clean baseline for the env-driven cases.
 delete process.env.TINA4_SESSION_SECURE;
 delete process.env.TINA4_SESSION_SAMESITE;
@@ -161,7 +160,6 @@ server.close();
 
 // Cleanup
 delete process.env.TINA4_SESSION_PATH;
-delete process.env.TINA4_RATE_LIMIT;
 if (savedTrustedProxies === undefined) delete process.env.TINA4_TRUSTED_PROXIES;
 else process.env.TINA4_TRUSTED_PROXIES = savedTrustedProxies;
 try { rmSync(TEST_DIR, { recursive: true, force: true }); } catch { /* ignore */ }

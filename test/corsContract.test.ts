@@ -80,7 +80,7 @@ interface Reply { status: number; headers: http.IncomingHttpHeaders; body: strin
 async function boot(origins?: string): Promise<Server> {
   const port = await freePort();
   const childEnv: Record<string, string | undefined> = {
-    ...process.env, PORT: String(port), TINA4_DEBUG: "false", TINA4_RATE_LIMIT: "100000",
+    ...process.env, PORT: String(port), TINA4_DEBUG: "false",
     TINA4_OVERRIDE_CLIENT: "true", TINA4_NO_AI_PORT: "true", TINA4_NO_BROWSER: "true",
   };
   delete childEnv.TINA4_CORS_ORIGINS;

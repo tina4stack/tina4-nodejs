@@ -54,7 +54,6 @@ process.env.TINA4_LOG_LEVEL = "DEBUG";
 process.env.TINA4_LOG_FORMAT = "json";
 process.env.TINA4_SUPPRESS = "true";     // no boot banner in the test output
 process.env.TINA4_NO_BROWSER = "true";
-process.env.TINA4_RATE_LIMIT = "10000";
 process.env.TINA4_DEBUG = "true";        // dual-port mode is a DEBUG feature
 delete process.env.TINA4_NO_AI_PORT;     // the AI port must be live for this test
 

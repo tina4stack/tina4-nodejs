@@ -36,7 +36,6 @@ function assert(label: string, condition: boolean): void {
   else { failed++; console.log(`  \x1b[31mFAIL\x1b[0m ${label}`); }
 }
 
-process.env.TINA4_RATE_LIMIT = "100000";
 process.env.TINA4_NO_BROWSER = "true";
 // A short heartbeat so the slow-stream cases below cross several beats.
 process.env.TINA4_SSE_HEARTBEAT = "0.05";

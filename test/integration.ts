@@ -84,8 +84,7 @@ writeFileSync(join(TEST_DIR, "src/templates/test.html.twig"), `<h1>{{ title }}</
 writeFileSync(join(TEST_DIR, "public/test.txt"), "static content");
 
 // 2. Start server
-// Set high rate limit so integration tests don't get throttled and prevent cluster mode
-process.env.TINA4_RATE_LIMIT = "10000";
+// Prevent cluster mode
 process.env.TINA4_DEBUG = "true";
 
 // Set up auth secret and generate a test token for write operations
@@ -255,7 +254,6 @@ console.log(`${"=".repeat(50)}\n`);
 
 // Cleanup
 server.close();
-delete process.env.TINA4_RATE_LIMIT;
 delete process.env.TINA4_DEBUG;
 delete process.env.TINA4_SECRET;
 rmSync(TEST_DIR, { recursive: true, force: true });

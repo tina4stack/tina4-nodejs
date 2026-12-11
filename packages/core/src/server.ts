@@ -38,6 +38,8 @@ import {
   headStripIntercept,
   compressionEtagIntercept,
   csrfCookieIntercept,
+  rateLimitStage,
+  rateLimitFinalHeaders,
   sessionAutoStart,
 } from "./dispatchPipeline.js";
 import { runWithFormTokenSession, currentFormTokenSessionId } from "./session.js";
@@ -52,7 +54,7 @@ import { loadEnv, isTruthy } from "./dotenv.js";
 import { isDebugMode } from "./errorOverlay.js";
 import { generateNonce, runWithCspNonce, currentCspNonce } from "./csp.js";
 import { createHealthRoutes } from "./health.js";
-import { rateLimiter, loadRateLimitPolicy } from "./rateLimiter.js";
+import { loadRateLimitPolicy } from "./rateLimiter.js";
 import { Log } from "./logger.js";
 import { DevAdmin, RequestInspector, WsTracker, devRequestDenial, devHostAllowed, devPeerAllowed, devToolbarAllowed } from "./devAdmin.js";
 import { CLOSE_GOING_AWAY, devReloadWs, serveWebSocketRoute, wsRouteManager } from "./websocket.js";
@@ -1881,6 +1883,9 @@ async function dispatchInner(
   // res.render() is handled natively by response.ts via Frond
 
   try {
+    // Count the request before anything else can answer it (ADR-0049): a 404,
+    // a failed sign-in and a bare OPTIONS all take a token.
+    if (await rateLimitStage(req, res)) return;
     // Gate before middleware, matching and automatic OPTIONS handling (ADR-0082).
     // Tested on the path the ROUTER matches (matchablePath), never the path as
     // sent: the router decodes "/__d%65v/api/status" to the /__dev/api/status
@@ -2008,6 +2013,7 @@ async function dispatchInner(
   } catch (err) {
     await renderDispatchError(err, req, res, ctx.templatesDir);
   } finally {
+    rateLimitFinalHeaders(req, res);
     await finaliseResponse(res);
   }
 }
@@ -2273,10 +2279,12 @@ export async function startServer(config?: Tina4Config): Promise<{
   // actionable message naming TINA4_SECRET.
   requireBootSecret();
 
-  // The rate-limit policy is read once, here, before any worker is forked. A
-  // TINA4_RATE_LIMIT or TINA4_RATE_WINDOW that cannot work stops the start with
-  // a RateLimitConfigError naming the setting.
-  loadRateLimitPolicy();
+  // The rate-limit policy is read once, here, before any worker is forked
+  // (ADR-0049). A TINA4_RATE_LIMIT, TINA4_RATE_WINDOW, TINA4_RATE_LIMIT_URL or
+  // TINA4_TRUSTED_PROXIES that cannot work, memory:// shared by several
+  // workers, or a shared provider that does not answer stops the start with a
+  // RateLimitConfigError naming the setting.
+  await loadRateLimitPolicy();
 
   // Refuse to boot with pre-3.12 un-prefixed env vars set.
   _checkLegacyEnvVars();
@@ -2381,13 +2389,10 @@ export async function startServer(config?: Tina4Config): Promise<{
   // Auto-wire i18n → template global t() when locale files exist
   wireLocaleGlobal(frondEngine, base);
 
-  // Built-in middleware. The rate limiter is on by default (100 requests per
-  // 60 s per client address); TINA4_RATE_LIMIT=false/0/no/off makes it a
-  // pass-through. It runs before route matching and never counts health and
-  // readiness probes.
+  // Built-in middleware. The rate limiter is not one: it is a dispatch stage
+  // that runs only when TINA4_RATE_LIMIT turns it on (off by default, ADR-0049).
   middleware.use(cors());
   middleware.use(requestLogger());
-  middleware.use(rateLimiter());
 
   // Security headers: register in the default chain UNCONDITIONALLY
   // (secure-by-default, SECHDR-DEC-01). It is CLASS middleware (a beforeSecurity

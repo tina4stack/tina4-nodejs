@@ -52,8 +52,8 @@ sent through the `mongodb` package (`npm install mongodb`).
 
 Sign-in calls `req.session.regenerate()` before storing who the user is, so the session id the browser had
 before signing in no longer opens the signed-in session. A public page that renders `{{ form_token() }}` starts
-a session for every visitor without a cookie (stored for `TINA4_SESSION_TTL`); the rate limiter caps how fast
-one client can create them.
+a session for every visitor without a cookie (stored for `TINA4_SESSION_TTL`); turn on the rate limiter
+(`TINA4_RATE_LIMIT`, off by default) to cap how fast one client can create them.
 
 ---
 

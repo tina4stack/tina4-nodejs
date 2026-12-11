@@ -364,7 +364,6 @@ if (SYMLINKS_PERMITTED) {
   const prevPublic = process.env.TINA4_PUBLIC_DIR;
   const prevRate = process.env.TINA4_RATE_LIMIT;
   delete process.env.TINA4_DEBUG;
-  process.env.TINA4_RATE_LIMIT = "10000";
   process.env.TINA4_PUBLIC_DIR = envRoot;
 
   const port = await freePort();

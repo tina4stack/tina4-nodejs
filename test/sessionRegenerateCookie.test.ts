@@ -96,7 +96,6 @@ export default async function (req: any, res: any) {
 
 const sessDir = mkdtempSync(join(tmpdir(), "tina4-session-regenerate-cookie-"));
 process.env.TINA4_SESSION_PATH = sessDir;
-process.env.TINA4_RATE_LIMIT = "100000";
 process.env.TINA4_SECRET = process.env.TINA4_SECRET ?? "test-secret-session-regenerate-0123456789abcd";
 
 console.log("=== Session contract - regenerate mid-request re-emits the cookie (parity guard, tina4-php#253) ===\n");
@@ -135,7 +134,6 @@ if (emitted) {
 server.close();
 
 delete process.env.TINA4_SESSION_PATH;
-delete process.env.TINA4_RATE_LIMIT;
 try { rmSync(TEST_DIR, { recursive: true, force: true }); } catch { /* ignore */ }
 try { rmSync(sessDir, { recursive: true }); } catch { /* ignore */ }
 

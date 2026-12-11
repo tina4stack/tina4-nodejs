@@ -339,7 +339,6 @@ import { freePort } from "./freePort.ts";
 // The real env the /__dev gate needs: debug on. The peer is loopback because
 // every request below leaves from 127.0.0.1 over a real socket.
 process.env.TINA4_DEBUG = "true";
-process.env.TINA4_RATE_LIMIT = "100000";
 process.env.TINA4_NO_AI_PORT = "true";
 // A boot secret of at least 32 bytes, so startServer never has to generate one.
 process.env.TINA4_SECRET = "devadmin-test-secret-0123456789abcdef";

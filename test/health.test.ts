@@ -54,8 +54,7 @@ try { rmSync(TEST_DIR, { recursive: true, force: true }); } catch {}
 mkdirSync(TEST_DIR, { recursive: true });
 writeFileSync(join(TEST_DIR, "package.json"), '{"type":"module"}');
 
-// Disable rate limiter for this test and prevent cluster mode
-process.env.TINA4_RATE_LIMIT = "10000";
+// Prevent cluster mode
 process.env.TINA4_DEBUG = "true";
 
 console.log("=== Health Check Tests ===\n");
@@ -128,7 +127,6 @@ assert("Uptime is positive", health.data.uptime > 0);
 
 // Cleanup
 server.close();
-delete process.env.TINA4_RATE_LIMIT;
 delete process.env.TINA4_DEBUG;
 rmSync(TEST_DIR, { recursive: true, force: true });
 

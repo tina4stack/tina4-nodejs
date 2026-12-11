@@ -127,7 +127,8 @@ async function requireAdmin(req: Tina4Request, res: Tina4Response, next: () => v
 get("/api/admin/stats", statsHandler).secure().middleware(requireAdmin);
 ```
 
-The framework already installs CORS, request logging, and rate limiting globally. Built-in
+The framework installs CORS and request logging globally; rate limiting is built in and turned
+on with `TINA4_RATE_LIMIT` (below). Built-in
 middleware classes exported from `tina4-nodejs` include `CorsMiddleware`, `RateLimiterMiddleware`,
 `SecurityHeadersMiddleware`, `CsrfMiddleware`, `RequestLogger`.
 
@@ -204,28 +205,47 @@ Never skip CSRF protection on server-rendered forms.
 
 ## CORS, Rate Limiting
 
-Both are built in and installed globally. Override via `.env` or by configuring the middleware.
+Both are built in. CORS is installed globally; rate limiting is off until `TINA4_RATE_LIMIT` turns
+it on. Override via `.env` or by configuring the middleware.
 CORS is **deny by default** (ADR-0018), in development too: with `TINA4_CORS_ORIGINS` unset no
 `Access-Control-Allow-Origin` is sent and the browser blocks cross-origin calls. List the origins you
 allow, e.g. `TINA4_CORS_ORIGINS=http://localhost:5173,https://app.example.com` (`*` allows any, and is
 then never paired with credentials). Same-origin requests need nothing.
 
-Rate limiting is on by default: 100 requests per 60 seconds per client address. `TINA4_RATE_LIMIT`
-and `TINA4_RATE_WINDOW` (seconds) change the numbers; the policy is read once, at startup.
+Rate limiting is built in and off by default (ADR-0049). `TINA4_RATE_LIMIT=true` turns it on at
+240 requests per 60 seconds per client address; a number sets the limit (`TINA4_RATE_LIMIT=100`),
+and `TINA4_RATE_WINDOW` sets the window in seconds (default 60, decimals allowed). The policy is
+read once, at startup.
 
-- `TINA4_RATE_LIMIT=false` (or `0`, `no`, `off`) switches it off, including `RateLimiterMiddleware`,
-  and says so once in the log.
-- Any other value that is not a positive whole number stops `startServer()` with a
-  `RateLimitConfigError` naming the setting.
+- **Breaking in 3.13.171:** Node was the one port that limited every app by default (100 per 60
+  seconds). It no longer does. To keep the old behaviour set `TINA4_RATE_LIMIT=100` in `.env`, or
+  `TINA4_RATE_LIMIT=true` for the new default of 240 per 60 seconds.
+- It is a token bucket: the limit is the burst, and tokens come back at limit/window a second. A
+  refused request takes no token.
+- `TINA4_RATE_LIMIT=false` (or `0`, `no`, `off`, or unset) leaves it off; `false`/`off` also stand
+  down any `RateLimiterMiddleware` you attached, and say so once in the log.
+- A value that cannot work stops `startServer()` with a `RateLimitConfigError` naming the setting:
+  the limit, the window, `TINA4_RATE_LIMIT_URL` and `TINA4_TRUSTED_PROXIES` are all checked.
+- One process counts in memory (`TINA4_RATE_LIMIT_URL=memory://`, the default). Several workers
+  share one quota through Redis or Valkey:
+  `TINA4_RATE_LIMIT_URL=redis://:password@redis:6379/0?prefix=my-app`. Limiting on with
+  `memory://` and more than one worker (the production cluster `TINA4_PRODUCTION=true` starts, or
+  `WEB_CONCURRENCY` above 1) stops startup, because each worker would count on its own. If Redis
+  stops answering, requests are let through, one error is logged a minute, and
+  `isRateLimitDegraded()` (exported from `tina4-nodejs`) reports it until Redis is back.
 - Every request counts before route matching and before the auth gate, so a 404 and a failed
-  sign-in count too. To slow down sign-in guessing, rely on this global limiter (`TINA4_RATE_LIMIT`):
-  a limiter attached to one route runs after the auth gate and never sees a refused token.
-- Health and readiness probes
-  (`TINA4_HEALTH_PATH` or `/__health`, `/health`, `/__ready`, `/ready`) are never counted.
-- The client address honours `X-Forwarded-For` only from proxies listed in `TINA4_TRUSTED_PROXIES`.
-  Behind a proxy or load balancer, list it there, or every client shares one limit.
-- `RateLimiterMiddleware` (or `rateLimiter({ limit, windowSeconds })`) attached to a route gives that
-  route its own count.
-- Addresses whose window has passed are swept once a window.
-- Known limitation until Feature 35 (ADR-0049): counts are kept per process, so each cluster worker
-  counts on its own.
+  sign-in count too. To slow down sign-in guessing, rely on this global limiter: a
+  `RateLimiterMiddleware` attached to one route uses the same buckets and never counts a request
+  twice.
+- Health and readiness probes (`TINA4_HEALTH_PATH` or `/__health`, `/health`, `/__ready`, `/ready`,
+  exact paths only) and a CORS preflight are never counted.
+- The client address comes from the same resolver as `req.ip`, which honours `X-Forwarded-For` only
+  from proxies listed in `TINA4_TRUSTED_PROXIES` (exact addresses or CIDR ranges, as a comma list or
+  a JSON array). A malformed forwarded chain is ignored and the proxy's own address is used. Behind a
+  proxy or load balancer, list it there, or every client shares one limit.
+- Every allowed response carries `X-RateLimit-Limit`, `X-RateLimit-Remaining` and
+  `X-RateLimit-Reset` (the Unix time the bucket is full again). A refusal is a 429 with
+  `Retry-After`, `Cache-Control: no-store` and the body
+  `{"error":"Too Many Requests","status":429,"retry_after":17}`.
+- `rateLimiter({ limit, windowSeconds })` (or `new RateLimiter({ limit, windowSeconds })`) attached
+  to a route gives that route its own limit, on top of the global one.

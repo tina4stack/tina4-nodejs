@@ -81,7 +81,7 @@ interface Server { port: number; child: ChildProcess; output: () => string }
 async function boot(env: Record<string, string>): Promise<Server> {
   const port = await freePort();
   const childEnv: Record<string, string | undefined> = {
-    ...process.env, ...env, PORT: String(port), TINA4_DEBUG: "false", TINA4_RATE_LIMIT: "100000",
+    ...process.env, ...env, PORT: String(port), TINA4_DEBUG: "false",
     TINA4_OVERRIDE_CLIENT: "true", TINA4_NO_AI_PORT: "true",
   };
   if (!("TINA4_CORS_ORIGINS" in env)) delete childEnv.TINA4_CORS_ORIGINS;

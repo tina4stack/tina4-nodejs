@@ -81,7 +81,6 @@ async function main() {
     rate: process.env.TINA4_RATE_LIMIT,
   };
   delete process.env.TINA4_DEBUG;        // no AI dual-port / no toolbar
-  process.env.TINA4_RATE_LIMIT = "100000";
   process.env.TINA4_LOG_OUTPUT = "file"; // force the file sink even out of dev
 
   const port = await freePort();
