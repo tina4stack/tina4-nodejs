@@ -48,13 +48,13 @@ class PreMatchAfter {
   static inFlight = 0;
   static runs = 0;
   static beforeAcquire(req: any, res: any): [any, any] { PreMatchAfter.inFlight++; return [req, res]; }
-  static afterRelease(req: any, res: any): [any, any] {
+  static afterRelease(req: any, res: any): unknown {
     PreMatchAfter.inFlight--; PreMatchAfter.runs++; return [req, res];
   }
 }
 class PostMatchAfter {
   static runs = 0;
-  static afterCount(req: any, res: any): [any, any] { PostMatchAfter.runs++; return [req, res]; }
+  static afterCount(req: any, res: any): unknown { PostMatchAfter.runs++; return undefined; }
 }
 
 const root = mkdtempSync(join(tmpdir(), "tina4-afterhooks-"));

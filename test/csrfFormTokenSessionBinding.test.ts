@@ -137,12 +137,15 @@ async function main() {
       assert("a token passes on the session that rendered it", status === 200, `got ${status}`);
     }
     {
-      // Nothing else stores the session on /fresh, so without a marker it would
-      // send no cookie, and the visitor's own POST would arrive under a new id.
+      // Nothing stores a session on /fresh, so the token is bound to the signed
+      // tina4_csrf cookie instead (ADR-0119): the visitor's own POST passes,
+      // even after it signs in, and nobody else's does.
       const visitor = new Browser();
       const other = new Browser();
       const token = await visitor.token("/fresh");
-      assert("rendering a bound token leaves a session cookie", visitor.cookies.size > 0);
+      assert("a fresh page binds to the csrf cookie and stores no session",
+        JSON.stringify([...visitor.cookies.keys()]) === JSON.stringify(["tina4_csrf"]),
+        `cookies=${[...visitor.cookies.keys()]}`);
       await visitor.get("/login");
       await other.get("/login");
       const own = (await visitor.post("/save", token)).status;
@@ -151,9 +154,9 @@ async function main() {
       assert("a fresh page's token is refused on another session", foreign === 403, `got ${foreign}`);
     }
     {
-      // The session cookie is set after the response cache decides to store
-      // the page, so a page whose token is bound to a NEW session must not be
-      // stored: every later visitor would be served the first visitor's token.
+      // A page whose token is bound to the visitor's CSRF cookie must not be
+      // stored (ADR-0119 s6): every later visitor would be served the first
+      // visitor's token.
       await clearCache();
       const first = new Browser();
       const second = new Browser();
@@ -178,9 +181,9 @@ async function main() {
       assert("a bound token with no resolvable session is refused", status === 403, `got ${status}`);
     }
     {
-      // A token rendered outside any request carries no session_id. Every
-      // dispatched request has a session, and Frond binds every token rendered
-      // in one, so an unbound token on a request WITH a session is a replay.
+      // A token rendered outside any request carries no binding. Frond binds
+      // every token rendered in a request (to the session, or to the CSRF
+      // cookie), so an unbound token on a request WITH a session is a replay.
       const unbound = render();
       const victim = new Browser();
       await victim.get("/login");
@@ -188,8 +191,8 @@ async function main() {
       assert("an unbound token is refused on a request that has a session", status === 403, `got ${status}`);
     }
     {
-      // With no session at all (degraded) Frond itself renders unbound tokens,
-      // so an unbound token still passes there: forms keep working.
+      // With no session at all (degraded) there is no session-borne
+      // credential to forge, so an unbound token still passes there.
       const unbound = render();
       const status = await withoutSessions(async () => (await new Browser().post("/contact", unbound)).status);
       assert("an unbound token passes when the request has no session", status === 200, `got ${status}`);

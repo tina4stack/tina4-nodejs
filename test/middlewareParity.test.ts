@@ -337,9 +337,9 @@ console.log("\n--- Class-based middleware via MiddlewareRunner ---");
       trace.push("class.beforeLog");
       return [req, res];
     }
-    static afterLog(req: Tina4Request, res: Tina4Response): [Tina4Request, Tina4Response] {
+    static afterLog(req: Tina4Request, res: Tina4Response): unknown {
       trace.push("class.afterLog");
-      return [req, res];
+      return undefined;
     }
   }
 

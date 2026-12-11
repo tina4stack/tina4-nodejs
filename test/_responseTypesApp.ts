@@ -184,10 +184,10 @@ get("/t08/tojson", async (_req: any, res: any) => res.text((await RtItem.findByI
 
 // ── one buffered builder ──────────────────────────────────────────────────────
 class RtAfterHook {
-  static afterStamp(req: any, res: any): [any, any] {
+  static afterStamp(req: any, res: any): unknown {
     res.header("X-After", "1");
     res.status(202);
-    return [req, res];
+    return undefined;
   }
 }
 get("/b01", (_req: any, res: any) => res.json({ a: 1 })).middleware(RtAfterHook as never);
