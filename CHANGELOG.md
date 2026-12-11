@@ -46,6 +46,22 @@ Node was the one port that limited every app by default. It no longer does: rate
 - `status()` and the status arguments accept only a whole number from 200 to 599 (`TypeError`/`RangeError`); `redirect()` only 301, 302, 303, 307 and 308. `html()`, `text()` and `xml()` take a string only (`TypeError` otherwise).
 - New exports: `ResponseSerializationError`, `ResponseAlreadyCommitted`, `toResponseData`, `toResponseJson`, `isoInstant`, `MIME_TABLE`, `isAnswered`, `commitResponse`. New readers on the builder: `getStatus()`, `getHeader()`, `getHeaders()`, `getBody()`.
 
+### Breaking: a bad shutdown timeout stops the start (ADR-0047)
+
+- **`TINA4_SHUTDOWN_TIMEOUT` must be a positive number of seconds.** `0`, a negative number, or anything that is not a plain decimal (`abc`, `30s`, `1e3`, `Infinity`) now makes `startServer()` throw a `ShutdownConfigError` naming the variable, before anything listens. It used to log a warning and drain for 30 seconds. Migrate: set a positive number (fractions are fine, `7.5`), or remove the variable for the 30-second default.
+- **`TINA4_SHUTDOWN_TIMEOUT=0` no longer means close immediately.** Use a small positive budget such as `0.5`.
+- **The timeout is the whole shutdown budget, split in two.** In-flight requests drain for `timeout - reserve`; the hooks, the database close and the final log flush then get a guaranteed reserve of `min(5s, timeout / 4)`. With the default 30s, requests drain for 25s.
+- **The production cluster drains and exits 0.** SIGTERM or SIGINT to the cluster primary (process 1 in a container) used to kill it with 143 and cut off every worker's in-flight request. The primary now stops respawning, tells every worker to drain, waits for them inside the budget, kills only workers still running at the deadline, and exits 0.
+
+### Added
+
+- **`onShutdown(fn)`** runs a function, sync or async, when the process shuts down gracefully. Hooks run once, newest first, before Tina4 closes its own resources, so the database is still open; one that throws is logged and the next still runs. It returns a handle whose `remove()` takes it back, and registering once shutdown has started throws. `isShuttingDown()` says whether it has started. Also exported: `resolveShutdownBudget`, `drainWholeSeconds`, `ShutdownCoordinator`, `ShutdownConfigError`, `shutdownCoordinator`.
+- Shutdown logs the same events in all four frameworks: `shutdown_started`, `shutdown_timeout`, `shutdown_resource_error` and `shutdown_completed outcome=drained|forced`.
+
+### Fixed
+
+- A SIGTERM that arrived while the server was still starting (after the port first answered, before the handlers were set up) killed the process with 143 instead of draining. The signal handlers are now set up first thing in `startServer()`, and a signal that arrives early is run as soon as the server can drain. This was the intermittent `gracefulShutdown.test` "a teardown throw during shutdown still exits 0" failure on CI.
+
 ### Added
 
 - **`TINA4_COEP`, an opt-in Cross-Origin-Embedder-Policy header (ADR-0097).** Unset or blank sends

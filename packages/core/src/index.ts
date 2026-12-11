@@ -24,6 +24,8 @@ export type {
 
 export { startServer, resolvePortAndHost, loopbackBindHosts, handle, start, stop, httpReason, resolveTemplate, resetTemplateCache, templateAutoRoutingEnabled, isBannerSuppressed } from "./server.js";
 export { background, stopAllBackgroundTasks, backgroundTaskCount } from "./background.js";
+export { onShutdown, isShuttingDown, resolveShutdownBudget, drainWholeSeconds, ShutdownCoordinator, ShutdownConfigError, shutdownCoordinator } from "./shutdown.js";
+export type { ShutdownBudget, ShutdownHandle, ShutdownState } from "./shutdown.js";
 export {
   tcpService,
   tcp,

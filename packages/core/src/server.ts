@@ -61,6 +61,7 @@ import { CLOSE_GOING_AWAY, devReloadWs, serveWebSocketRoute, wsRouteManager } fr
 import { feedbackEnabled, injectFeedbackWidget } from "./feedback.js";
 import { I18n } from "./i18n.js";
 import { stopAllBackgroundTasks } from "./background.js";
+import { resolveShutdownBudget, shutdownCoordinator, DEFAULT_SHUTDOWN_TIMEOUT_SECONDS, type ShutdownCoordinator } from "./shutdown.js";
 import { startAllTcpServices, stopAcceptingAllTcpServices, drainAllTcpServices } from "./tcp.js";
 import { TINA4_VERSION } from "./version.js";
 import { stripCredentials } from "./urlRedaction.js";
@@ -107,32 +108,20 @@ function isSwaggerAssetPath(rawPath: string): boolean {
   return folded === "/swagger" || folded.startsWith("/swagger/");
 }
 
-/** How long a graceful shutdown waits for in-flight requests, in seconds. */
-export const DEFAULT_SHUTDOWN_TIMEOUT_SECONDS = 30;
+/** The default total shutdown budget, in seconds (see shutdown.ts). */
+export { DEFAULT_SHUTDOWN_TIMEOUT_SECONDS };
 
 /**
- * Resolve the shutdown budget from `TINA4_SHUTDOWN_TIMEOUT` (seconds).
+ * The total shutdown budget from `TINA4_SHUTDOWN_TIMEOUT` (seconds).
  *
- * 30s matches Kubernetes' default `terminationGracePeriodSeconds` and
- * Gunicorn's `graceful_timeout`, so the drain finishes just BEFORE the
- * orchestrator's SIGKILL rather than being truncated by it. Same env var and
- * same default as tina4-ruby's `Tina4::Shutdown`.
- *
- * A non-numeric or negative value falls back to the default rather than
- * silently disabling the drain - a typo must not turn shutdown into a
- * zero-second force-kill.
+ * 30s matches Kubernetes' default `terminationGracePeriodSeconds`. Since
+ * ADR-0047 a zero, negative or malformed value is a configuration error
+ * (ShutdownConfigError naming the variable) that stops the start; it used to
+ * warn and fall back, and an explicit 0 meant "close immediately". The drain
+ * gets `timeout - min(5, timeout/4)`; see resolveShutdownBudget().
  */
 export function shutdownTimeoutSeconds(): number {
-  const raw = process.env.TINA4_SHUTDOWN_TIMEOUT;
-  if (raw === undefined || raw.trim() === "") return DEFAULT_SHUTDOWN_TIMEOUT_SECONDS;
-  const parsed = Number(raw);
-  if (!Number.isFinite(parsed) || parsed < 0) {
-    Log.warning(
-      `TINA4_SHUTDOWN_TIMEOUT="${raw}" is not a valid number of seconds - using ${DEFAULT_SHUTDOWN_TIMEOUT_SECONDS}`,
-    );
-    return DEFAULT_SHUTDOWN_TIMEOUT_SECONDS;
-  }
-  return parsed;
+  return resolveShutdownBudget().timeoutSeconds;
 }
 
 /**
@@ -156,6 +145,9 @@ export function shutdownSignals(platform: NodeJS.Platform = process.platform): N
  * forces the exit (see {@link exitOnceDrained}).
  */
 export const FORCED_EXIT_GRACE_MS = 2000;
+
+/** The grace left after a FORCED drain, when the budget is already spent on the drain. */
+export const FORCED_DRAIN_EXIT_GRACE_MS = 250;
 
 /**
  * End the process with `code` the way Node ends it when nothing is left to do,
@@ -2182,7 +2174,50 @@ function refuseToStart(err: DiscoveryError): never {
   process.exit(cluster.isWorker ? DISCOVERY_REFUSED_EXIT : 1);
 }
 
-function startProductionCluster(port: number, host: string): {
+/**
+ * Holds a shutdown request until the server can run it (ADR-0047).
+ *
+ * `request(reason)` enters QUIESCING once (a repeat is a no-op) and runs the
+ * shutdown `arm()` installed; one that arrives before then is kept and run the
+ * moment `arm()` is called, so a signal during start-up still drains and exits
+ * 0 instead of taking Node's default disposition. A cluster worker is told to
+ * stop by its primary over IPC (see drainClusterWorkers): the container's
+ * signal reaches only the primary.
+ */
+function createShutdownGate(coordinator: ShutdownCoordinator): {
+  request: (reason: string) => void;
+  arm: (run: (reason: string) => Promise<void>) => void;
+} {
+  let run: ((reason: string) => Promise<void>) | undefined;
+  let pending: string | undefined;
+  const start = (reason: string): void => {
+    void run!(reason).catch(() => process.exit(0));
+  };
+  const request = (reason: string): void => {
+    if (!coordinator.begin(reason)) return;
+    if (run) start(reason);
+    else pending = reason;
+  };
+  if (cluster.isWorker) {
+    process.on("message", (message: unknown) => {
+      if ((message as { tina4?: string } | null)?.tina4 === CLUSTER_SHUTDOWN_MESSAGE) request("primary");
+    });
+  }
+  return {
+    request,
+    arm: (fn) => {
+      run = fn;
+      if (pending) start(pending);
+    },
+  };
+}
+
+function startProductionCluster(
+  port: number,
+  host: string,
+  arm: (run: (reason: string) => Promise<void>) => void,
+  signalListeners: { signal: NodeJS.Signals; listener: () => void }[],
+): {
   close: () => void;
   router: Router;
   port: number;
@@ -2209,8 +2244,38 @@ ${reset}`);
   if (process.env.NODE_CLUSTER_SCHED_POLICY === undefined) {
     cluster.schedulingPolicy = cluster.SCHED_RR;
   }
+  // The worker supervisor (ADR-0047). A container runtime signals process 1 -
+  // this primary - and nothing else. With no handler here, SIGTERM took Node's
+  // default disposition: the primary died 143 in ~10ms, every worker lost its
+  // IPC channel and exited with it, and the request each was serving was cut
+  // off mid-flight (Feature 39 H9-01). Now one signal stops respawn, tells
+  // every worker to run its own graceful shutdown, waits for them inside the
+  // shutdown budget, kills only stragglers and exits 0.
+  let stopping: Promise<void> | undefined;
+  const stopCluster = (reason: string): Promise<void> =>
+    (stopping ??= (async () => {
+      const coordinator = shutdownCoordinator();
+      coordinator.begin(reason);
+      coordinator.enterDraining();
+      // Workers own their requests and resources; each runs its own drain
+      // and cleanup inside the same total budget. The primary waits for them
+      // until the whole budget is spent, then runs its own hooks.
+      if (await drainClusterWorkers(coordinator.remainingMs())) coordinator.outcome = "forced";
+      await coordinator.runCleanup();
+    })());
+  // startServer() armed SIGTERM/SIGINT before anything could accept; from
+  // here a signal runs the supervisor.
+  arm((reason) => stopCluster(reason).then(
+    () => exitOnceDrained(0),
+    () => exitOnceDrained(0),
+  ));
+
   for (let i = 0; i < numCPUs; i++) cluster.fork();
   cluster.on("exit", (worker, code) => {
+    // A worker leaving during shutdown is the drain finishing, not a crash:
+    // re-forking it would hand the port to a fresh worker the signal never
+    // reached, and the cluster would never stop.
+    if (stopping) return;
     if (code === DISCOVERY_REFUSED_EXIT) {
       // A file failed to load at boot: every worker would fail the same way,
       // so re-forking would only loop. Stop the cluster (ADR-0112).
@@ -2225,12 +2290,64 @@ ${reset}`);
   });
   return {
     close: () => {
+      signalListeners.forEach(({ signal, listener }) => process.off(signal, listener));
       stopAllBackgroundTasks();
-      for (const id in cluster.workers) cluster.workers[id]?.kill();
+      void stopCluster("application");
     },
     router: new Router(),
     port,
   };
+}
+
+/** The IPC message a cluster primary sends a worker to start its graceful shutdown. */
+export const CLUSTER_SHUTDOWN_MESSAGE = "tina4:shutdown";
+
+/**
+ * Drain every cluster worker inside the shutdown budget (ADR-0047 worker
+ * supervisor). Each worker is told over IPC - not with a signal, which Windows
+ * cannot deliver to one process - to run the same graceful shutdown a signal
+ * runs in a single process: stop accepting, finish its in-flight requests,
+ * clean up, exit 0. The primary waits for every worker's exit and SIGKILLs only
+ * the ones still running when the budget is spent. True when one was killed.
+ */
+async function drainClusterWorkers(budgetMs: number): Promise<boolean> {
+  const workers = Object.values(cluster.workers ?? {}).filter((w): w is NonNullable<typeof w> => !!w);
+  const exited = workers.map(
+    (worker) =>
+      new Promise<void>((done) => {
+        if (worker.isDead()) done();
+        else worker.once("exit", () => done());
+      }),
+  );
+  for (const worker of workers) {
+    try {
+      worker.send({ tina4: CLUSTER_SHUTDOWN_MESSAGE, reason: "primary" });
+    } catch {
+      /* the channel is already gone; the exit wait below still settles */
+    }
+  }
+  const started = Date.now();
+  let timer: NodeJS.Timeout | undefined;
+  const outcome = await Promise.race([
+    Promise.all(exited).then(() => "drained" as const),
+    new Promise<"forced">((done) => {
+      timer = setTimeout(() => done("forced"), budgetMs);
+    }),
+  ]);
+  if (timer) clearTimeout(timer);
+  if (outcome === "forced") {
+    const stragglers = workers.filter((worker) => !worker.isDead());
+    Log.warning(`shutdown_timeout role=primary elapsed_ms=${Date.now() - started} workers=${stragglers.length} - killing stragglers`);
+    for (const worker of stragglers) {
+      try {
+        worker.process.kill("SIGKILL");
+      } catch {
+        /* exited between the check and the kill */
+      }
+    }
+    await Promise.all(exited);
+  }
+  return outcome === "forced";
 }
 
 function wireLocaleGlobal(frondEngine: any, base: string): void {
@@ -2286,6 +2403,32 @@ export async function startServer(config?: Tina4Config): Promise<{
   // RateLimitConfigError naming the setting.
   await loadRateLimitPolicy();
 
+  // The shutdown budget is read once, here, before any worker is forked. A
+  // TINA4_SHUTDOWN_TIMEOUT that cannot be one (0, negative, malformed) stops
+  // the start with a ShutdownConfigError naming it (ADR-0047).
+  const coordinator = shutdownCoordinator();
+  coordinator.budget = resolveShutdownBudget();
+
+  // ── Graceful shutdown: the signals are owned from the start (ADR-0047) ──
+  // They used to be trapped only at the end of the listen callback. Before
+  // that, the port-takeover probe (a child that binds the port for a moment)
+  // and then the real listener were already accepting connections, so a
+  // SIGTERM sent as soon as the port answered - a fast rolling deploy, or a
+  // test that signals once it can connect - took Node's default disposition:
+  // exit 143, no drain (gracefulShutdown.test's intermittent
+  // "code=null signal=SIGTERM"). Now a signal that arrives before the server
+  // can drain is held and run the moment it can, and the coordinator makes
+  // every later request a no-op.
+  const gate = createShutdownGate(coordinator);
+  // One listener per shutdown signal: SIGTERM + SIGINT everywhere, plus
+  // SIGBREAK on Windows (see shutdownSignals()). Registering ANY listener
+  // replaces Node's default disposition, so the shutdown MUST exit.
+  const signalListeners = shutdownSignals().map((signal) => ({
+    signal,
+    listener: (): void => gate.request(signal),
+  }));
+  signalListeners.forEach(({ signal, listener }) => process.on(signal, listener));
+
   // Refuse to boot with pre-3.12 un-prefixed env vars set.
   _checkLegacyEnvVars();
 
@@ -2310,7 +2453,7 @@ export async function startServer(config?: Tina4Config): Promise<{
   // Only when --production is explicitly set (via TINA4_PRODUCTION env var)
   const isProduction = (process.env.TINA4_PRODUCTION ?? "").toLowerCase() === "true";
   if (cluster.isPrimary && isProduction && os.cpus().length > 1) {
-    return startProductionCluster(port, host);
+    return startProductionCluster(port, host, gate.arm, signalListeners);
   }
 
   const base = config?.basePath ? resolve(config.basePath) : process.cwd();
@@ -2688,8 +2831,6 @@ ${reset}
       //     existing connections". The CLI's `server.close(); process.exit(0)`
       //     therefore killed the very requests close() was waiting to drain.
       //     The close CALLBACK is the only honest "everything drained" signal.
-      let shuttingDown = false;
-
       // Closing the listeners is the FIRST thing a signal does, synchronously,
       // before any log line, teardown step or await. It used to run after the
       // WebSocket close frames, the TCP-service drain and an await, so under CPU
@@ -2729,20 +2870,17 @@ ${reset}
       // gracefulShutdown() so the handler itself stays a thin try/catch/exit
       // (low cyclomatic complexity) — the drain logic lives here, the
       // exit-safety contract lives in the caller.
-      const runTeardown = async (signal: string): Promise<void> => {
-        Log.info(`Received ${signal}, shutting down gracefully...`);
-
+      const runTeardown = async (): Promise<void> => {
         // Drop our identity marker so a later takeover does not match a dead PID.
         if (!cluster.isWorker) removePidfile(port);
 
+        // QUIESCING: no new background work is scheduled.
         stopAllBackgroundTasks();
 
         // Tell live WebSocket peers we are going away (RFC 6455 s7.4.1 code
-        // 1001) BEFORE closing the listeners. A WS connection never "finishes"
-        // the way a request does, so waiting for one to drain would burn the
-        // whole budget every time; the honest move is a proper close frame so
-        // a tina4-js client reconnects on a schedule instead of erroring on a
-        // socket that simply vanished.
+        // 1001). A WS connection never "finishes" the way a request does, so
+        // waiting for one would burn the whole budget; a proper close frame
+        // lets a tina4-js client reconnect on a schedule.
         const wsClosed =
           wsRouteManager.closeAll(CLOSE_GOING_AWAY, "server shutting down") +
           devReloadWs.closeAll(CLOSE_GOING_AWAY, "server shutting down");
@@ -2750,50 +2888,37 @@ ${reset}
           Log.info(`Closed ${wsClosed} WebSocket connection(s) with 1001 going away`);
         }
 
-        // Raw TCP services stop accepting and drain their live device
-        // connections (firing on_close) alongside the HTTP/WebSocket drain.
+        // Raw TCP services stop accepting alongside the HTTP listeners.
         stopAcceptingAllTcpServices();
-        await drainAllTcpServices();
 
-        // Race the drain against the shutdown budget. Whatever is still in
-        // flight when the budget expires gets force-closed: SIGKILL is what
-        // arrives next, so a bounded drain is strictly better than an
-        // unbounded one that the orchestrator truncates anyway.
-        const budgetSeconds = shutdownTimeoutSeconds();
+        // DRAINING, bounded by the DRAIN deadline (the total budget minus the
+        // cleanup reserve), measured from the signal. Whatever is still in
+        // flight then is force-closed so the cleanup keeps its reserve.
+        coordinator.enterDraining();
         let timer: NodeJS.Timeout | undefined;
         const outcome = await Promise.race([
-          closeListeners().then(() => "drained" as const),
+          Promise.all([closeListeners(), drainAllTcpServices()]).then(() => "drained" as const),
           new Promise<"timeout">((r) => {
-            timer = setTimeout(() => r("timeout"), budgetSeconds * 1000);
+            timer = setTimeout(() => r("timeout"), coordinator.drainRemainingMs());
             timer.unref();
           }),
         ]);
         if (timer) clearTimeout(timer);
 
         if (outcome === "timeout") {
-          Log.warning(
-            `Shutdown timeout (${budgetSeconds}s) reached with requests still in flight - forcing close`,
+          const b = coordinator.resolvedBudget();
+          coordinator.drainTimedOut(
+            `TINA4_SHUTDOWN_TIMEOUT=${b.timeoutSeconds}s drain_seconds=${b.drainSeconds} - forcing the remaining connections closed`,
           );
           server.closeAllConnections();
           aiServer?.closeAllConnections();
           for (const sibling of siblingServers) sibling.closeAllConnections();
         }
 
-        try {
-          const orm = await import("../../orm/src/index.js");
-          await orm.closeDatabase();
-        } catch {
-          /* ORM never initialised - nothing to close */
-        }
-
-        Log.info("Server stopped.");
-        // Graceful shutdown owns the final call to reset() (Decision 24 /
-        // LOG-I02): flush the shutdown record above, then clear the resolved
-        // snapshot, exactly once. The exit below makes this moot for a
-        // real process, but a test harness that drives gracefulShutdown()
-        // without letting exit() actually kill the process (see
-        // test/gracefulShutdown.test.ts) must not inherit a stale snapshot.
-        Log.reset();
+        // CLEANUP inside the reserve: application hooks newest first while
+        // the database is still open, then the framework's own resources,
+        // logging last. Then STOPPED.
+        await coordinator.runCleanup();
       };
 
       // Best-effort degrade when a teardown step throws: try the logger, and
@@ -2815,8 +2940,6 @@ ${reset}
       };
 
       const gracefulShutdown = async (signal: string): Promise<void> => {
-        if (shuttingDown) return;
-        shuttingDown = true;
         // Stop accepting new HTTP connections at once (see closeListeners).
         void closeListeners();
 
@@ -2830,7 +2953,7 @@ ${reset}
         // So the whole drain runs inside this guard: on any throw we degrade to
         // a best-effort line and STILL exit 0. `shuttingDown` keeps it idempotent.
         try {
-          await runTeardown(signal);
+          await runTeardown();
         } catch (err) {
           degradeTeardownFailure(signal, err);
         }
@@ -2842,22 +2965,48 @@ ${reset}
         // TERM, and a container exiting 0 is a clean termination rather than a
         // signal-kill. Exited once the loop drains, not with a bare
         // process.exit() - see exitOnceDrained() for the Windows abort that
-        // caused.
-        exitOnceDrained(0);
+        // caused. After a FORCED drain a cut-off handler's own timers still
+        // hold the loop, so waiting the full grace would run past the
+        // shutdown budget: leave almost at once instead (ADR-0047).
+        exitOnceDrained(0, coordinator.outcome === "forced" ? FORCED_DRAIN_EXIT_GRACE_MS : FORCED_EXIT_GRACE_MS);
+        // A cluster worker's IPC channel to the primary holds its event loop
+        // open, so without this it would only leave on the forced-exit
+        // fallback. Disconnecting marks the exit as intended (the primary does
+        // not treat it as a crash) and lets the loop empty now.
+        if (cluster.isWorker && cluster.worker?.isConnected()) {
+          try {
+            cluster.worker.disconnect();
+          } catch {
+            /* the primary is already gone */
+          }
+        }
       };
 
-      // One listener per shutdown signal: SIGTERM + SIGINT everywhere, plus
-      // SIGBREAK on Windows (see shutdownSignals()). gracefulShutdown is
-      // internally exception-safe, so this cannot reject; the `.catch` is
-      // belt-and-braces so the discarded (`void`) promise can never become an
-      // unhandledRejection that exits non-zero on a handled signal.
-      const signalListeners = shutdownSignals().map((signal) => ({
-        signal,
-        listener: (): void => {
-          void gracefulShutdown(signal).catch(() => process.exit(0));
-        },
-      }));
-      signalListeners.forEach(({ signal, listener }) => process.on(signal, listener));
+      // The framework's own resources, closed after the application hooks in
+      // reverse order: the ORM's databases, then (pinned last) logging, so
+      // every step before it can still log. Graceful shutdown owns the final
+      // Log.reset() (Decision 24 / LOG-I02).
+      const closeables = [
+        coordinator.registerCloseable("logging", () => {
+          Log.info("Server stopped.");
+          Log.reset();
+        }, true),
+        coordinator.registerCloseable("databases", async () => {
+          let orm: { closeDatabase: () => unknown };
+          try {
+            orm = await import("../../orm/src/index.js");
+          } catch {
+            return; /* ORM never loaded - nothing to close */
+          }
+          await orm.closeDatabase();
+        }),
+      ];
+
+      // The signal handlers were armed before listen(). From here a signal
+      // runs the drain at once, and one that arrived while the server was
+      // still starting runs now.
+      coordinator.markRunning();
+      gate.arm(gracefulShutdown);
 
       // Raw TCP services (feature 142, ADR-0102 D1) bind on THIS event loop,
       // beside the HTTP server — one process serves both the device gateway and
@@ -2878,6 +3027,7 @@ ${reset}
           // a test that starts many servers in one process does not pile up
           // listeners (and trip Node's MaxListeners warning).
           signalListeners.forEach(({ signal, listener }) => process.off(signal, listener));
+          closeables.forEach((handle) => handle.remove());
           // Clear any registered background timers so graceful shutdown actually exits.
           stopAllBackgroundTasks();
           // Release raw TCP listeners + connections on an explicit close() too.
