@@ -922,6 +922,8 @@ export class RequestLogger {
  *   TINA4_REFERRER_POLICY     — Referrer-Policy (default: "strict-origin-when-cross-origin")
  *   TINA4_PERMISSIONS_POLICY  — Permissions-Policy (default: "camera=(), microphone=(), geolocation=()")
  *   TINA4_COOP                — Cross-Origin-Opener-Policy (default: "same-origin-allow-popups")
+ *   TINA4_COEP                — Cross-Origin-Embedder-Policy (default: unset = no header;
+ *                                require-corp | credentialless | unsafe-none)
  *
  * Usage:
  *   Router.use(SecurityHeadersMiddleware);
@@ -951,7 +953,7 @@ export class SecurityHeadersMiddleware {
    * caller comparing this header must assert its STRUCTURE, never a byte string.
    */
   static canonicalHeaders(): Record<string, string> {
-    return {
+    const headers: Record<string, string> = {
       "X-Frame-Options": process.env.TINA4_FRAME_OPTIONS ?? "SAMEORIGIN",
       "X-Content-Type-Options": "nosniff",
       "Content-Security-Policy": resolveCspHeader(currentCspNonce()),
@@ -960,6 +962,49 @@ export class SecurityHeadersMiddleware {
       "Permissions-Policy": process.env.TINA4_PERMISSIONS_POLICY ?? "camera=(), microphone=(), geolocation=()",
       "Cross-Origin-Opener-Policy": process.env.TINA4_COOP ?? "same-origin-allow-popups",
     };
+    // Cross-Origin-Embedder-Policy is opt-in (ADR-0097): present only when
+    // TINA4_COEP names a value the browser recognises.
+    const coep = SecurityHeadersMiddleware.resolveCoep();
+    if (coep !== null) headers["Cross-Origin-Embedder-Policy"] = coep;
+    return headers;
+  }
+
+  /** The values a browser recognises in Cross-Origin-Embedder-Policy, matched exactly. */
+  static readonly COEP_VALUES: readonly string[] = ["require-corp", "credentialless", "unsafe-none"];
+
+  /** Invalid TINA4_COEP values already warned about (per process). */
+  private static coepInvalidWarned = new Set<string>();
+
+  /**
+   * The Cross-Origin-Embedder-Policy value to send, or null to send none (ADR-0097).
+   *
+   * TINA4_COEP is an opt-in with no default: unset or blank sends no header, so a
+   * default app embeds cross-origin images, scripts and frames exactly as before.
+   * Set it to require-corp or credentialless (with TINA4_COOP=same-origin) and the
+   * page becomes crossOriginIsolated, which SharedArrayBuffer and WASM threads
+   * need; unsafe-none is sent as written.
+   *
+   * Any other value sends NO header and logs one warning per distinct value. A
+   * browser reads an unrecognised COEP as unsafe-none anyway, so sending it would
+   * only make the response look isolated when it is not; refusing a boot or a
+   * request over a header would be worse.
+   */
+  static resolveCoep(): string | null {
+    const value = (process.env.TINA4_COEP ?? "").trim();
+    if (value === "") return null;
+    if (SecurityHeadersMiddleware.COEP_VALUES.includes(value)) return value;
+    if (!SecurityHeadersMiddleware.coepInvalidWarned.has(value)) {
+      SecurityHeadersMiddleware.coepInvalidWarned.add(value);
+      const message = `TINA4_COEP="${value}" is not a Cross-Origin-Embedder-Policy value, so no ` +
+        "Cross-Origin-Embedder-Policy header is sent. Use require-corp, credentialless or unsafe-none.";
+      try {
+        Log.warning(message);
+      } catch {
+        // Logging must never break a request.
+        console.warn(message);
+      }
+    }
+    return null;
   }
 
 
@@ -995,6 +1040,11 @@ export class SecurityHeadersMiddleware {
     // unsafe-none to opt out. Secure-context only (https + http://localhost).
     for (const name of ["Content-Security-Policy", "Referrer-Policy", "X-XSS-Protection", "Permissions-Policy", "Cross-Origin-Opener-Policy"]) {
       res.header(name, canonical[name]);
+    }
+    // Cross-Origin-Embedder-Policy is opt-in (ADR-0097): canonicalHeaders()
+    // carries it only when TINA4_COEP names a value the browser recognises.
+    if (canonical["Cross-Origin-Embedder-Policy"] !== undefined) {
+      res.header("Cross-Origin-Embedder-Policy", canonical["Cross-Origin-Embedder-Policy"]);
     }
 
     return [req, res];
