@@ -15,6 +15,7 @@ import { isTruthy } from "./dotenv.js";
 import { defaultRouter, type Router } from "./router.js";
 import { resolveClientIp, isTrustedProxy } from "./trustedProxy.js";
 import { currentCspNonce, resolveCspHeader } from "./csp.js";
+import { CSRF_BINDING_CLAIM, CSRF_COOKIE_NAME, csrfCookieBindingHolds } from "./csrfCookie.js";
 import { getFrond, getFrameworkFrond, wantsJson, negotiatedErrorBody, renderNegotiatedError, isAnswered } from "./response.js";
 
 /**
@@ -1152,6 +1153,8 @@ function csrfSessionMatches(req: Tina4Request, payload: Record<string, unknown>)
  *   - Validates token with validToken using the resolved SECRET, and enforces
  *     that the token's `type` claim is "form" — a non-form JWT presented in the
  *     formToken slot is rejected (CSRF-DEC-02).
+ *   - A token with a csrf_cookie claim (a visitor with no session, ADR-0119)
+ *     passes only with the signed tina4_csrf cookie whose value it binds.
  *   - Session binding, fail closed: a token's session_id must equal the id of
  *     the request's session (getSessionId()); a bound token with no session,
  *     or an unbound token on a request that has one, is rejected.
@@ -1224,6 +1227,17 @@ export class CsrfMiddleware {
     // formToken slot — the token's `type` claim MUST be "form".
     if (payload.type !== "form") {
       return reject("Invalid or missing form token");
+    }
+
+    // A token rendered for a visitor with no session is bound to the signed
+    // tina4_csrf cookie (ADR-0119): it passes only with a cookie the server
+    // signed whose value matches the token's binding.
+    if (CSRF_BINDING_CLAIM in payload) {
+      const cookies = ((req as any).cookies ?? {}) as Record<string, string>;
+      if (!csrfCookieBindingHolds(payload[CSRF_BINDING_CLAIM], cookies[CSRF_COOKIE_NAME], secret)) {
+        return reject("Invalid or missing form token");
+      }
+      if (!payload.session_id) return [req, res];
     }
 
     // Session binding — the token must be bound to THIS request's session. A
