@@ -170,16 +170,21 @@ await withPolicy("*", undefined, async (call) => {
 
 console.log("\n--- credentials ---");
 
-await withPolicy("*", "true", async (call) => {
-  const res = await call("GET", { Origin: EVIL });
+// ADR-0048: the pair is refused at startup now (proven end to end, exit code
+// and all, by corsContract.test.ts), so no server ever emits it.
+{
+  let refusal = "";
+  try {
+    await withPolicy("*", "true", async () => { /* must never be reached */ });
+  } catch (error) {
+    refusal = String(error);
+  }
   assert(
     "wildcard never pairs with credentials",
-    res.headers["access-control-allow-origin"] === "*"
-      && res.headers["access-control-allow-credentials"] === undefined,
-    `ACAO="${res.headers["access-control-allow-origin"]}" ACAC="${res.headers["access-control-allow-credentials"]}" `
-      + "- ACAO: * with ACAC: true is rejected by every browser; the framework must never emit the pair"
+    refusal.includes("CorsConfigError") && refusal.includes("TINA4_CORS_ORIGINS") && refusal.includes("TINA4_CORS_CREDENTIALS"),
+    `startServer() with TINA4_CORS_ORIGINS='*' and credentials did not refuse: ${refusal || "it started"}`
   );
-});
+}
 
 await withPolicy(`${GOOD},https://other.example`, "true", async (call) => {
   const res = await call("GET", { Origin: GOOD });
@@ -223,46 +228,38 @@ await withPolicy(GOOD, undefined, async (call) => {
 
 console.log("\n--- one implementation ---");
 
+// Both forms read the ONE policy startServer() resolved (ADR-0048). Proven on a
+// real server: the default pipeline answers through cors(), then the class
+// form is registered too and runs after it - had it computed anything of its
+// own (a second implementation, or the environment re-read), the second
+// answer would differ from the first.
 {
-  const mod = await import("../packages/core/src/middleware.ts") as {
-    cors: typeof import("../packages/core/src/middleware.ts").cors;
-    CorsMiddleware: typeof import("../packages/core/src/middleware.ts").CorsMiddleware;
-    resetCorsWarnings?: () => void;
-  };
-  const { cors, CorsMiddleware } = mod;
-
-  process.env.TINA4_CORS_ORIGINS = GOOD;
-  process.env.TINA4_CORS_CREDENTIALS = "true";
-  // Tolerate the export's absence so this suite still RUNS against pre-fix
-  // code - the red must be a real assertion failure, not a TypeError.
-  mod.resetCorsWarnings?.();
-
-  function capture(): { hd: Record<string, string>; res: any } {
-    const hd: Record<string, string> = {};
-    const res: any = (_b: unknown, s?: number) => { res.status = s; return res; };
-    res.header = (k: string, v: string) => { hd[k.toLowerCase()] = String(v); return res; };
-    res.raw = { getHeader: (n: string) => hd[n.toLowerCase()] };
-    return { hd, res };
-  }
-
-  const req = { method: "GET", headers: { origin: GOOD }, url: "/api/thing" } as any;
-  const a = capture();
-  cors()(req, a.res, () => {});
-  const b = capture();
-  CorsMiddleware.beforeCors(req, b.res);
-
-  assert(
-    "both middleware forms produce identical headers",
-    JSON.stringify(a.hd) === JSON.stringify(b.hd),
-    `cors()=${JSON.stringify(a.hd)} CorsMiddleware=${JSON.stringify(b.hd)} `
-      + "- two implementations of one feature is how TINA4_CORS_CREDENTIALS became "
-      + "a silent no-op in the default pipeline"
-  );
-  assert(
-    "the function form honours TINA4_CORS_CREDENTIALS",
-    a.hd["access-control-allow-credentials"] === "true",
-    `got "${a.hd["access-control-allow-credentials"]}" - cors() ignored this env var entirely`
-  );
+  const { MiddlewareRunner, CorsMiddleware } = await import("../packages/core/src/middleware.ts");
+  await withPolicy(GOOD, "true", async (call) => {
+    const pick = (res: Result) => Object.fromEntries(Object.entries(res.headers)
+      .filter(([name]) => name.startsWith("access-control-") || name === "vary"));
+    const functionForm = await call("GET", { Origin: GOOD });
+    process.env.TINA4_CORS_CREDENTIALS = "false";
+    MiddlewareRunner.use(CorsMiddleware);
+    let classForm: Result;
+    try {
+      classForm = await call("GET", { Origin: GOOD });
+    } finally {
+      MiddlewareRunner.reset();
+    }
+    assert(
+      "both middleware forms produce identical headers",
+      JSON.stringify(pick(functionForm)) === JSON.stringify(pick(classForm)),
+      `cors()=${JSON.stringify(pick(functionForm))} CorsMiddleware=${JSON.stringify(pick(classForm))} `
+        + "- two implementations of one feature is how TINA4_CORS_CREDENTIALS became "
+        + "a silent no-op in the default pipeline"
+    );
+    assert(
+      "the function form honours TINA4_CORS_CREDENTIALS",
+      functionForm.headers["access-control-allow-credentials"] === "true",
+      `got "${functionForm.headers["access-control-allow-credentials"]}" - cors() ignored this env var entirely`
+    );
+  });
 }
 
 // Cleanup
