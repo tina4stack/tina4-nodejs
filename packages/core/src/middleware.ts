@@ -12,6 +12,9 @@ import { validToken, getPayload, isIdentityPayload, validateApiKey, bearerFromHe
 import { Log } from "./logger.js";
 import { currentRateLimitPolicy, isRateLimitProbe, slidingWindowHit, sweepExpired, sweepIntervalMs } from "./rateLimiter.js";
 import { isTruthy } from "./dotenv.js";
+import { CorsConfigError, readCorsConfig } from "./corsConfig.js";
+
+export { CorsConfigError };
 import { defaultRouter, type Router } from "./router.js";
 import { resolveClientIp, isTrustedProxy } from "./trustedProxy.js";
 import { currentCspNonce, resolveCspHeader } from "./csp.js";
@@ -523,6 +526,35 @@ export interface CorsConfig {
   maxAge?: number;
   /** Send Access-Control-Allow-Credentials. Default: false (or TINA4_CORS_CREDENTIALS env). Never sent with a wildcard origin. */
   credentials?: boolean;
+  /** Access-Control-Expose-Headers on an allowed actual response. Default: X-Request-ID (or TINA4_CORS_EXPOSE_HEADERS env). */
+  exposeHeaders?: string | string[];
+}
+
+/**
+ * Read and validate the six TINA4_CORS_* settings into one policy (ADR-0048).
+ * Throws CorsConfigError naming the setting when a value cannot work, '*' with
+ * credentials included. See corsConfig.ts for the rules.
+ */
+export function resolveCorsPolicy(env: NodeJS.ProcessEnv = process.env): CorsPolicy {
+  return new CorsPolicy(readCorsConfig(env));
+}
+
+/** The policy startServer() resolved; undefined before a server starts. */
+let serverCorsPolicy: CorsPolicy | undefined;
+
+/**
+ * Resolve the server's one CORS policy (startServer, after .env is loaded).
+ * Every request - the built-in cors() stage and an explicitly registered
+ * CorsMiddleware - uses it; nothing reads the environment for CORS afterwards.
+ */
+export function loadCorsPolicy(): CorsPolicy {
+  serverCorsPolicy = resolveCorsPolicy();
+  return serverCorsPolicy;
+}
+
+/** The server's policy, or - before any start - one resolved from the environment now. */
+export function currentCorsPolicy(): CorsPolicy {
+  return serverCorsPolicy ?? resolveCorsPolicy();
 }
 
 /** The reasons a CORS warning can be raised for - the ONLY keys the ledger holds. */
@@ -571,7 +603,8 @@ function corsWarnOnce(reason: CorsWarningReason, message: string): void {
  * CREDENTIALS AND THE WILDCARD ARE MUTUALLY EXCLUSIVE. The Fetch Standard's
  * CORS check treats "*" as a literal (not a wildcard) once the request's
  * credentials mode is "include", so ACAO: * with
- * Access-Control-Allow-Credentials: true is rejected by every browser.
+ * Access-Control-Allow-Credentials: true is rejected by every browser. The
+ * server's policy (resolveCorsPolicy) refuses the pair at startup (ADR-0048).
  *
  * VARY: ORIGIN whenever the ACAO value is COMPUTED from the request's Origin,
  * i.e. whenever an allow-list is configured — on a MISS as well as a match.
@@ -592,6 +625,9 @@ export class CorsPolicy {
   readonly allowedHeaders: string;
   readonly maxAge: number;
   readonly credentials: boolean;
+  readonly exposeHeaders: string;
+  /** Access-Control-Expose-Headers for an actual response, or nothing. */
+  private readonly exposeOut: Record<string, string>;
 
   constructor(config?: CorsConfig) {
     // Default is EMPTY, not "*" — deny by default (ADR-0018).
@@ -614,6 +650,11 @@ export class CorsPolicy {
 
     this.credentials = config?.credentials
       ?? ["true", "1", "yes"].includes((process.env.TINA4_CORS_CREDENTIALS ?? "false").toLowerCase());
+
+    const exposeRaw = config?.exposeHeaders ?? process.env.TINA4_CORS_EXPOSE_HEADERS ?? "X-Request-ID";
+    this.exposeHeaders = (Array.isArray(exposeRaw) ? exposeRaw : exposeRaw.split(","))
+      .map((h) => h.trim()).filter((h) => h !== "").join(", ");
+    this.exposeOut = this.exposeHeaders === "" ? {} : { "Access-Control-Expose-Headers": this.exposeHeaders };
   }
 
   /** Whether an operator has actually declared a CORS policy. */
@@ -674,7 +715,10 @@ export class CorsPolicy {
     out["Access-Control-Allow-Origin"] = origin;
     out["Access-Control-Allow-Methods"] = this.allowedMethods;
     out["Access-Control-Allow-Headers"] = this.allowedHeaders;
+    // Max-Age belongs to a preflight; what browser code may read belongs to
+    // the ACTUAL response (ADR-0048).
     if (isPreflight) out["Access-Control-Max-Age"] = String(this.maxAge);
+    else Object.assign(out, this.exposeOut);
 
     if (this.credentials) {
       if (origin === "*") {
@@ -776,7 +820,8 @@ function allowHeaderForUrl(url: string | undefined): string {
  * was allowed or denied — the browser does the blocking.
  */
 export function cors(config?: CorsConfig): Middleware {
-  const policy = new CorsPolicy(config);
+  // No config: the server's one validated policy (ADR-0048).
+  const policy = config ? new CorsPolicy(config) : currentCorsPolicy();
 
   return (req, res, next) => {
     const requestOrigin = req.headers.origin ?? "";
@@ -818,7 +863,7 @@ export class CorsMiddleware {
     const requestOrigin = req.headers.origin ?? "";
     const preflight = isCorsPreflight(req.method, requestOrigin);
 
-    applyCorsHeaders(res, new CorsPolicy().headersFor(requestOrigin, preflight, isSameOriginRequest(req)));
+    applyCorsHeaders(res, currentCorsPolicy().headersFor(requestOrigin, preflight, isSameOriginRequest(req)));
 
     if (preflight) {
       res.header("Allow", allowHeaderForUrl(req.url));

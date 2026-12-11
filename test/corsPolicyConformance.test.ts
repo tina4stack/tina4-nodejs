@@ -44,7 +44,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  *   tina4-ruby/spec/cors_policy_conformance_spec.rb
  */
 import http from "node:http";
-import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
+import { mkdtempSync, writeFileSync, mkdirSync, rmSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startServer } from "../packages/core/src/index.ts";
@@ -72,6 +72,19 @@ writeFileSync(join(root, "package.json"), '{"type":"module"}');
 writeFileSync(
   join(root, "src/routes/api/thing/get.ts"),
   "export default async function (req: any, res: any) { res.json({ ok: true }); }\n"
+);
+
+// The class form, run by a real route on the real request after the default
+// cors() stage: it reports the Access-Control-* headers it set.
+mkdirSync(join(root, "src/routes/api/class-form"), { recursive: true });
+writeFileSync(
+  join(root, "src/routes/api/class-form/get.ts"),
+  `import { CorsMiddleware } from ${JSON.stringify(new URL("../packages/core/src/middleware.ts", import.meta.url).href)};\n`
+  + "export default async function (req: any, res: any) {\n"
+  + "  CorsMiddleware.beforeCors(req, res);\n"
+  + "  const set = res.raw.getHeaders();\n"
+  + "  res.json(Object.fromEntries(Object.entries(set).filter(([n]) => n.startsWith(\"access-control-\")).map(([n, v]) => [n, String(v)])));\n"
+  + "}\n"
 );
 
 process.env.TINA4_RATE_LIMIT = "100000";
@@ -170,16 +183,21 @@ await withPolicy("*", undefined, async (call) => {
 
 console.log("\n--- credentials ---");
 
-await withPolicy("*", "true", async (call) => {
-  const res = await call("GET", { Origin: EVIL });
+// ADR-0048: the pair is refused at startup now (proven end to end, exit code
+// and all, by corsContract.test.ts), so no server ever emits it.
+{
+  let refusal = "";
+  try {
+    await withPolicy("*", "true", async () => { /* must never be reached */ });
+  } catch (error) {
+    refusal = String(error);
+  }
   assert(
     "wildcard never pairs with credentials",
-    res.headers["access-control-allow-origin"] === "*"
-      && res.headers["access-control-allow-credentials"] === undefined,
-    `ACAO="${res.headers["access-control-allow-origin"]}" ACAC="${res.headers["access-control-allow-credentials"]}" `
-      + "- ACAO: * with ACAC: true is rejected by every browser; the framework must never emit the pair"
+    refusal.includes("CorsConfigError") && refusal.includes("TINA4_CORS_ORIGINS") && refusal.includes("TINA4_CORS_CREDENTIALS"),
+    `startServer() with TINA4_CORS_ORIGINS='*' and credentials did not refuse: ${refusal || "it started"}`
   );
-});
+}
 
 await withPolicy(`${GOOD},https://other.example`, "true", async (call) => {
   const res = await call("GET", { Origin: GOOD });
@@ -223,49 +241,52 @@ await withPolicy(GOOD, undefined, async (call) => {
 
 console.log("\n--- one implementation ---");
 
+// Both forms read the ONE policy startServer() resolved (ADR-0048). Proven on a
+// real server: the default pipeline answers through cors(); then, with the
+// environment changed, a real route runs the class form on the real request
+// and reports what it set. Had the class form computed anything of its own (a
+// second implementation, or the environment re-read), the two would differ.
 {
-  const mod = await import("../packages/core/src/middleware.ts") as {
-    cors: typeof import("../packages/core/src/middleware.ts").cors;
-    CorsMiddleware: typeof import("../packages/core/src/middleware.ts").CorsMiddleware;
-    resetCorsWarnings?: () => void;
-  };
-  const { cors, CorsMiddleware } = mod;
-
-  process.env.TINA4_CORS_ORIGINS = GOOD;
-  process.env.TINA4_CORS_CREDENTIALS = "true";
-  // Tolerate the export's absence so this suite still RUNS against pre-fix
-  // code - the red must be a real assertion failure, not a TypeError.
-  mod.resetCorsWarnings?.();
-
-  function capture(): { hd: Record<string, string>; res: any } {
-    const hd: Record<string, string> = {};
-    const res: any = (_b: unknown, s?: number) => { res.status = s; return res; };
-    res.header = (k: string, v: string) => { hd[k.toLowerCase()] = String(v); return res; };
-    res.raw = { getHeader: (n: string) => hd[n.toLowerCase()] };
-    return { hd, res };
-  }
-
-  const req = { method: "GET", headers: { origin: GOOD }, url: "/api/thing" } as any;
-  const a = capture();
-  cors()(req, a.res, () => {});
-  const b = capture();
-  CorsMiddleware.beforeCors(req, b.res);
-
-  assert(
-    "both middleware forms produce identical headers",
-    JSON.stringify(a.hd) === JSON.stringify(b.hd),
-    `cors()=${JSON.stringify(a.hd)} CorsMiddleware=${JSON.stringify(b.hd)} `
-      + "- two implementations of one feature is how TINA4_CORS_CREDENTIALS became "
-      + "a silent no-op in the default pipeline"
-  );
-  assert(
-    "the function form honours TINA4_CORS_CREDENTIALS",
-    a.hd["access-control-allow-credentials"] === "true",
-    `got "${a.hd["access-control-allow-credentials"]}" - cors() ignored this env var entirely`
-  );
+  // Route discovery imports a file once per process (keyed on its mtime), and
+  // the servers above already took it; a newer mtime registers it again here.
+  const later = new Date(Date.now() + 60_000);
+  utimesSync(join(root, "src/routes/api/class-form/get.ts"), later, later);
+  await withPolicy(GOOD, "true", async (call) => {
+    const pick = (headers: Record<string, unknown>) => Object.fromEntries(Object.entries(headers)
+      .filter(([name]) => name.startsWith("access-control-")).map(([n, v]) => [n, String(v)]).sort());
+    const functionForm = await call("GET", { Origin: GOOD });
+    // What a class form that re-read the environment would now answer: "*", GET only, no credentials.
+    process.env.TINA4_CORS_ORIGINS = "*";
+    process.env.TINA4_CORS_METHODS = "GET";
+    process.env.TINA4_CORS_CREDENTIALS = "false";
+    const classForm: Record<string, unknown> = await new Promise((done, reject) => {
+      const req = http.request({ hostname: "127.0.0.1", port: port - 1, path: "/api/class-form", headers: { Origin: GOOD } }, (res) => {
+        let body = "";
+        res.on("data", (chunk) => { body += chunk; });
+        res.on("end", () => { try { done(JSON.parse(body)); } catch (error) { reject(new Error(body)); } });
+      });
+      req.on("error", reject);
+      req.end();
+    });
+    assert(
+      "both middleware forms produce identical headers",
+      Object.keys(pick(classForm)).length > 0 && JSON.stringify(pick(functionForm.headers)) === JSON.stringify(pick(classForm)),
+      `cors()=${JSON.stringify(pick(functionForm.headers))} CorsMiddleware=${JSON.stringify(pick(classForm))} `
+        + "- two implementations of one feature is how TINA4_CORS_CREDENTIALS became "
+        + "a silent no-op in the default pipeline"
+    );
+    delete process.env.TINA4_CORS_METHODS;
+    assert(
+      "the function form honours TINA4_CORS_CREDENTIALS",
+      functionForm.headers["access-control-allow-credentials"] === "true",
+      `got "${functionForm.headers["access-control-allow-credentials"]}" - cors() ignored this env var entirely`
+    );
+  });
 }
 
+
 // Cleanup
+delete process.env.TINA4_CORS_METHODS;
 delete process.env.TINA4_CORS_ORIGINS;
 delete process.env.TINA4_CORS_CREDENTIALS;
 delete process.env.TINA4_RATE_LIMIT;
