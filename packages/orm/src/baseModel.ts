@@ -22,6 +22,11 @@ import { QueryCache, SQLTranslator } from "./sqlTranslator.js";
 import { Log, toResponseJson } from "../../core/src/index.js";
 import type { DatabaseAdapter, FieldDefinition, RelationshipDefinition } from "./types.js";
 import { Point, DEFAULT_SRID, SpatialNotSupportedError } from "./point.js";
+import {
+  missingReferencedTables, missingTablesMessage, planForeignKeys, singlePrimaryKey, validateForeignKeyFields,
+  type ForeignKeyTarget,
+} from "./foreignKeys.js";
+import { ensureForeignKeyIndexes } from "./indexes.js";
 
 /**
  * Convert a snake_case name to camelCase.
@@ -329,6 +334,8 @@ export class BaseModel {
    */
   static _processForeignKeys(): void {
     const fields = this.fields ?? {};
+    // ADR-0122: the first read of a foreignKey definition checks onDelete.
+    validateForeignKeyFields(this.name, fields);
     for (const [key, def] of Object.entries(fields)) {
       if (def.type !== "foreignKey" || !def.references) continue;
 
@@ -978,16 +985,32 @@ export class BaseModel {
    * Uses the adapter's createTable method if available, otherwise builds SQL directly.
    */
   static async createTable(): Promise<boolean> {
+    // ADR-0122: a bad foreignKey definition is refused before anything else.
+    validateForeignKeyFields(this.name, this.fields);
     const db = this.getDb();
     const pointFields = Object.entries(this.fields).filter(([, def]) => def.type === "point");
     const engine = db.getDatabaseType();
     if (pointFields.length > 0) SQLTranslator.requireSpatial(engine, "PointField");
+    // ADR-0122: the foreign key DDL is planned - and a constraint refused on
+    // Firebird - BEFORE the table-exists short-circuit, so the refusal never
+    // depends on whether the table happens to exist yet.
+    const fks = this.foreignKeyPlan(db);
     if (await adapterTableExists(db, this.tableName)) return this.createSpatialIndexes(db, pointFields);
+
+    // A REFERENCES to a missing table fails the CREATE on PostgreSQL/MySQL/MSSQL
+    // and only fails later, on the first insert, on SQLite: check it first.
+    const missing = await missingReferencedTables(db, fks);
+    if (missing.length > 0) {
+      Log.error(`createTable failed for ${this.tableName}: ${missingTablesMessage(missing)}`);
+      return false;
+    }
 
     if (hasAdapterCreateTable(db)) {
       const mappedFields = mappedCreateTableFields(this);
       addSoftDeleteField(this, mappedFields);
-      await adapterCreateTable(db, this.tableName, mappedFields);
+      await adapterCreateTable(db, this.tableName, mappedFields, fks.constraints);
+      // ADR-0122: every foreign key column gets idx_<table>_<column>.
+      await ensureForeignKeyIndexes(db, this.tableName, fks.indexColumns);
       return this.createSpatialIndexes(db, pointFields);
     }
 
@@ -995,6 +1018,25 @@ export class BaseModel {
     // adapter lacks createTable, which none currently do).
     await createFallbackTable(db, this);
     return true;
+  }
+
+  /**
+   * The foreign key DDL of this model's table (ADR-0122): opt-in constraints
+   * against the referenced model's table and key, and the default indexes.
+   */
+  private static foreignKeyPlan(db: DatabaseAdapter): ReturnType<typeof planForeignKeys> {
+    const resolve = (ref: string): ForeignKeyTarget | null => {
+      const target = ref === this.name ? this : BaseModel._modelRegistry[ref];
+      if (!target) return null;
+      return {
+        table: target.tableName,
+        primaryKey: singlePrimaryKey(ref, target.fields, (f) => target.getDbColumn(f)),
+      };
+    };
+    return planForeignKeys({
+      db, model: this.name, table: this.tableName, fields: this.fields,
+      column: (f) => this.getDbColumn(f), resolve,
+    });
   }
 
   private static async createSpatialIndexes(db: DatabaseAdapter, fields: Array<[string, FieldDefinition]>): Promise<boolean> {
@@ -1426,6 +1468,10 @@ export class BaseModel {
   static _modelRegistry: Record<string, typeof BaseModel> = {};
 
   static registerModel(name: string, modelClass: typeof BaseModel): void {
+    // ADR-0122: refuse a bad foreignKey definition (unknown onDelete, onDelete
+    // without constraint: true, "set null" on a required column) BEFORE it is
+    // registered, so one bad model never poisons every later registration.
+    validateForeignKeyFields(name, modelClass.fields);
     BaseModel._modelRegistry[name] = modelClass;
     // Wire every registered model's FK relationships AND lazy accessors now that
     // a new model is known. A parent's has-many is declared by the CHILD's

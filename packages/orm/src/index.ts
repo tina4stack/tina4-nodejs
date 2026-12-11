@@ -73,6 +73,8 @@ export { BaseModel, snakeToCamel, camelToSnake } from "./baseModel.js";
 export { QueryBuilder } from "./queryBuilder.js";
 export { SQLTranslator, QueryCache } from "./sqlTranslator.js";
 export { Point, SpatialNotSupportedError, DEFAULT_SRID } from "./point.js";
+export { ForeignKeyNotSupportedError } from "./foreignKeys.js";
+export { fkIndexName } from "./indexes.js";
 export type { GeoJsonPoint } from "./point.js";
 export {
   DEFAULT_DATABASE_CONNECT_TIMEOUT_SECONDS,

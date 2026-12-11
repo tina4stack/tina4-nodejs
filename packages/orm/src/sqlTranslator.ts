@@ -361,7 +361,10 @@ export class SQLTranslator {
       case "mssql":
         return sql
           .replace(/\bIF\s+NOT\s+EXISTS\b/gi, "")
-          .replace(/\bTIMESTAMP\b/gi, "DATETIME2");
+          .replace(/\bTIMESTAMP\b/gi, "DATETIME2")
+          // MSSQL has no RESTRICT referential action; its NO ACTION is checked
+          // at once, which is RESTRICT's behaviour (tina4: ADR-0122).
+          .replace(/\bON\s+(DELETE|UPDATE)\s+RESTRICT\b/gi, "ON $1 NO ACTION");
       case "mysql":
         return sql.replace(/\bTIMESTAMP\b/gi, "DATETIME");
       default:

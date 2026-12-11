@@ -14,7 +14,7 @@ import { DatabaseUrl, checkOptions, postgresOptions } from "./databaseUrl.js";
 import { canonicalConnectionUrl, splitConnectionUrl } from "../../core/src/connectionUrl.js";
 import { CachedDatabaseAdapter, type CachedAdapterOptions } from "./cachedDatabase.js";
 import { QueryCache, SQLTranslator } from "./sqlTranslator.js";
-import { quoteIdentifierAnsi, assertColumnNames } from "./adapters/sqlDialect.js";
+import { quoteIdentifierAnsi, assertColumnNames, ddlColumns } from "./adapters/sqlDialect.js";
 
 /**
  * v3.13.12 — strip trailing `;` and whitespace from user-supplied SQL
@@ -320,15 +320,19 @@ async function directColumns(adapter: DatabaseAdapter, table: string): Promise<C
 
 export async function adapterCreateTable(
   adapter: DatabaseAdapter, name: string, columns: Record<string, FieldDefinition>,
+  constraints: string[] = [],
 ): Promise<void> {
-  return lent(adapter, (c) => directCreateTable(c, name, columns));
+  return lent(adapter, (c) => directCreateTable(c, name, columns, constraints));
 }
 
+/** `constraints` are table-level clauses appended after the columns (ADR-0122 FOREIGN KEY). */
 async function directCreateTable(
   adapter: DatabaseAdapter, name: string, columns: Record<string, FieldDefinition>,
+  constraints: string[],
 ): Promise<void> {
-  if ((adapter as any).createTableAsync) await (adapter as any).createTableAsync(name, columns);
-  else adapter.createTable(name, columns);
+  const cols = ddlColumns(columns);   // a foreignKey column is an INTEGER (ADR-0122)
+  if ((adapter as any).createTableAsync) await (adapter as any).createTableAsync(name, cols, constraints);
+  else adapter.createTable(name, cols, constraints);
 }
 
 /**

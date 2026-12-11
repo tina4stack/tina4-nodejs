@@ -585,13 +585,15 @@ jobs:
           printf '%s\n' "$clean" | grep -Eq '^ORM field column read-back: [1-9][0-9]* passed, 0 failed$' || {
             echo "::error::Firebird ORM read-back did not report passing cases with zero failures."; exit 1; }
 
+      # foreignKeyContract (ADR-0122): the Firebird index and the refused
+      # constraint opt-in; its pure cases run here too and must not skip.
       # firebirdPrimaryKey: the key flag, primaryKeyPosition and the declared
       # order of a composite key (b, a). It runs Firebird only and ignores
       # --engine, so it shares this loop's no-silent-skip guard.
       - name: Run statement contracts against live Firebird
         run: |
           set -o pipefail
-          for test_file in executeReturnsRows fetchWriteContract placeholderLiterals firebirdPrimaryKey; do
+          for test_file in executeReturnsRows fetchWriteContract placeholderLiterals firebirdPrimaryKey foreignKeyContract; do
             out=$(npx tsx "test/${test_file}.test.ts" --engine=firebird 2>&1 | tee /dev/stderr)
             clean=$(printf '%s\n' "$out" | sed -E 's/\x1b\[[0-9;]*m//g')
             if printf '%s\n' "$clean" | grep -qw SKIP; then

@@ -712,6 +712,16 @@ The genuine technical limits — keep them:
    writing `style="..."`, make a CSS class instead. (Browser-side JS and reactive components are the
    `tina4-js` skill's domain.)
 
+8. **A foreign key column is indexed for you; the constraint is yours to ask for.**
+   `author_id: { type: "foreignKey", references: "User" }` wires the relationship accessors, and
+   when `createTable()`, the boot-time model sync or a migration from `tina4 generate model` builds
+   the table, it indexes the column as `idx_<table>_<column>` on every engine (opt out with
+   `index: false`). It writes no `REFERENCES` and no `ON DELETE` unless the field opts in:
+   `{ type: "foreignKey", references: "User", constraint: true, onDelete: "cascade" }` (Firebird
+   refuses the opt-in with `ForeignKeyNotSupportedError`). A table built from hand-written DDL gets
+   neither: PostgreSQL never indexes a referencing column, so write the index in that migration
+   yourself. The example is in `references/data-and-orm.md`.
+
 ### Authentication — Secure by Default, Don't Open Write Routes Casually
 
 **Tina4 Node is secure by default.** File-based **GET** routes are public; file-based

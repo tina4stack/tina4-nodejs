@@ -541,9 +541,9 @@ export class CachedDatabaseAdapter implements DatabaseAdapter {
     return this.adapter.tableExists(name);
   }
 
-  createTable(name: string, columns: Record<string, FieldDefinition>): void {
+  createTable(name: string, columns: Record<string, FieldDefinition>, constraints?: string[]): void {
     if (this.enabled) this.invalidate();
-    this.adapter.createTable(name, columns);
+    this.adapter.createTable(name, columns, constraints);
   }
 
   getTableColumns?(name: string): Array<{ name: string; type: string }> {
@@ -732,10 +732,10 @@ export class CachedDatabaseAdapter implements DatabaseAdapter {
       : this.adapter.getColumns(table);
   }
 
-  async createTableAsync(name: string, columns: Record<string, FieldDefinition>): Promise<void> {
+  async createTableAsync(name: string, columns: Record<string, FieldDefinition>, constraints?: string[]): Promise<void> {
     if (this.enabled) this.invalidate();
-    if ((this.adapter as any).createTableAsync) await (this.adapter as any).createTableAsync(name, columns);
-    else this.adapter.createTable(name, columns);
+    if ((this.adapter as any).createTableAsync) await (this.adapter as any).createTableAsync(name, columns, constraints);
+    else this.adapter.createTable(name, columns, constraints);
   }
 
   /**

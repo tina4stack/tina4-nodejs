@@ -7,7 +7,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 */
 
 import { DatabaseSync } from "node:sqlite";
-import { ANSI_DIALECT } from "./sqlDialect.js";
+import { ANSI_DIALECT, tableConstraints } from "./sqlDialect.js";
 import { buildDelete, buildInsertRow, buildInsertRows, buildUpdate } from "./sqlCrud.js";
 import { mkdirSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
@@ -492,7 +492,7 @@ export class SQLiteAdapter implements DatabaseAdapter {
     return !!result;
   }
 
-  createTable(name: string, columns: Record<string, FieldDefinition>): void {
+  createTable(name: string, columns: Record<string, FieldDefinition>, constraints?: string[]): void {
     const colDefs: string[] = [];
     // A COMPOSITE key is declared ONCE, at table level (below). An inline
     // PRIMARY KEY per column is invalid DDL - SQLite rejects it outright with
@@ -515,6 +515,8 @@ export class SQLiteAdapter implements DatabaseAdapter {
     if (composite) {
       colDefs.push(`PRIMARY KEY (${pkCols.map((c) => `"${c}"`).join(", ")})`);
     }
+    // Table-level clauses from the model (ADR-0122 FOREIGN KEY ... REFERENCES ...).
+    colDefs.push(...tableConstraints(constraints));
     this.db.exec(`CREATE TABLE IF NOT EXISTS "${name}" (${colDefs.join(", ")})`);
   }
 

@@ -12,7 +12,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  * Install: npm install pg @types/pg
  * URL format: postgresql://user:pass@host:port/database
  */
-import { ANSI_DIALECT, POSTGRES_DIALECT } from "./sqlDialect.js";
+import { ANSI_DIALECT, POSTGRES_DIALECT, tableConstraints } from "./sqlDialect.js";
 import { buildDelete, buildInsertRow, buildInsertRows, buildUpdate } from "./sqlCrud.js";
 import type { ConnectHook, DatabaseAdapter, DatabaseResult, ColumnInfo, FieldDefinition } from "../types.js";
 import { reconnectRetryEnabled, runConnectHooks } from "../reconnect.js";
@@ -360,7 +360,8 @@ export class PostgresAdapter implements DatabaseAdapter {
    * jsonb_exists_all() instead of the `?`, `?|` or `?&` operators.
    */
   private bindable(sql: string, params?: unknown[]): string {
-    return params && params.length > 0 ? this.convertPlaceholders(sql) : sql;
+    const translated = this.translateSql(sql);
+    return params && params.length > 0 ? this.convertPlaceholders(translated) : translated;
   }
 
   /**
@@ -693,7 +694,7 @@ export class PostgresAdapter implements DatabaseAdapter {
     throw new Error("Use createTableAsync() for PostgreSQL.");
   }
 
-  async createTableAsync(name: string, columns: Record<string, FieldDefinition>): Promise<void> {
+  async createTableAsync(name: string, columns: Record<string, FieldDefinition>, constraints?: string[]): Promise<void> {
     const colDefs: string[] = [];
 
     for (const [colName, def] of Object.entries(columns)) {
@@ -713,6 +714,8 @@ export class PostgresAdapter implements DatabaseAdapter {
 
       colDefs.push(parts.join(" "));
     }
+    // Table-level clauses from the model (ADR-0122 FOREIGN KEY ... REFERENCES ...).
+    colDefs.push(...tableConstraints(constraints));
 
     const sql = `CREATE TABLE IF NOT EXISTS "${name}" (${colDefs.join(", ")})`;
     await this.executeAsync(sql);
@@ -720,7 +723,16 @@ export class PostgresAdapter implements DatabaseAdapter {
 
   /** Translate SQL for PostgreSQL dialect. */
   translateSql(sql: string): string {
-    // PostgreSQL supports ILIKE natively, standard LIMIT/OFFSET — minimal translation needed
+    // PostgreSQL supports ILIKE natively, standard LIMIT/OFFSET — minimal translation needed.
+    // DDL only: the SQLite-canonical `INTEGER PRIMARY KEY AUTOINCREMENT` that
+    // `generate model` writes becomes SERIAL PRIMARY KEY, so ONE portable
+    // migration applies here as it does on MySQL/MSSQL/Firebird. Without it every
+    // generated migration failed on PostgreSQL ("syntax error at or near
+    // AUTOINCREMENT"). Mirrors the Python master's postgres.py::_translate_sql.
+    const head = sql.replace(/^(?:\s*--[^\n]*\n)+/, "");
+    if (/\bAUTOINCREMENT\b/i.test(sql) && /^\s*(?:CREATE|ALTER)\s+TABLE\b/i.test(head)) {
+      return SQLTranslator.autoIncrementSyntax(sql, "postgresql");
+    }
     return sql;
   }
 }

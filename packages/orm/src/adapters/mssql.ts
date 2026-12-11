@@ -12,7 +12,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  * Install: npm install tedious
  * URL format: mssql://user:pass@host:port/database
  */
-import { ANSI_DIALECT, MSSQL_DIALECT } from "./sqlDialect.js";
+import { ANSI_DIALECT, MSSQL_DIALECT, tableConstraints } from "./sqlDialect.js";
 import { buildDelete, buildInsertRow, buildInsertRows, buildUpdate } from "./sqlCrud.js";
 import type { DatabaseAdapter, DatabaseResult, ColumnInfo, FieldDefinition } from "../types.js";
 import { SQLTranslator } from "../sqlTranslator.js";
@@ -593,7 +593,7 @@ export class MssqlAdapter implements DatabaseAdapter {
     throw new Error("Use createTableAsync() for MSSQL.");
   }
 
-  async createTableAsync(name: string, columns: Record<string, FieldDefinition>): Promise<void> {
+  async createTableAsync(name: string, columns: Record<string, FieldDefinition>, constraints?: string[]): Promise<void> {
     const colDefs: string[] = [];
 
     for (const [colName, def] of Object.entries(columns)) {
@@ -613,6 +613,8 @@ export class MssqlAdapter implements DatabaseAdapter {
 
       colDefs.push(parts.join(" "));
     }
+    // Table-level clauses from the model (ADR-0122 FOREIGN KEY ... REFERENCES ...).
+    colDefs.push(...tableConstraints(constraints));
 
     // MSSQL doesn't have IF NOT EXISTS — use conditional DDL
     const sql = `IF NOT EXISTS (SELECT * FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME = '${name}') CREATE TABLE [${name}] (${colDefs.join(", ")})`;
