@@ -81,7 +81,7 @@ class BeforeStampMw {
 class AfterStampMw {
   static afterStamp(req: Tina4Request, res: Tina4Response) {
     if (on(req, "/g/after")) res.header("X-After-Ran", "yes");
-    return [req, res];
+    return undefined;
   }
 }
 
@@ -148,7 +148,7 @@ class SilentGateMw {
   }
   static afterSilent(req: Tina4Request, res: Tina4Response) {
     if (on(req, "/g/silent4xx")) res.header("X-After-On-Short", "yes");
-    return [req, res];
+    return undefined;
   }
 }
 
@@ -170,7 +170,7 @@ class ThrowingAfterMw {
   }
   static afterSurvivor(req: Tina4Request, res: Tina4Response) {
     if (on(req, "/g/throw-after")) afterRuns.push("survivor");
-    return [req, res];
+    return undefined;
   }
 }
 
@@ -225,7 +225,7 @@ class RouteScopedMw {
   static afterRoute(req: Tina4Request, res: Tina4Response) {
     res.header("X-Route-After", "yes");
     afterRuns.push("route-after");
-    return [req, res];
+    return undefined;
   }
 }
 

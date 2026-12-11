@@ -85,8 +85,8 @@ export class MiddlewareChain {
 // Class-based middleware follows the beforeX / afterX naming convention:
 // statics named before* run before the route handler (MiddlewareRunner.runBefore),
 // statics named after* run once it is done (runAfter). Each hook receives
-// (req, res); what it RETURNS is interpreted by the one table in
-// interpretHookResult below.
+// (req, res); what it RETURNS is read by the BEFORE table (applyBeforeResult)
+// or the AFTER table (applyAfterResult) below - ADR-0045.
 
 /**
  * True when a middleware spec is a CLASS (the beforeX/afterX convention)
@@ -156,42 +156,103 @@ async function renderForbidden(req: Tina4Request, res: Tina4Response): Promise<v
   res.json(negotiatedErrorBody(403, "Forbidden", requestId), HTTP_FORBIDDEN);
 }
 
+/** A middleware hook returned a value outside its result table (ADR-0045). */
+export class MiddlewareProtocolError extends TypeError {
+  constructor(message: string) {
+    super(message);
+    this.name = "MiddlewareProtocolError";
+  }
+}
+
+/** The framework's own [req, res] pair - the only pair the before table accepts. */
+function isOwnPair(result: unknown, req: Tina4Request, res: Tina4Response): boolean {
+  return Array.isArray(result) && result.length === 2 && result[0] === req && result[1] === res;
+}
+
+/** Name a returned value's type for the protocol-error log line. */
+function typeName(value: unknown): string {
+  if (value === null) return "null";
+  if (Array.isArray(value)) return "Array";
+  if (typeof value === "object") return (value as object).constructor?.name ?? "object";
+  return typeof value;
+}
+
+/** Log a hook return outside its table and answer the negotiated 500. */
+async function protocolError(
+  res: Tina4Response,
+  mwClass: any,
+  methodName: string,
+  result: unknown,
+  req: Tina4Request,
+): Promise<Tina4Response> {
+  const before = methodName.startsWith("before");
+  const allowed = before ? "a Response, false, undefined or the [req, res] pair" : "a Response or undefined";
+  const error = new MiddlewareProtocolError(
+    `returned ${typeName(result)}; a ${before ? "before" : "after"} hook returns ${allowed} (ADR-0045)`,
+  );
+  return middleware500(res, mwClass, methodName, error, req);
+}
+
 /**
- * ONE return-value table, for EVERY beforeX/afterX hook, at EVERY scope
- * (global and per-route):
+ * The BEFORE table (ADR-0045, amended 2026-12-08), for every beforeX hook at
+ * every scope (global, pre-match and per-route):
  *
- *   a Response object   SHORT-CIRCUIT. That object IS the response, at ANY
- *                       status. This is the PRIMARY rule and the only return
- *                       that can express a 302 redirect.
- *   the [req, res] pair rebind both, continue (length >= 2, mirroring Python's
- *                       `isinstance(result, tuple) and len(result) >= 2`)
- *   false               SHORT-CIRCUIT. Send the response AS SET; a still
- *                       default and still unwritten response becomes a
- *                       NEGOTIATED 403 (renderForbidden), because a bare
- *                       `return false` is a deny.
- *   undefined / null    continue
+ *   a Response object     answer with it and stop, at ANY status (the only
+ *                         row that can express a 302 redirect)
+ *   false                 stop; a still default and still unwritten response
+ *                         becomes the NEGOTIATED 403 (renderForbidden)
+ *   undefined / null      continue
+ *   [req, res]            continue. It does NOT rebind: hooks mutate the
+ *   (the framework's own) framework request and response in place
+ *   anything else         protocol error: logged, clean 500, stop
  *
- * ASYNC because the false-row now renders a template (await getFrond()).
- * Returns [req, res, stop].
+ * After undefined/null or the pair, a response at 400 or more stops the chain
+ * as it stands (a documented fail-closed rule), and so does a response the hook
+ * already answered.
+ *
+ * Returns [res, stop].
  */
-async function interpretHookResult(
+async function applyBeforeResult(
   result: unknown,
   req: Tina4Request,
   res: Tina4Response,
-): Promise<[Tina4Request, Tina4Response, boolean]> {
-  if (Array.isArray(result)) {
-    return result.length >= 2
-      ? [result[0] as Tina4Request, result[1] as Tina4Response, false]
-      : [req, res, false];
-  }
-  if (isResponse(result)) return [req, result, true];
+  mwClass: any,
+  methodName: string,
+): Promise<[Tina4Response, boolean]> {
+  if (isResponse(result)) return [result, true];
   if (result === false) {
     if (!isAnswered(res) && res.raw.statusCode === HTTP_OK) {
       await renderForbidden(req, res);
     }
-    return [req, res, true];
+    return [res, true];
   }
-  return [req, res, false];
+  if (result === undefined || result === null || isOwnPair(result, req, res)) {
+    return [res, res.raw.statusCode >= 400 || isAnswered(res)];
+  }
+  return [await protocolError(res, mwClass, methodName, result, req), true];
+}
+
+/**
+ * The AFTER table (ADR-0045), for every afterX hook:
+ *
+ *   a Response object   replaces the current response
+ *   undefined / null    keeps it
+ *   anything else       protocol error: logged, clean 500 (false and the
+ *                       [req, res] pair included)
+ *
+ * Never stops the after pass: an after hook cannot cancel cleanup owed to the
+ * other layers, and there is no status rule.
+ */
+async function applyAfterResult(
+  result: unknown,
+  req: Tina4Request,
+  res: Tina4Response,
+  mwClass: any,
+  methodName: string,
+): Promise<Tina4Response> {
+  if (isResponse(result)) return result;
+  if (result === undefined || result === null) return res;
+  return protocolError(res, mwClass, methodName, result, req);
 }
 
 /**
@@ -365,17 +426,17 @@ export class MiddlewareRunner {
    * worker / leaks an unhandled exception), and the chain short-circuits
    * (skip = true, handler skipped).
    *
-   * Short-circuits (skip = true, handler skipped) when a before* sets a
-   * status >= 400 or ends/500s the response.
+   * Short-circuits (skip = true, handler skipped) per the BEFORE table in
+   * `applyBeforeResult`, which includes the fail-closed 400+ rule.
    *
    * ASYNC — each hook is awaited so middleware can perform async work (e.g.
    * the distributed responseCache before-hook awaiting `backend.get`). Awaiting
    * a synchronous hook that returns an array is harmless (the array resolves
    * immediately), so existing sync hooks keep working unchanged.
    *
-   * RETURN VALUE — see `interpretHookResult` for the one table every hook at
-   * every scope obeys. A returned Response object is the PRIMARY
-   * short-circuit; `false` is a deny.
+   * RETURN VALUE — the BEFORE table in `applyBeforeResult` (ADR-0045). A
+   * returned Response object is the PRIMARY short-circuit; `false` is a deny;
+   * anything outside the table is a logged clean 500.
    *
    * Returns [req, res, shouldContinue].
    */
@@ -386,26 +447,17 @@ export class MiddlewareRunner {
   ): Promise<[Tina4Request, Tina4Response, boolean]> {
     for (const cls of classes) {
       for (const method of MiddlewareRunner.methodNames(cls, "before")) {
+        let result: unknown;
         try {
-          const [nextReq, nextRes, stop] =
-            await interpretHookResult(await cls[method](req, res), req, res);
-          req = nextReq;
-          res = nextRes;
-          if (stop) return [req, res, false];
+          result = await cls[method](req, res);
         } catch (error) {
           // Throw → logged clean 500, skip the handler (deterministic).
           res = await middleware500(res, cls, method, error, req);
           return [req, res, false];
         }
-        // LEGACY COMPAT PATH — retained, but NOT the main mechanism. A hook
-        // that returns nothing and merely leaves an error status (or an ended
-        // response) still short-circuits, so middleware written before the
-        // return-value contract keeps working. It cannot express a 3xx
-        // redirect, which is exactly why a returned Response is the primary
-        // rule above.
-        if (res.raw.statusCode >= 400 || isAnswered(res)) {
-          return [req, res, false];
-        }
+        const [nextRes, stop] = await applyBeforeResult(result, req, res, cls, method);
+        res = nextRes;
+        if (stop) return [req, res, false];
       }
     }
     return [req, res, true];
@@ -430,11 +482,10 @@ export class MiddlewareRunner {
    * `backend.set`). Awaiting a synchronous hook is harmless, so existing sync
    * after-hooks keep working unchanged.
    *
-   * RETURN VALUE — the SAME table as runBefore (`interpretHookResult`): the
-   * contract is one table for every hook at every scope. There is nothing left
-   * to skip after the handler, so a short-circuit here ends the after chain.
-   * A THROW is different and unchanged: it is logged, becomes a clean 500, and
-   * the remaining after hooks still run.
+   * RETURN VALUE — the AFTER table in `applyAfterResult` (ADR-0045): a
+   * Response replaces the current one, undefined keeps it, anything else is a
+   * logged clean 500. No return value ends the after pass, and neither does a
+   * THROW: it is logged, becomes a clean 500, and the remaining hooks run.
    */
   static async runAfter(
     classes: any[],
@@ -443,17 +494,15 @@ export class MiddlewareRunner {
   ): Promise<[Tina4Request, Tina4Response]> {
     for (const cls of classes) {
       for (const method of MiddlewareRunner.methodNames(cls, "after")) {
+        let result: unknown;
         try {
-          const [nextReq, nextRes, stop] =
-            await interpretHookResult(await cls[method](req, res), req, res);
-          req = nextReq;
-          res = nextRes;
-          if (stop) return [req, res];
+          result = await cls[method](req, res);
         } catch (error) {
           // Throw → logged clean 500, but remaining after* STILL run.
           res = await middleware500(res, cls, method, error, req);
           continue;
         }
+        res = await applyAfterResult(result, req, res, cls, method);
       }
     }
     return [req, res];
@@ -900,14 +949,14 @@ export class RequestLogger {
     return [req, res];
   }
 
-  static afterLog(req: Tina4Request, res: Tina4Response): [Tina4Request, Tina4Response] {
+  /** Prints the status line and returns nothing: an after hook that keeps the response returns undefined (ADR-0045). */
+  static afterLog(req: Tina4Request, res: Tina4Response): void {
     const duration = Date.now() - ((req as any).startTime ?? Date.now());
     const status = res.raw.statusCode;
     const method = req.method ?? "?";
     const path = logPath(req);
     const color = status >= 400 ? "\x1b[31m" : status >= 300 ? "\x1b[33m" : "\x1b[32m";
     console.log(`  ${color}${status}\x1b[0m ${method} ${path} \x1b[90m${duration}ms\x1b[0m`);
-    return [req, res];
   }
 }
 
@@ -923,6 +972,8 @@ export class RequestLogger {
  *   TINA4_REFERRER_POLICY     — Referrer-Policy (default: "strict-origin-when-cross-origin")
  *   TINA4_PERMISSIONS_POLICY  — Permissions-Policy (default: "camera=(), microphone=(), geolocation=()")
  *   TINA4_COOP                — Cross-Origin-Opener-Policy (default: "same-origin-allow-popups")
+ *   TINA4_COEP                — Cross-Origin-Embedder-Policy (default: unset = no header;
+ *                                require-corp | credentialless | unsafe-none)
  *
  * Usage:
  *   Router.use(SecurityHeadersMiddleware);
@@ -952,7 +1003,7 @@ export class SecurityHeadersMiddleware {
    * caller comparing this header must assert its STRUCTURE, never a byte string.
    */
   static canonicalHeaders(): Record<string, string> {
-    return {
+    const headers: Record<string, string> = {
       "X-Frame-Options": process.env.TINA4_FRAME_OPTIONS ?? "SAMEORIGIN",
       "X-Content-Type-Options": "nosniff",
       "Content-Security-Policy": resolveCspHeader(currentCspNonce()),
@@ -961,6 +1012,49 @@ export class SecurityHeadersMiddleware {
       "Permissions-Policy": process.env.TINA4_PERMISSIONS_POLICY ?? "camera=(), microphone=(), geolocation=()",
       "Cross-Origin-Opener-Policy": process.env.TINA4_COOP ?? "same-origin-allow-popups",
     };
+    // Cross-Origin-Embedder-Policy is opt-in (ADR-0097): present only when
+    // TINA4_COEP names a value the browser recognises.
+    const coep = SecurityHeadersMiddleware.resolveCoep();
+    if (coep !== null) headers["Cross-Origin-Embedder-Policy"] = coep;
+    return headers;
+  }
+
+  /** The values a browser recognises in Cross-Origin-Embedder-Policy, matched exactly. */
+  static readonly COEP_VALUES: readonly string[] = ["require-corp", "credentialless", "unsafe-none"];
+
+  /** Invalid TINA4_COEP values already warned about (per process). */
+  private static coepInvalidWarned = new Set<string>();
+
+  /**
+   * The Cross-Origin-Embedder-Policy value to send, or null to send none (ADR-0097).
+   *
+   * TINA4_COEP is an opt-in with no default: unset or blank sends no header, so a
+   * default app embeds cross-origin images, scripts and frames exactly as before.
+   * Set it to require-corp or credentialless (with TINA4_COOP=same-origin) and the
+   * page becomes crossOriginIsolated, which SharedArrayBuffer and WASM threads
+   * need; unsafe-none is sent as written.
+   *
+   * Any other value sends NO header and logs one warning per distinct value. A
+   * browser reads an unrecognised COEP as unsafe-none anyway, so sending it would
+   * only make the response look isolated when it is not; refusing a boot or a
+   * request over a header would be worse.
+   */
+  static resolveCoep(): string | null {
+    const value = (process.env.TINA4_COEP ?? "").trim();
+    if (value === "") return null;
+    if (SecurityHeadersMiddleware.COEP_VALUES.includes(value)) return value;
+    if (!SecurityHeadersMiddleware.coepInvalidWarned.has(value)) {
+      SecurityHeadersMiddleware.coepInvalidWarned.add(value);
+      const message = `TINA4_COEP="${value}" is not a Cross-Origin-Embedder-Policy value, so no ` +
+        "Cross-Origin-Embedder-Policy header is sent. Use require-corp, credentialless or unsafe-none.";
+      try {
+        Log.warning(message);
+      } catch {
+        // Logging must never break a request.
+        console.warn(message);
+      }
+    }
+    return null;
   }
 
 
@@ -996,6 +1090,11 @@ export class SecurityHeadersMiddleware {
     // unsafe-none to opt out. Secure-context only (https + http://localhost).
     for (const name of ["Content-Security-Policy", "Referrer-Policy", "X-XSS-Protection", "Permissions-Policy", "Cross-Origin-Opener-Policy"]) {
       res.header(name, canonical[name]);
+    }
+    // Cross-Origin-Embedder-Policy is opt-in (ADR-0097): canonicalHeaders()
+    // carries it only when TINA4_COEP names a value the browser recognises.
+    if (canonical["Cross-Origin-Embedder-Policy"] !== undefined) {
+      res.header("Cross-Origin-Embedder-Policy", canonical["Cross-Origin-Embedder-Policy"]);
     }
 
     return [req, res];

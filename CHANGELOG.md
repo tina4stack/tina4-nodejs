@@ -41,6 +41,18 @@ https://tina4.com/nodejs/36-releases
 
 - A SIGTERM that arrived while the server was still starting (after the port first answered, before the handlers were set up) killed the process with 143 instead of draining. The signal handlers are now set up first thing in `startServer()`, and a signal that arrives early is run as soon as the server can drain. This was the intermittent `gracefulShutdown.test` "a teardown throw during shutdown still exits 0" failure on CI.
 
+### Added
+
+- **`TINA4_COEP`, an opt-in Cross-Origin-Embedder-Policy header (ADR-0097).** Unset or blank sends
+  no header, as before. `require-corp`, `credentialless` or `unsafe-none` is sent as written on
+  every response the security headers reach (routed, static, 404); with `TINA4_COOP=same-origin`
+  that makes the page cross-origin isolated, which `SharedArrayBuffer` and WASM threads need.
+  Any other value sends no header and logs one warning naming it. Proven by `test/coepContract.test.ts` on a
+  real server.
+- **`ormcollection_contract.json` (ADR-0064).** The shared fixture ADR-0064 owed now drives
+  `test/ormCollectionContract.test.ts` against a real SQLite file and real PostgreSQL. No behaviour change: all
+  four frameworks already agreed on every call.
+
 ### Changed
 
 - A connect failure the database driver itself calls a timeout ("timeout expired", "timed out") is now reported as the Tina4 connect-timeout error naming `TINA4_DATABASE_CONNECT_TIMEOUT`, even when it arrives before the bound (libpq times itself on the wall clock). PHP already did this; the driver's error is kept as the cause.
