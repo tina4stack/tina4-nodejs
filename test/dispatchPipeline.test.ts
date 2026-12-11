@@ -89,7 +89,7 @@ console.log("=== Dispatch pipeline contract (Node) ===\n");
 // ── The stage lists are DATA ───────────────────────────────────────
 {
   assert("the pipeline declares its stages in order",
-    eq(pipeline.PROLOGUE_STAGES, ["resetRequestCaches", "headStripIntercept", "compressionEtagIntercept", "sessionAutoStart"]) &&
+    eq(pipeline.PROLOGUE_STAGES, ["resetRequestCaches", "headStripIntercept", "compressionEtagIntercept", "csrfCookieIntercept", "sessionAutoStart"]) &&
     eq(pipeline.REQUEST_STAGES, ["blockAiPortReload", "wrapResponseEnd", "runGlobalMiddlewarePass"]) &&
     eq(pipeline.ROUTE_STAGES, ["runGlobalMiddlewarePass", "enforceRouteAuth", "runRouteMiddlewares",
       "invokeRouteHandler", "renderIfTemplateRoute"]) &&
@@ -173,6 +173,7 @@ console.log("=== Dispatch pipeline contract (Node) ===\n");
     resetRequestCaches: 0,
     headStripIntercept: 2,
     compressionEtagIntercept: 2,
+    csrfCookieIntercept: 2,
     sessionAutoStart: 3,
   };
   const wrong = pipeline.PROLOGUE_STAGES.filter(

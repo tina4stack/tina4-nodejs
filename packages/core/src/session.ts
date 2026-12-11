@@ -1276,16 +1276,16 @@ export function setFormTokenSession(session: BindableSession | null): void {
 }
 
 /**
- * The current request's session id, or "" outside a request.
+ * The id of the current request's session when the visitor has one, else "".
  *
- * A session that holds nothing is sent no cookie, so the form's own POST would
- * arrive under a newly minted id and fail its own token. Rendering a bound
- * token therefore stores a marker, which makes the session persist.
+ * A fresh session (only an id, nothing stored) is not the visitor's session: it
+ * is sent no cookie, so the form's own POST would arrive under another id. Such
+ * a visitor's token is bound to the signed CSRF cookie instead, and nothing is
+ * written to the session store (ADR-0119).
  */
 export function currentFormTokenSessionId(): string {
   const session = sessionStore.getStore()?.session;
   const sid = session?.getSessionId();
-  if (!session || !sid) return "";
-  if (session.isFresh()) session.set("_tina4_csrf", true);
+  if (!session || !sid || session.isFresh()) return "";
   return sid;
 }
