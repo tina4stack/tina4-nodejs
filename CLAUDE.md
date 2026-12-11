@@ -1138,11 +1138,13 @@ parity with tina4-python (SIGINT/SIGBREAK/SIGTERM on Windows).
 On SIGTERM, SIGINT or (Windows) SIGBREAK it: stops background tasks, sends RFC 6455 close code
 **1001 ("going away")** to every live WebSocket, closes the listeners so new
 connections get a clean refusal, waits for in-flight requests to finish (up to
-`TINA4_SHUTDOWN_TIMEOUT`), closes the database, and exits **0**.
+the drain part of `TINA4_SHUTDOWN_TIMEOUT`), runs the `onShutdown` hooks newest first,
+closes the database, and exits **0**. In the production cluster the primary drains every
+worker on one signal and exits 0.
 
 | Env var | Default | Purpose |
 | --- | --- | --- |
-| `TINA4_SHUTDOWN_TIMEOUT` | `30` | Seconds to wait for in-flight requests before force-closing them. Matches Kubernetes' default `terminationGracePeriodSeconds` and Gunicorn's `graceful_timeout`, and is the same env var and default as tina4-python / tina4-php / tina4-ruby. A non-numeric or negative value warns and falls back to 30. |
+| `TINA4_SHUTDOWN_TIMEOUT` | `30` | Total shutdown budget in seconds (ADR-0047): in-flight requests drain for `timeout - min(5, timeout/4)`, then `onShutdown` hooks (newest first, database still open), the database close and the final log line get the reserve. Same env var and default as tina4-python / tina4-php / tina4-ruby. `0`, a negative or a malformed value makes `startServer()` throw `ShutdownConfigError` naming the variable. |
 | `TINA4_DEFAULT_WEBSERVER` | unset | **Accepted and ignored in Node.** `TRUE` pins the built-in server. Node has only one server (`node:http`), so there is nothing to switch and this is a genuine no-op. It exists here so the env surface is identical across all four frameworks: in tina4-python it forces the built-in asyncio server instead of uvicorn/hypercorn/granian, and in tina4-ruby it forces WEBrick instead of Puma. Setting it must never be an error. |
 
 **SIGHUP is deliberately NOT trapped** — the default disposition terminates the

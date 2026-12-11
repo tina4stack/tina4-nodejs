@@ -403,14 +403,20 @@ console.log("=== Graceful Shutdown (real process, real signal) ===\n");
     assert("TINA4_SHUTDOWN_TIMEOUT is honoured when numeric",
       shutdownTimeoutSeconds() === 5, `(got ${shutdownTimeoutSeconds()})`);
 
-    set("0");
-    assert("TINA4_SHUTDOWN_TIMEOUT=0 is honoured as an explicit no-wait",
-      shutdownTimeoutSeconds() === 0, `(got ${shutdownTimeoutSeconds()})`);
-
-    for (const bad of ["abc", "-5", "", "   "]) {
-      set(bad);
-      assert(`TINA4_SHUTDOWN_TIMEOUT=${JSON.stringify(bad)} falls back to 30, never 0`,
+    for (const blank of ["", "   "]) {
+      set(blank);
+      assert(`TINA4_SHUTDOWN_TIMEOUT=${JSON.stringify(blank)} selects 30`,
         shutdownTimeoutSeconds() === 30, `(got ${shutdownTimeoutSeconds()})`);
+    }
+
+    // ADR-0047: 0 no longer means "close immediately", and a bad value is a
+    // configuration error, not a silent 30 (test/shutdownContract.test.ts SD-V*).
+    for (const bad of ["0", "abc", "-5"]) {
+      set(bad);
+      let threw = "";
+      try { shutdownTimeoutSeconds(); } catch (err) { threw = (err as Error).message; }
+      assert(`TINA4_SHUTDOWN_TIMEOUT=${JSON.stringify(bad)} is a configuration error naming the variable`,
+        threw.includes("TINA4_SHUTDOWN_TIMEOUT"), `(got ${threw || "no error"})`);
     }
   } finally {
     set(saved);
@@ -776,12 +782,11 @@ if (SIGNALS_DELIVERABLE) {
 // throw; TINA4_LOG_OUTPUT=file routes logging to a real file we control; a
 // boot-time Log call opens that file WRITABLE at boot, after which we chmod it
 // read-only so only the TEARDOWN writes fail (EACCES on append — the sink opened
-// fine at boot, it fails to WRITE during shutdown). TINA4_SHUTDOWN_TIMEOUT=-5 is
-// invalid, so `shutdownTimeoutSeconds()` emits a Log.warning DURING teardown
-// straight into the now-read-only strict sink. The very first teardown log line
-// (`Log.info("Received SIGTERM…")`) already throws under strict; the invalid
-// timeout guarantees a warning write lands in the failing sink too, mirroring
-// PHP's GracefulShutdownTest. The failing sink is a DIRECTORY at the log path
+// fine at boot, it fails to WRITE during shutdown). Every shutdown line (the
+// coordinator's shutdown_started / shutdown_completed, then "Server stopped.")
+// lands in the failing strict sink, mirroring PHP's GracefulShutdownTest. (An
+// invalid TINA4_SHUTDOWN_TIMEOUT used to add a warning write here; since
+// ADR-0047 it stops the start instead.) The failing sink is a DIRECTORY at the log path
 // (not a 0o444 file): openSync(dir, "a") raises EISDIR for ANY uid, so the gate
 // holds even when the suite runs as root (a 0o444 file does NOT deny root —
 // CAP_DAC_OVERRIDE — the exact ghost this project's strict-write test had to drop
@@ -795,7 +800,6 @@ if (SIGNALS_DELIVERABLE) {
       TINA4_LOG_STRICT: "true",
       TINA4_LOG_OUTPUT: "file",
       TINA4_LOG_FILE: strictLog,
-      TINA4_SHUTDOWN_TIMEOUT: "-5",
     },
   });
   try {
