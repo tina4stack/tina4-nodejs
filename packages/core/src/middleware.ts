@@ -1126,6 +1126,23 @@ function csrfSessionMatches(req: Tina4Request, payload: Record<string, unknown>)
 }
 
 /**
+ * The token's binding admits this request. A token rendered for a visitor with
+ * no session is bound to the signed tina4_csrf cookie (ADR-0119): it passes only
+ * with a cookie the server signed whose value matches the token's binding.
+ * Otherwise the session binding decides (csrfSessionMatches): a token minted for
+ * one session cannot be replayed against another, and a missing session or a
+ * missing claim never switches the check off.
+ */
+function csrfBindingHolds(req: Tina4Request, payload: Record<string, unknown>, secret: string): boolean {
+  if (CSRF_BINDING_CLAIM in payload) {
+    const cookies = ((req as any).cookies ?? {}) as Record<string, string>;
+    if (!csrfCookieBindingHolds(payload[CSRF_BINDING_CLAIM], cookies[CSRF_COOKIE_NAME], secret)) return false;
+    if (!payload.session_id) return true;
+  }
+  return csrfSessionMatches(req, payload);
+}
+
+/**
  * Class-based CSRF middleware using the before/after convention.
  * Validates form tokens on state-changing requests (POST, PUT, PATCH, DELETE).
  *
@@ -1229,21 +1246,9 @@ export class CsrfMiddleware {
       return reject("Invalid or missing form token");
     }
 
-    // A token rendered for a visitor with no session is bound to the signed
-    // tina4_csrf cookie (ADR-0119): it passes only with a cookie the server
-    // signed whose value matches the token's binding.
-    if (CSRF_BINDING_CLAIM in payload) {
-      const cookies = ((req as any).cookies ?? {}) as Record<string, string>;
-      if (!csrfCookieBindingHolds(payload[CSRF_BINDING_CLAIM], cookies[CSRF_COOKIE_NAME], secret)) {
-        return reject("Invalid or missing form token");
-      }
-      if (!payload.session_id) return [req, res];
-    }
-
-    // Session binding — the token must be bound to THIS request's session. A
-    // token minted for one session cannot be replayed against another, and a
-    // missing session or a missing claim never switches the check off.
-    if (!csrfSessionMatches(req, payload)) return reject("Invalid or missing form token");
+    // Binding — the token must be bound to THIS request: its session, or for
+    // a visitor with no session the signed CSRF cookie (see csrfBindingHolds).
+    if (!csrfBindingHolds(req, payload, secret)) return reject("Invalid or missing form token");
 
     return [req, res];
   }

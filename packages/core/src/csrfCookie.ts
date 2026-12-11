@@ -165,26 +165,42 @@ export function csrfCookieIntercept(rawReq: IncomingMessage, rawRes: ServerRespo
     (rawRes as any)[method] = function (...args: any[]) {
       if (!applied && !rawRes.headersSent && state.used) {
         applied = true;
-        rawRes.setHeader("Cache-Control", "no-store");
-        // writeHead(status, headers) lets its own headers win over setHeader():
-        // a Cache-Control passed there is replaced too.
-        for (const arg of method === "writeHead" ? args : []) {
-          if (arg && typeof arg === "object" && !Array.isArray(arg) && !Buffer.isBuffer(arg)) {
-            for (const key of Object.keys(arg)) {
-              if (key.toLowerCase() === "cache-control") arg[key] = "no-store";
-            }
-          }
-        }
-        if (state.issue && state.value !== null) {
-          const attributes = [
-            `${CSRF_COOKIE_NAME}=${signCsrfCookie(state.value, process.env.TINA4_SECRET ?? "")}`,
-            "Path=/", "HttpOnly", "SameSite=Lax",
-          ];
-          if (requestIsHttps(rawReq)) attributes.push("Secure");
-          rawRes.appendHeader("Set-Cookie", attributes.join("; "));
-        }
+        applyCsrfCookie(rawReq, rawRes, state, method === "writeHead" ? args : []);
       }
       return original(...args);
     };
   }
+}
+
+/** Mark the response never cacheable, and set the cookie when this request minted it. */
+function applyCsrfCookie(
+  rawReq: IncomingMessage,
+  rawRes: ServerResponse,
+  state: CsrfCookieState,
+  writeHeadArgs: any[],
+): void {
+  rawRes.setHeader("Cache-Control", "no-store");
+  // writeHead(status, headers) lets its own headers win over setHeader(): a
+  // Cache-Control passed there is replaced too.
+  for (const arg of writeHeadArgs) replaceCacheControl(arg);
+  if (state.issue && state.value !== null) {
+    rawRes.appendHeader("Set-Cookie", csrfSetCookie(rawReq, state.value));
+  }
+}
+
+function replaceCacheControl(headers: unknown): void {
+  if (!headers || typeof headers !== "object" || Array.isArray(headers) || Buffer.isBuffer(headers)) return;
+  for (const key of Object.keys(headers)) {
+    if (key.toLowerCase() === "cache-control") (headers as Record<string, unknown>)[key] = "no-store";
+  }
+}
+
+/** The Set-Cookie value for a newly minted cookie: browser-session lifetime, no Max-Age. */
+function csrfSetCookie(rawReq: IncomingMessage, value: string): string {
+  const attributes = [
+    `${CSRF_COOKIE_NAME}=${signCsrfCookie(value, process.env.TINA4_SECRET ?? "")}`,
+    "Path=/", "HttpOnly", "SameSite=Lax",
+  ];
+  if (requestIsHttps(rawReq)) attributes.push("Secure");
+  return attributes.join("; ");
 }
