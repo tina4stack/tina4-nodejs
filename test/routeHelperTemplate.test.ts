@@ -38,7 +38,6 @@ function assert(label: string, condition: boolean, detail = "") {
   }
 }
 
-process.env.TINA4_RATE_LIMIT = "100000";
 process.env.TINA4_NO_BROWSER = "true";
 process.env.TINA4_SECRET = "route-helper-template-0123456789ab";
 

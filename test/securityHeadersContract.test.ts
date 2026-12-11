@@ -116,8 +116,7 @@ export default async function (req: any, res: any) {
 }
 `);
 
-// Keep the rate limiter out of the way; clean baseline for the env-driven cases.
-process.env.TINA4_RATE_LIMIT = "100000";
+// Clean baseline for the env-driven cases.
 delete process.env.TINA4_HSTS;
 delete process.env.TINA4_CSP;
 delete process.env.TINA4_FRAME_OPTIONS;
@@ -220,7 +219,6 @@ delete process.env.TINA4_TRUSTED_PROXIES;
 server.close();
 
 // Cleanup
-delete process.env.TINA4_RATE_LIMIT;
 try { rmSync(TEST_DIR, { recursive: true, force: true }); } catch { /* ignore */ }
 
 console.log(`\n${"=".repeat(50)}`);

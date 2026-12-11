@@ -118,7 +118,7 @@ console.log("TEST-SERVER-READY");
     cwd: REPO,
     env: {
       ...process.env, PORT: String(port), TINA4_DATABASE_URL: url, TINA4_SECRET: SECRET, TINA4_DEBUG: "false",
-      TINA4_NO_BROWSER: "true", TINA4_NO_AI_PORT: "true", TINA4_OVERRIDE_CLIENT: "true", TINA4_RATE_LIMIT: "100000",
+      TINA4_NO_BROWSER: "true", TINA4_NO_AI_PORT: "true", TINA4_OVERRIDE_CLIENT: "true",
     },
     stdio: ["ignore", "pipe", "pipe"],
   });

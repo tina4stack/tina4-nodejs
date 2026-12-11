@@ -166,7 +166,6 @@ process.env.TINA4_SSO_REDIRECT_URI = REDIRECT_URI;
 process.env.TINA4_SESSION_BACKEND = "file";
 process.env.TINA4_SESSION_PATH = SESSION_DIR;
 process.env.TINA4_DEBUG = "false";
-process.env.TINA4_RATE_LIMIT = "100000";
 delete process.env.TINA4_CSRF;
 
 interface Reply { status: number; location: string; cookies: string[]; body: string }

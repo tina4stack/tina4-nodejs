@@ -122,7 +122,6 @@ export default async function (req: any, res: any) {
 
 const sessDir = mkdtempSync(join(tmpdir(), "tina4-session-builtin-cookie-"));
 process.env.TINA4_SESSION_PATH = sessDir;
-process.env.TINA4_RATE_LIMIT = "100000";
 
 console.log("=== Session contract - built-in server first-time cookie (real-bug audit 3.13.99) ===\n");
 
@@ -155,7 +154,6 @@ if (tina4Cookie) {
 server.close();
 
 delete process.env.TINA4_SESSION_PATH;
-delete process.env.TINA4_RATE_LIMIT;
 try { rmSync(TEST_DIR, { recursive: true, force: true }); } catch { /* ignore */ }
 try { rmSync(sessDir, { recursive: true }); } catch { /* ignore */ }
 

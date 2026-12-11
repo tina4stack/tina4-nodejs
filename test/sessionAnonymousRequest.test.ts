@@ -90,7 +90,6 @@ const sessDir = mkdtempSync(join(tmpdir(), "tina4-session-anonymous-store-"));
 const files = () => readdirSync(sessDir).length;
 process.env.TINA4_SESSION_BACKEND = "file";
 process.env.TINA4_SESSION_PATH = sessDir;
-process.env.TINA4_RATE_LIMIT = "100000";
 
 console.log("=== Session - a request that writes nothing stores no session and sets no cookie ===\n");
 
@@ -192,7 +191,6 @@ try {
   server.close();
   delete process.env.TINA4_SESSION_BACKEND;
   delete process.env.TINA4_SESSION_PATH;
-  delete process.env.TINA4_RATE_LIMIT;
   try { rmSync(TEST_DIR, { recursive: true, force: true }); } catch { /* ignore */ }
   try { rmSync(sessDir, { recursive: true }); } catch { /* ignore */ }
 }

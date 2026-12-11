@@ -56,7 +56,6 @@ function assert(label: string, condition: boolean, detail = "") {
 
 const SECRET = "secure-test-secret-0123456789abc";
 process.env.TINA4_SECRET = SECRET;
-process.env.TINA4_RATE_LIMIT = "100000";
 process.env.TINA4_NO_BROWSER = "true";
 
 // Handler used only for the Router-flag assertions (never dispatched).

@@ -60,7 +60,6 @@ function assert(label: string, condition: boolean, detail = "") {
 
 const SECRET = "test-secret-for-checkauth-012345";
 process.env.TINA4_SECRET = SECRET;
-process.env.TINA4_RATE_LIMIT = "100000";
 process.env.TINA4_NO_BROWSER = "true";
 
 const REDIS_HOST = REDIS.host;

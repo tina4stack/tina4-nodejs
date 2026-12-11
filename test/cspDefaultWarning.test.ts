@@ -105,9 +105,8 @@ export default async function (req: any, res: any) {
 }
 `);
 
-// Baseline: rate limiter out of the way, CSP unset, and the log forced to a FILE
+// Baseline: CSP unset, and the log forced to a FILE
 // so the real warning is captured (TINA4_LOG_FILE always forces a file sink).
-process.env.TINA4_RATE_LIMIT = "100000";
 delete process.env.TINA4_CSP;
 process.env.TINA4_LOG_OUTPUT = "file";
 process.env.TINA4_LOG_FILE = LOG_FILE;
@@ -155,7 +154,6 @@ delete process.env.TINA4_LOG_FILE;
 delete process.env.TINA4_LOG_OUTPUT;
 server.close();
 
-delete process.env.TINA4_RATE_LIMIT;
 try { rmSync(TEST_DIR, { recursive: true, force: true }); } catch { /* ignore */ }
 
 console.log(`\n${"=".repeat(50)}`);

@@ -93,7 +93,6 @@ writeFileSync(join(TEST_DIR, "src/routes/api/ping/get.ts"),
 writeFileSync(join(TEST_DIR, "src/routes/crash/get.ts"),
   `export default async function () { throw new Error("boom: KeyError-like crash for the overlay"); }\n`);
 
-process.env.TINA4_RATE_LIMIT = "100000";
 process.env.TINA4_DEBUG = "true";          // landing page + error overlay are dev-only
 process.env.TINA4_NO_BROWSER = "true";
 process.env.TINA4_OVERRIDE_CLIENT = "true";
@@ -159,7 +158,6 @@ try {
     "dev dashboard still emits a style= attribute");
 } finally {
   server.close();
-  delete process.env.TINA4_RATE_LIMIT;
   delete process.env.TINA4_DEBUG;
   delete process.env.TINA4_NO_BROWSER;
   delete process.env.TINA4_OVERRIDE_CLIENT;

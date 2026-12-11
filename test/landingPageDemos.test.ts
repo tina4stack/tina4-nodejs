@@ -79,7 +79,6 @@ async function main() {
   mkdirSync(join(dir, "src/routes"), { recursive: true });
   process.env.TINA4_DEBUG = "true";
   process.env.TINA4_OVERRIDE_CLIENT = "true";
-  process.env.TINA4_RATE_LIMIT = "10000";
   process.env.TINA4_NO_AI_PORT = "true";
   process.env.TINA4_NO_BROWSER = "true";
   resetTemplateCache();

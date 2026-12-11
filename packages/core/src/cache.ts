@@ -281,7 +281,7 @@ class MemoryBackend implements CacheBackend {
 // ── Zero-dep async RESP client over node:net (no child process) ──────
 
 /** A RESP reply: string (simple/bulk/integer), array, null (nil), or Error. */
-type RespReply = string | RespReply[] | null | Error;
+export type RespReply = string | RespReply[] | null | Error;
 
 /**
  * Minimal async RESP client over a single persistent node:net socket. Commands
@@ -290,7 +290,7 @@ type RespReply = string | RespReply[] | null | Error;
  * hard dep. Handles AUTH + SELECT on connect so wrong credentials surface as a
  * failed handshake (→ file fallback). Replaces the old execFileSync transport.
  */
-class RespClient {
+export class RespClient {
   private host: string;
   private port: number;
   private db: number;
@@ -302,13 +302,29 @@ class RespClient {
   private connecting: Promise<void> | null = null;
   private connected = false;
   private brokenError: Error | null = null;
+  /** Bound on a connect or a reply, in ms; 0 waits as long as the socket does. */
+  private timeoutMs: number;
 
-  constructor(opts: { host: string; port: number; db: number; username: string | null; password: string | null }) {
+  constructor(opts: { host: string; port: number; db: number; username: string | null; password: string | null; timeoutMs?: number }) {
     this.host = opts.host;
     this.port = opts.port;
     this.db = opts.db;
     this.username = opts.username;
     this.password = opts.password;
+    this.timeoutMs = opts.timeoutMs ?? 0;
+  }
+
+  /**
+   * Forget a connection that is gone, so the next command dials again. Without
+   * this the client kept its first connect promise for life: once the server
+   * restarted, every later command failed on the dead socket.
+   */
+  private dropConnection(sock: net.Socket): void {
+    if (this.sock !== null && this.sock !== sock) return;
+    this.sock = null;
+    this.connected = false;
+    this.connecting = null;
+    this.buffer = Buffer.alloc(0);
   }
 
   /** Encode a RESP command (array of bulk strings). */
@@ -328,24 +344,27 @@ class RespClient {
     this.connecting = new Promise<void>((resolve, reject) => {
       const sock = net.createConnection({ host: this.host, port: this.port });
       sock.setNoDelay(true);
+      if (this.timeoutMs > 0) sock.setTimeout(this.timeoutMs, () => sock.destroy(new Error(`no reply within ${this.timeoutMs}ms`)));
       const onError = (err: Error) => {
         this.brokenError = err;
         // Fail every pending waiter so callers don't hang.
         for (const w of this.waiters.splice(0)) w.reject(err);
-        this.connected = false;
+        this.dropConnection(sock);
         try { sock.destroy(); } catch { /* noop */ }
         reject(err);
       };
       sock.once("error", onError);
       sock.on("data", (chunk) => this.onData(chunk));
       sock.on("close", () => {
-        this.connected = false;
         const err = this.brokenError ?? new Error("redis connection closed");
         for (const w of this.waiters.splice(0)) w.reject(err);
+        this.dropConnection(sock);
+        reject(err);
       });
       sock.once("connect", async () => {
         this.sock = sock;
         this.connected = true;
+        this.brokenError = null;
         try {
           if (this.password) {
             const authArgs = this.username
@@ -360,7 +379,9 @@ class RespClient {
           }
           // Swap the bootstrap error handler for a non-rejecting one.
           sock.removeListener("error", onError);
-          sock.on("error", (e: Error) => { this.brokenError = e; });
+          sock.on("error", (e: Error) => { this.brokenError = e; sock.destroy(); });
+          // Idle between commands is not a failure; the timeout only bounds a wait.
+          if (this.timeoutMs > 0) sock.setTimeout(0);
           resolve();
         } catch (e) {
           onError(e as Error);
@@ -435,8 +456,13 @@ class RespClient {
         reject(this.brokenError ?? new Error("redis socket not connected"));
         return;
       }
-      this.waiters.push({ resolve, reject });
-      this.sock.write(RespClient.encode(args));
+      const sock = this.sock;
+      if (this.timeoutMs > 0 && this.waiters.length === 0) sock.setTimeout(this.timeoutMs);
+      this.waiters.push({
+        resolve: (reply) => { if (this.waiters.length === 0 && this.timeoutMs > 0) sock.setTimeout(0); resolve(reply); },
+        reject,
+      });
+      sock.write(RespClient.encode(args));
     });
   }
 
@@ -447,9 +473,11 @@ class RespClient {
   }
 
   close(): void {
-    try { this.sock?.destroy(); } catch { /* noop */ }
-    this.sock = null;
+    const sock = this.sock;
     this.connected = false;
+    this.connecting = null;
+    if (sock !== null) this.dropConnection(sock);
+    try { sock?.destroy(); } catch { /* noop */ }
   }
 }
 
@@ -902,6 +930,7 @@ class MemcachedClient {
     try { this.sock?.destroy(); } catch { /* noop */ }
     this.sock = null;
     this.connected = false;
+    this.connecting = null;
   }
 }
 

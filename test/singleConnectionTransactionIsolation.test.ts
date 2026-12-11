@@ -52,7 +52,6 @@ delete process.env.TINA4_DB_POOL;           // each run sets the mode it tests
 delete process.env.TINA4_DATABASE_URL;      // the server must not boot its own db
 process.env.TINA4_NO_BROWSER = "true";
 process.env.TINA4_NO_AI_PORT = "true";
-process.env.TINA4_RATE_LIMIT = "10000";        // many runs from one client in a minute
 if (Buffer.byteLength(process.env.TINA4_SECRET ?? "", "utf8") < 32) {
   process.env.TINA4_SECRET = "tina4-single-connection-isolation-secret-0123456789";
 }

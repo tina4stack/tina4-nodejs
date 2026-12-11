@@ -158,7 +158,7 @@ process.chdir(TEST_DIR);
 
 // A clean env baseline for every case (mirrors the Python fixture's delenv).
 setEnv({
-  TINA4_RATE_LIMIT: "100000", TINA4_NO_AI_PORT: "true", TINA4_CSRF: undefined,
+  TINA4_RATE_LIMIT: undefined, TINA4_NO_AI_PORT: "true", TINA4_CSRF: undefined,
   TINA4_MCP: undefined, TINA4_MCP_REMOTE: undefined, TINA4_MCP_TOKEN: undefined,
   TINA4_API_KEY: undefined, TINA4_SECRET: SECRET, TINA4_DATABASE_URL: undefined,
 });
