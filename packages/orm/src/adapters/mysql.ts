@@ -159,6 +159,27 @@ export class MysqlAdapter implements DatabaseAdapter {
     });
   }
 
+  /**
+   * The readiness probe (ADR-0046): `SELECT 1` with mysql2's per-query
+   * `timeout` set to the time left, so a server that never answers releases
+   * the probe at the deadline. On failure the connection is destroyed: mysql2
+   * cannot reuse a connection whose query timed out.
+   */
+  async readinessProbe(budgetMs: number): Promise<void> {
+    this.ensureConnected();
+    try {
+      await new Promise<void>((resolve, reject) => {
+        this.connection.query({ sql: "SELECT 1", timeout: Math.max(1, Math.ceil(budgetMs)) }, (err: Error | null) => {
+          if (err) reject(err);
+          else resolve();
+        });
+      });
+    } catch (error) {
+      try { this.connection?.destroy?.(); } catch { /* already gone */ }
+      throw error;
+    }
+  }
+
   /** Translate SQL for MySQL dialect. */
   translateSql(sql: string): string {
     // MySQL uses CONCAT() instead of ||

@@ -203,6 +203,14 @@ export interface DatabaseAdapter {
   /** Close the connection. */
   close(): void;
 
+  /**
+   * One non-mutating round trip to the server, bounded by `budgetMs` where the
+   * driver allows; throws when the server cannot answer (ADR-0046 readiness).
+   * Optional: without it the probe runs the engine's cheapest statement
+   * (`SELECT 1`, Firebird `SELECT 1 FROM RDB$DATABASE`) through fetchOne.
+   */
+  readinessProbe?(budgetMs: number): Promise<void>;
+
   /** Check if a table exists. */
   tableExists(name: string): boolean;
 
