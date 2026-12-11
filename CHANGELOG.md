@@ -29,6 +29,12 @@ Node was the one port that limited every app by default. It no longer does: rate
 - **One coordinator per process.** The dispatcher, `RateLimiterMiddleware`, `rateLimiter()` and `new RateLimiter()` without numbers share one set of buckets and never count one request twice; `rateLimiter({ limit, windowSeconds })` and `new RateLimiter({ limit, windowSeconds })` remain a route's own limit.
   **Migrate:** `RateLimiter.check()`, `RateLimiter.reset()` and `RateLimiterMiddleware.check()` return promises (`await` them), and `RateLimiterMiddleware.check()` now takes a token (it only looked before); `loadRateLimitPolicy()` returns a promise. `RateLimiter.resetWarnings()` is gone (use `resetRateLimitPolicy()`), as are the `slidingWindowHit`, `sweepExpired` and `sweepIntervalMs` helpers; the `cleanupIntervalMs` option is ignored, because refilled buckets are swept at most once a window.
 
+### A public form page stores no session (ADR-0119)
+
+- `{{ form_token() }}` rendered for a visitor without a session binds the token to a signed `tina4_csrf` cookie (HttpOnly, SameSite=Lax, Path=/, Secure on HTTPS, browser-session lifetime) instead of storing a session. A visitor with a session keeps the session binding. `CsrfMiddleware` refuses a cookie-bound token without its cookie, with a cookie whose signature does not verify, or with another visitor's cookie (403 `CSRF_INVALID`).
+- A response carrying a cookie-bound token is sent `Cache-Control: no-store`, replacing any `Cache-Control` the route set, and `responseCache` never stores it.
+- Upgrading: forms rendered before the upgrade keep working (their session was stored and lives until it expires). During a rolling upgrade, an anonymous form rendered by 3.13.171 and posted to an older instance is refused with 403.
+
 ### Breaking: one buffered response, strict JSON, explicit types (ADR-0050)
 
 - **A string is never sniffed as HTML.** `response("<h1>x</h1>")` and `send("<h1>x</h1>")` are `text/plain; charset=utf-8`. To send HTML, call `res.html(...)` (or pass `"text/html"`). Migration: grep your routes for `response(`/`send(`/`return` of a markup string and switch them to `res.html(...)`.

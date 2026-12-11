@@ -354,12 +354,23 @@ try {
     await check("a form token still passes csrf", async () => {
       // A logged-in user (auth token in the session) posting a rendered form:
       // the form token satisfies CSRF and the session token provides identity.
-      // The form is rendered by the server, so its token is bound to the
-      // browser's session, as every token rendered during a request is.
+      // The first form is rendered for a visitor with no session, so its token
+      // is bound to the signed CSRF cookie (ADR-0119); the sign-in then starts
+      // the session. The browser keeps every cookie it is given, as a real one
+      // does, and the second form's token is bound to the session.
       const page = await request(csrfPort, "GET", "/contract/form", {});
-      const cookie = (page.headers["set-cookie"] ?? []).map((c) => c.split(";")[0]).join("; ");
+      const jar = new Map<string, string>();
+      const keep = (headers: Record<string, any>) => {
+        for (const c of headers["set-cookie"] ?? []) {
+          const pair = String(c).split(";")[0];
+          jar.set(pair.slice(0, pair.indexOf("=")), pair);
+        }
+        return [...jar.values()].join("; ");
+      };
+      let cookie = keep(page.headers);
       const stored = await request(csrfPort, "POST", "/contract/session", { Cookie: cookie, "X-Form-Token": page.body.trim() },
         { token: getToken({ user_id: 11 }) });
+      cookie = keep(stored.headers);
       const form = await request(csrfPort, "GET", "/contract/form", { Cookie: cookie });
       const passedCsrf = await request(csrfPort, "POST", "/contract/csrf", { Cookie: cookie }, { formToken: form.body.trim() });
       const refused = await request(csrfPort, "POST", "/contract/csrf", { Cookie: cookie }, { x: 1 });

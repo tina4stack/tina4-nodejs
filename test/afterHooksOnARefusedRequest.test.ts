@@ -33,11 +33,11 @@ const trace: string[] = [];
 
 class AhrAppWidePair {
   static beforeAppWide(req: any, res: any): [any, any] { trace.push("app before"); return [req, res]; }
-  static afterAppWide(req: any, res: any): [any, any] { trace.push("app after"); return [req, res]; }
+  static afterAppWide(req: any, res: any): unknown { trace.push("app after"); return undefined; }
 }
 class AhrRoutePair {
   static beforeRoutePair(req: any, res: any): [any, any] { trace.push("route before"); return [req, res]; }
-  static afterRoutePair(req: any, res: any): [any, any] { trace.push("route after"); return [req, res]; }
+  static afterRoutePair(req: any, res: any): unknown { trace.push("route after"); return undefined; }
 }
 
 defaultRouter.get("/ahr/guarded", async (_req: any, res: any) => {

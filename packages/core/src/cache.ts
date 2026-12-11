@@ -65,6 +65,7 @@ import * as path from "node:path";
 import * as crypto from "node:crypto";
 import * as net from "node:net";
 import { optionalPackageMissing } from "./optionalPackage.js";
+import { csrfCookieInUse } from "./csrfCookie.js";
 
 // ── Credential parsing (WHATWG URL or TINA4_CACHE_USERNAME / _PASSWORD) ──
 
@@ -1825,6 +1826,10 @@ function mayStore(
   setCookie: unknown,
 ): boolean {
   if (vary.includes("*")) return false;
+  // A page carrying a form token bound to the visitor's CSRF cookie is never
+  // stored, whatever its headers say: every later visitor would be handed the
+  // first visitor's token and get 403 (ADR-0119 s6).
+  if (csrfCookieInUse()) return false;
   const directives = cacheControlTokens(cacheControl);
   if (NO_STORE_DIRECTIVES.some((directive) => directives.has(directive))) return false;
   if (requestHeader(req, "authorization") !== undefined) return sharedCacheAllowed(cacheControl);

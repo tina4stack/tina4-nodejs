@@ -50,6 +50,7 @@ import type { Tina4Request } from "./types.js";
 export { rateLimitStage, rateLimitFinalHeaders } from "./rateLimiter.js";
 import type { Session as SessionInstance } from "./session.js";
 import { setFormTokenSession } from "./session.js";
+import { csrfCookieIntercept } from "./csrfCookie.js";
 import { Log } from "./logger.js";
 import { etagMatches } from "./etag.js";
 
@@ -68,9 +69,19 @@ export const PROLOGUE_STAGES = [
   "resetRequestCaches",
   "headStripIntercept",
   "compressionEtagIntercept",
+  "csrfCookieIntercept",
   "rateLimitStage",
   "sessionAutoStart",
 ] as const;
+
+/**
+ * The signed CSRF cookie (ADR-0119): reads the incoming tina4_csrf cookie and,
+ * on the way out, sets the cookie a cookie-bound form token needs and marks the
+ * response `Cache-Control: no-store`. Installed after compressionEtagIntercept
+ * so it runs before it at send time, and before every later end() wrapper (the
+ * response cache, the session finaliser), so it runs after them.
+ */
+export { csrfCookieIntercept };
 
 /**
  * After the prologue, before a route is looked up.
