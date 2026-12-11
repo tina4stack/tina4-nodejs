@@ -2196,8 +2196,33 @@ ${reset}`);
   if (process.env.NODE_CLUSTER_SCHED_POLICY === undefined) {
     cluster.schedulingPolicy = cluster.SCHED_RR;
   }
+  // The worker supervisor (ADR-0047). A container runtime signals process 1 -
+  // this primary - and nothing else. With no handler here, SIGTERM took Node's
+  // default disposition: the primary died 143 in ~10ms, every worker lost its
+  // IPC channel and exited with it, and the request each was serving was cut
+  // off mid-flight (Feature 39 H9-01). Now one signal stops respawn, tells
+  // every worker to run its own graceful shutdown, waits for them inside the
+  // shutdown budget, kills only stragglers and exits 0.
+  let stopping: Promise<void> | undefined;
+  const stopCluster = (reason: string): Promise<void> =>
+    (stopping ??= drainClusterWorkers(reason, shutdownTimeoutSeconds()));
+  const signalListeners = shutdownSignals().map((signal) => ({
+    signal,
+    listener: (): void => {
+      void stopCluster(signal).then(
+        () => exitOnceDrained(0),
+        () => exitOnceDrained(0),
+      );
+    },
+  }));
+  signalListeners.forEach(({ signal, listener }) => process.on(signal, listener));
+
   for (let i = 0; i < numCPUs; i++) cluster.fork();
   cluster.on("exit", (worker, code) => {
+    // A worker leaving during shutdown is the drain finishing, not a crash:
+    // re-forking it would hand the port to a fresh worker the signal never
+    // reached, and the cluster would never stop.
+    if (stopping) return;
     if (code === DISCOVERY_REFUSED_EXIT) {
       // A file failed to load at boot: every worker would fail the same way,
       // so re-forking would only loop. Stop the cluster (ADR-0112).
@@ -2212,12 +2237,65 @@ ${reset}`);
   });
   return {
     close: () => {
+      signalListeners.forEach(({ signal, listener }) => process.off(signal, listener));
       stopAllBackgroundTasks();
-      for (const id in cluster.workers) cluster.workers[id]?.kill();
+      void stopCluster("application");
     },
     router: new Router(),
     port,
   };
+}
+
+/** The IPC message a cluster primary sends a worker to start its graceful shutdown. */
+export const CLUSTER_SHUTDOWN_MESSAGE = "tina4:shutdown";
+
+/**
+ * Drain every cluster worker inside the shutdown budget (ADR-0047 worker
+ * supervisor). Each worker is told over IPC - not with a signal, which Windows
+ * cannot deliver to one process - to run the same graceful shutdown a signal
+ * runs in a single process: stop accepting, finish its in-flight requests,
+ * clean up, exit 0. The primary waits for every worker's exit and SIGKILLs only
+ * the ones still running when the budget is spent.
+ */
+async function drainClusterWorkers(reason: string, timeoutSeconds: number): Promise<void> {
+  const workers = Object.values(cluster.workers ?? {}).filter((w): w is NonNullable<typeof w> => !!w);
+  Log.info(`shutdown_started reason=${reason} role=primary workers=${workers.length} timeout_seconds=${timeoutSeconds}`);
+  const exited = workers.map(
+    (worker) =>
+      new Promise<void>((done) => {
+        if (worker.isDead()) done();
+        else worker.once("exit", () => done());
+      }),
+  );
+  for (const worker of workers) {
+    try {
+      worker.send({ tina4: CLUSTER_SHUTDOWN_MESSAGE, reason });
+    } catch {
+      /* the channel is already gone; the exit wait below still settles */
+    }
+  }
+  const started = Date.now();
+  let timer: NodeJS.Timeout | undefined;
+  const outcome = await Promise.race([
+    Promise.all(exited).then(() => "drained" as const),
+    new Promise<"forced">((done) => {
+      timer = setTimeout(() => done("forced"), timeoutSeconds * 1000);
+    }),
+  ]);
+  if (timer) clearTimeout(timer);
+  if (outcome === "forced") {
+    const stragglers = workers.filter((worker) => !worker.isDead());
+    Log.warning(`shutdown_timeout role=primary elapsed_ms=${Date.now() - started} workers=${stragglers.length} - killing stragglers`);
+    for (const worker of stragglers) {
+      try {
+        worker.process.kill("SIGKILL");
+      } catch {
+        /* exited between the check and the kill */
+      }
+    }
+    await Promise.all(exited);
+  }
+  Log.info(`shutdown_completed role=primary elapsed_ms=${Date.now() - started} outcome=${outcome}`);
 }
 
 function wireLocaleGlobal(frondEngine: any, base: string): void {
@@ -2831,6 +2909,17 @@ ${reset}
         // process.exit() - see exitOnceDrained() for the Windows abort that
         // caused.
         exitOnceDrained(0);
+        // A cluster worker's IPC channel to the primary holds its event loop
+        // open, so without this it would only leave on the forced-exit
+        // fallback. Disconnecting marks the exit as intended (the primary does
+        // not treat it as a crash) and lets the loop empty now.
+        if (cluster.isWorker && cluster.worker?.isConnected()) {
+          try {
+            cluster.worker.disconnect();
+          } catch {
+            /* the primary is already gone */
+          }
+        }
       };
 
       // One listener per shutdown signal: SIGTERM + SIGINT everywhere, plus
@@ -2845,6 +2934,18 @@ ${reset}
         },
       }));
       signalListeners.forEach(({ signal, listener }) => process.on(signal, listener));
+
+      // A cluster worker is told to stop by its primary over IPC (see
+      // drainClusterWorkers): the container's signal reaches only the primary.
+      // The worker then runs exactly the drain a signal runs.
+      if (cluster.isWorker) {
+        process.on("message", (message: unknown) => {
+          const m = message as { tina4?: string; reason?: string } | null;
+          if (m && m.tina4 === CLUSTER_SHUTDOWN_MESSAGE) {
+            void gracefulShutdown(`primary ${m.reason ?? "shutdown"}`).catch(() => process.exit(0));
+          }
+        });
+      }
 
       // Raw TCP services (feature 142, ADR-0102 D1) bind on THIS event loop,
       // beside the HTTP server — one process serves both the device gateway and
