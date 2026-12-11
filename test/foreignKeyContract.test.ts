@@ -128,7 +128,13 @@ const PARENTS = ["fkc_parent", "fkc_ghost", "fkc_author"];
 
 // ── Engines ─────────────────────────────────────────────────────────────────
 type Engine = "sqlite" | "postgres" | "mysql" | "mssql" | "firebird";
-const ENGINES: Engine[] = ["sqlite", "postgres", "mysql", "mssql", "firebird"];
+const ALL_ENGINES: Engine[] = ["sqlite", "postgres", "mysql", "mssql", "firebird"];
+// --engine=<name> runs one engine only: CI's firebird job uses --engine=firebird,
+// because Firebird is not provisioned in the main test job (by design, see
+// test/_serviceGate.ts) and would only ever skip there.
+const engineArg = process.argv.find((arg) => arg.startsWith("--engine="))?.slice("--engine=".length);
+if (engineArg !== undefined && !ALL_ENGINES.includes(engineArg as Engine)) throw new Error(`Unknown engine: ${engineArg}`);
+const ENGINES: Engine[] = engineArg === undefined ? ALL_ENGINES : [engineArg as Engine];
 const URL_VARS: Record<Exclude<Engine, "sqlite">, string> = {
   postgres: "TINA4_TEST_PG_URL", mysql: "TINA4_TEST_MYSQL_URL",
   mssql: "TINA4_TEST_MSSQL_URL", firebird: "TINA4_TEST_FIREBIRD_URL",
