@@ -15,11 +15,11 @@ import type { Tina4Response, CookieOptions } from "./types.js";
 import { currentCspNonce } from "./csp.js";
 import { toResponseJson } from "./responseJson.js";
 import { assertFilename, attachmentDisposition, fileContentType, openFileBody, pumpStream } from "./responseStreaming.js";
-import { UNBUFFERED_BODY, bindState, closeFile, newBuilderState, resetResponse } from "./responseState.js";
+import { UNBUFFERED_BODY, bindState, closeFile, dropRepresentation, newBuilderState } from "./responseState.js";
 
 export { MIME_TABLE } from "./responseStreaming.js";
 export {
-  UNBUFFERED_BODY, commitResponse, isAnswered, markHandlerStart, resetResponse, responseTouches, selectNoContent,
+  UNBUFFERED_BODY, commitResponse, dropRepresentation, isAnswered, markHandlerStart, resetResponse, responseTouches, selectNoContent,
 } from "./responseState.js";
 
 export { ResponseSerializationError, toResponseData, toResponseJson, isoInstant } from "./responseJson.js";
@@ -716,9 +716,12 @@ export async function renderNegotiatedError(
   const requestId = Log.getRequestId() ?? "";
 
   // Through the builder, like every other producer: the after-hooks that run
-  // next can still add their fields, and the finaliser commits once.
+  // next can still add their fields, and the finaliser commits once. Only the
+  // old body and the fields describing it go; a cookie or a header the handler
+  // or a hook set stays on the error (parity with Python/PHP/Ruby). A failed
+  // handler was already reset by dispatch before it got here.
   const writeJson = (): void => {
-    resetResponse(res);
+    dropRepresentation(res);
     res.json(negotiatedErrorBody(code, message, requestId), code);
   };
 
@@ -744,7 +747,7 @@ export async function renderNegotiatedError(
     }
   }
   if (html) {
-    resetResponse(res);
+    dropRepresentation(res);
     res.html(html, code);
     return;
   }
