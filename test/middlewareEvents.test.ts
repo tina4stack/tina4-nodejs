@@ -252,9 +252,9 @@ console.log("\n--- M1: Middleware ordering (definition + registration) ---");
 {
   const trace: string[] = [];
   class AfterOrderMw {
-    static afterZulu(req: Tina4Request, res: Tina4Response): [Tina4Request, Tina4Response] { trace.push("zulu"); return [req, res]; }
-    static afterMike(req: Tina4Request, res: Tina4Response): [Tina4Request, Tina4Response] { trace.push("mike"); return [req, res]; }
-    static afterAlpha(req: Tina4Request, res: Tina4Response): [Tina4Request, Tina4Response] { trace.push("alpha"); return [req, res]; }
+    static afterZulu(req: Tina4Request, res: Tina4Response): unknown { trace.push("zulu"); return undefined; }
+    static afterMike(req: Tina4Request, res: Tina4Response): unknown { trace.push("mike"); return undefined; }
+    static afterAlpha(req: Tina4Request, res: Tina4Response): unknown { trace.push("alpha"); return undefined; }
   }
   await MiddlewareRunner.runAfter([AfterOrderMw], mockReq(), mockRes());
   assert("within-class after_* run in DEFINITION order", JSON.stringify(trace) === JSON.stringify(["zulu", "mike", "alpha"]), `trace=${JSON.stringify(trace)}`);
@@ -314,13 +314,13 @@ console.log("\n--- M2: Middleware throw → clean 500 + after-on-4xx ---");
 {
   const ran: string[] = [];
   class AfterBoomMw {
-    static afterBoom(_req: Tina4Request, _res: Tina4Response): [Tina4Request, Tina4Response] {
+    static afterBoom(_req: Tina4Request, _res: Tina4Response): unknown {
       ran.push("boom");
       throw new Error("after exploded");
     }
-    static afterLog(req: Tina4Request, res: Tina4Response): [Tina4Request, Tina4Response] {
+    static afterLog(req: Tina4Request, res: Tina4Response): unknown {
       ran.push("log");
-      return [req, res];
+      return undefined;
     }
   }
   const res = mockRes();
@@ -341,10 +341,10 @@ console.log("\n--- M2: Middleware throw → clean 500 + after-on-4xx ---");
       res.status(403);
       return [req, res];
     }
-    static afterHeaders(req: Tina4Request, res: Tina4Response): [Tina4Request, Tina4Response] {
+    static afterHeaders(req: Tina4Request, res: Tina4Response): unknown {
       ran.push("after.headers");
       res.header("x-audited", "yes");
-      return [req, res];
+      return undefined;
     }
   }
   const res = mockRes();
