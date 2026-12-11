@@ -938,7 +938,6 @@ export function fieldTypeToFirebird(def: FieldDefinition): string {
   }
   switch (def.type) {
     case "integer":
-    case "foreignKey":   // A foreignKey column holds the referenced integer key (ADR-0122).
       return "INTEGER";
     case "number":
     case "numeric":

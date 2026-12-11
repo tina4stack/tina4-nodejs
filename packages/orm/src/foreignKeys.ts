@@ -15,7 +15,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  * a model's fields (registerModel, relationship wiring, createTable).
  */
 import type { DatabaseAdapter, FieldDefinition } from "./types.js";
-import { quoteIdentifier } from "./database.js";
+import { adapterTableExists, quoteIdentifier } from "./database.js";
 
 /**
  * A `constraint: true` foreign key on an engine Tina4 keeps free of foreign
@@ -38,6 +38,19 @@ export const ON_DELETE_ACTIONS: Readonly<Record<string, string>> = {
   "no action": "NO ACTION",
 };
 
+/** Why an engine refuses the constraint opt-in, or nothing when it accepts it. */
+const NO_FOREIGN_KEYS: Readonly<Record<string, string>> = {
+  firebird: "Firebird (Tina4 keeps Firebird free of foreign keys)",
+  mongodb: "MongoDB (it has no foreign keys)",
+};
+
+/** The action written for each engine: no clause for NO ACTION, RESTRICT spelled NO ACTION on MSSQL. */
+const WRITTEN_ACTION: Readonly<Record<string, string>> = { "NO ACTION": "" };
+const MSSQL_WRITTEN_ACTION: Readonly<Record<string, string>> = { ...WRITTEN_ACTION, "RESTRICT": "NO ACTION" };
+
+const isForeignKey = (def: FieldDefinition | undefined): def is FieldDefinition => def?.type === "foreignKey";
+const hasOnDelete = (def: FieldDefinition): boolean => def.onDelete !== undefined && def.onDelete !== null;
+
 /**
  * `"cascade"` / `"set_null"` / `"Set Null"` -> the SQL keyword. Any letter case,
  * `_` read as a space. Throws a RangeError naming the accepted values otherwise.
@@ -53,6 +66,33 @@ export function normaliseOnDelete(value: unknown): string {
   return action;
 }
 
+/** The SQL action of one field's onDelete, prefixed with where it was declared. */
+function declaredAction(where: string, def: FieldDefinition): string {
+  try {
+    return normaliseOnDelete(def.onDelete);
+  } catch (e) {
+    throw new RangeError(`${where}: ${(e as Error).message}`);
+  }
+}
+
+/** Throw when one foreignKey field's onDelete cannot be honoured. */
+function validateOnDelete(where: string, def: FieldDefinition): void {
+  if (!def.constraint) {
+    throw new TypeError(
+      `${where}: foreignKey onDelete needs constraint: true. Without it Tina4 relationships ` +
+      "are read-side-only and emit no ON DELETE / REFERENCES clause. Add constraint: true, or enforce " +
+      "referential integrity in your migration DDL instead.",
+    );
+  }
+  const clearsColumn = declaredAction(where, def) === "SET NULL";
+  if (clearsColumn && (def.required || def.primaryKey)) {
+    throw new TypeError(
+      `${where}: foreignKey onDelete "set null" cannot be used on a required (NOT NULL) ` +
+      "column: the database would refuse to clear it.",
+    );
+  }
+}
+
 /**
  * Check every foreignKey field of a model's definition. Throws for an unknown
  * onDelete, for onDelete without `constraint: true` (it would be a phantom
@@ -60,26 +100,7 @@ export function normaliseOnDelete(value: unknown): string {
  */
 export function validateForeignKeyFields(model: string, fields: Record<string, FieldDefinition> | undefined): void {
   for (const [name, def] of Object.entries(fields ?? {})) {
-    if (def?.type !== "foreignKey" || def.onDelete === undefined || def.onDelete === null) continue;
-    if (!def.constraint) {
-      throw new TypeError(
-        `${model}.${name}: foreignKey onDelete needs constraint: true. Without it Tina4 relationships ` +
-        "are read-side-only and emit no ON DELETE / REFERENCES clause. Add constraint: true, or enforce " +
-        "referential integrity in your migration DDL instead.",
-      );
-    }
-    let action: string;
-    try {
-      action = normaliseOnDelete(def.onDelete);
-    } catch (e) {
-      throw new RangeError(`${model}.${name}: ${(e as Error).message}`);
-    }
-    if (action === "SET NULL" && (def.required || def.primaryKey)) {
-      throw new TypeError(
-        `${model}.${name}: foreignKey onDelete "set null" cannot be used on a required (NOT NULL) ` +
-        "column: the database would refuse to clear it.",
-      );
-    }
+    if (isForeignKey(def) && hasOnDelete(def)) validateOnDelete(`${model}.${name}`, def);
   }
 }
 
@@ -99,58 +120,103 @@ export interface ForeignKeyPlan {
   indexColumns: string[];
 }
 
-/**
- * Plan the foreign key DDL of one table: the opt-in constraints and the default
- * indexes. Throws ForeignKeyNotSupportedError for a constraint on Firebird (or
- * MongoDB, which has no foreign keys at all), and an Error for an unknown
- * referenced model or one with a composite key. `resolve` turns a referenced
- * model name into its table and key; `column` maps a field to its DB column.
- */
-export function planForeignKeys(opts: {
+/** What planForeignKeys needs to know about one table. */
+export interface ForeignKeyPlanInput {
   db: DatabaseAdapter;
   model: string;
   table: string;
   fields: Record<string, FieldDefinition>;
+  /** Maps a field to its DB column. */
   column: (field: string) => string;
+  /** Turns a referenced model name into its table and key, or null when unknown. */
   resolve: (model: string) => ForeignKeyTarget | null;
-}): ForeignKeyPlan {
-  const { db, model, table, fields, column } = opts;
-  validateForeignKeyFields(model, fields);
-  const engine = (db.getDatabaseType?.() ?? "sqlite").toLowerCase();
+}
+
+const engineOf = (db: DatabaseAdapter): string => (db.getDatabaseType?.() ?? "sqlite").toLowerCase();
+
+/** Throw ForeignKeyNotSupportedError when the engine refuses the constraint opt-in. */
+function requireForeignKeySupport(engine: string, where: string): void {
+  const why = NO_FOREIGN_KEYS[engine];
+  if (!why) return;
+  throw new ForeignKeyNotSupportedError(
+    `${where}: a foreignKey with constraint: true is not supported on ${why}. ` +
+    "Drop constraint: true, or enforce the relationship yourself.",
+  );
+}
+
+/** The referenced model's table and key, or a thrown Error naming the unregistered model. */
+function referencedTarget(input: ForeignKeyPlanInput, where: string, def: FieldDefinition): ForeignKeyTarget {
+  const ref = String(def.references ?? "");
+  const target = input.resolve(ref);
+  if (target) return target;
+  throw new Error(
+    `${where} references unknown model '${ref}': register it with ` +
+    `BaseModel.registerModel("${ref}", ${ref}) before creating ${input.table}.`,
+  );
+}
+
+/** ` ON DELETE <ACTION>`, or "" for the engine default (NO ACTION). */
+function onDeleteClause(engine: string, def: FieldDefinition): string {
+  if (!hasOnDelete(def)) return "";
+  const action = normaliseOnDelete(def.onDelete);
+  const written = (engine === "mssql" ? MSSQL_WRITTEN_ACTION : WRITTEN_ACTION)[action] ?? action;
+  return written ? ` ON DELETE ${written}` : "";
+}
+
+/** Add one opted-in field's FOREIGN KEY clause (and the table it needs) to the plan. */
+function planConstraint(input: ForeignKeyPlanInput, plan: ForeignKeyPlan, name: string, def: FieldDefinition): void {
+  const where = `${input.model}.${name}`;
+  const engine = engineOf(input.db);
+  requireForeignKeySupport(engine, where);
+  const target = referencedTarget(input, where, def);
+  const q = (id: string): string => quoteIdentifier(input.db, id);
+  plan.constraints.push(
+    `FOREIGN KEY (${q(input.column(name))}) REFERENCES ${q(target.table)} (${q(target.primaryKey)})` +
+    onDeleteClause(engine, def),
+  );
+  if (target.table !== input.table) plan.references.push(target.table);
+}
+
+/** True when the field's column gets the default idx_<table>_<column>. */
+function wantsIndex(engine: string, def: FieldDefinition): boolean {
+  return def.index !== false && !def.primaryKey && engine !== "mongodb";
+}
+
+/**
+ * Plan the foreign key DDL of one table: the opt-in constraints and the default
+ * indexes. Throws ForeignKeyNotSupportedError for a constraint on Firebird (or
+ * MongoDB, which has no foreign keys at all), and an Error for an unknown
+ * referenced model or one with a composite key.
+ */
+export function planForeignKeys(input: ForeignKeyPlanInput): ForeignKeyPlan {
+  validateForeignKeyFields(input.model, input.fields);
+  const engine = engineOf(input.db);
   const plan: ForeignKeyPlan = { constraints: [], references: [], indexColumns: [] };
-  for (const [name, def] of Object.entries(fields)) {
-    if (def?.type !== "foreignKey") continue;
-    const col = column(name);
-    if (def.constraint) {
-      if (engine === "firebird" || engine === "mongodb") {
-        const why = engine === "firebird"
-          ? "Firebird (Tina4 keeps Firebird free of foreign keys)"
-          : "MongoDB (it has no foreign keys)";
-        throw new ForeignKeyNotSupportedError(
-          `${model}.${name}: a foreignKey with constraint: true is not supported on ${why}. ` +
-          "Drop constraint: true, or enforce the relationship yourself.",
-        );
-      }
-      const ref = String(def.references ?? "");
-      const target = opts.resolve(ref);
-      if (!target) {
-        throw new Error(
-          `${model}.${name} references unknown model '${ref}': register it with ` +
-          `BaseModel.registerModel("${ref}", ${ref}) before creating ${table}.`,
-        );
-      }
-      let action: string | null = def.onDelete === undefined || def.onDelete === null ? null : normaliseOnDelete(def.onDelete);
-      if (action === "NO ACTION") action = null;               // every engine's default: no clause
-      if (action === "RESTRICT" && engine === "mssql") action = "NO ACTION";  // MSSQL has no RESTRICT
-      let clause = `FOREIGN KEY (${quoteIdentifier(db, col)}) REFERENCES ` +
-        `${quoteIdentifier(db, target.table)} (${quoteIdentifier(db, target.primaryKey)})`;
-      if (action) clause += ` ON DELETE ${action}`;
-      plan.constraints.push(clause);
-      if (target.table !== table) plan.references.push(target.table);
-    }
-    if (def.index !== false && !def.primaryKey && engine !== "mongodb") plan.indexColumns.push(col);
+  for (const [name, def] of Object.entries(input.fields)) {
+    if (!isForeignKey(def)) continue;
+    if (def.constraint) planConstraint(input, plan, name, def);
+    if (wantsIndex(engine, def)) plan.indexColumns.push(input.column(name));
   }
   return plan;
+}
+
+/**
+ * The tables a plan's constraints reference that do not exist yet. A REFERENCES
+ * to a missing table fails the CREATE on PostgreSQL/MySQL/MSSQL and only fails
+ * later, on the first insert, on SQLite, so createTable() checks first.
+ */
+export async function missingReferencedTables(db: DatabaseAdapter, plan: ForeignKeyPlan): Promise<string[]> {
+  const missing: string[] = [];
+  for (const ref of plan.references) {
+    if (!(await adapterTableExists(db, ref))) missing.push(ref);
+  }
+  return missing;
+}
+
+/** The reason a table is not created while the tables it references are missing. */
+export function missingTablesMessage(missing: string[]): string {
+  return `it references ${missing.join(", ")}, which does not exist yet. ` +
+    "Create the referenced model's table first (parents before children).";
 }
 
 /** The single primary key column of a field map, or a thrown Error for a composite key. */

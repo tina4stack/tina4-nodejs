@@ -102,3 +102,8 @@ export function rewriteCreateIndex(db: DatabaseAdapter, stmt: string): string {
   if (NATIVE_IF_NOT_EXISTS.has(engineOf(db)) || !CREATE_INDEX_IF_NOT_EXISTS_RE.test(stmt)) return stmt;
   return stmt.replace(/\bIF\s+NOT\s+EXISTS\s+/i, "");
 }
+
+/** Give every foreign key column in `columns` its idx_<table>_<column> (ADR-0122). */
+export async function ensureForeignKeyIndexes(db: DatabaseAdapter, table: string, columns: string[]): Promise<void> {
+  for (const column of columns) await ensureIndex(db, table, column, fkIndexName(table, column));
+}

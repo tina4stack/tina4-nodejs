@@ -12,7 +12,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  * Install: npm install pg @types/pg
  * URL format: postgresql://user:pass@host:port/database
  */
-import { ANSI_DIALECT, POSTGRES_DIALECT } from "./sqlDialect.js";
+import { ANSI_DIALECT, POSTGRES_DIALECT, tableConstraints } from "./sqlDialect.js";
 import { buildDelete, buildInsertRow, buildInsertRows, buildUpdate } from "./sqlCrud.js";
 import type { ConnectHook, DatabaseAdapter, DatabaseResult, ColumnInfo, FieldDefinition } from "../types.js";
 import { reconnectRetryEnabled, runConnectHooks } from "../reconnect.js";
@@ -690,11 +690,11 @@ export class PostgresAdapter implements DatabaseAdapter {
     return (row?.oid ?? null) !== null;
   }
 
-  createTable(name: string, columns: Record<string, FieldDefinition>, _constraints?: string[]): void {
+  createTable(name: string, columns: Record<string, FieldDefinition>): void {
     throw new Error("Use createTableAsync() for PostgreSQL.");
   }
 
-  async createTableAsync(name: string, columns: Record<string, FieldDefinition>, constraints: string[] = []): Promise<void> {
+  async createTableAsync(name: string, columns: Record<string, FieldDefinition>, constraints?: string[]): Promise<void> {
     const colDefs: string[] = [];
 
     for (const [colName, def] of Object.entries(columns)) {
@@ -715,7 +715,7 @@ export class PostgresAdapter implements DatabaseAdapter {
       colDefs.push(parts.join(" "));
     }
     // Table-level clauses from the model (ADR-0122 FOREIGN KEY ... REFERENCES ...).
-    colDefs.push(...constraints);
+    colDefs.push(...tableConstraints(constraints));
 
     const sql = `CREATE TABLE IF NOT EXISTS "${name}" (${colDefs.join(", ")})`;
     await this.executeAsync(sql);
@@ -743,7 +743,6 @@ export function fieldTypeToPostgres(def: FieldDefinition): string {
   }
   switch (def.type) {
     case "integer":
-    case "foreignKey":   // A foreignKey column holds the referenced integer key (ADR-0122).
       return "INTEGER";
     case "number":
     case "numeric":

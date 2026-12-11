@@ -32,6 +32,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import * as orm from "../packages/orm/src/index.ts";
 import { BaseModel, Database, migrate, syncModels } from "../packages/orm/src/index.ts";
+import { fkIndexName } from "../packages/orm/src/fkIndexName.ts";
 import { TSX_CLI } from "./_portableSpawn.ts";
 import { exitOnceDrained } from "../packages/core/src/server.ts";
 
@@ -358,6 +359,17 @@ async function validationCases(): Promise<void> {
   }
 }
 
+// ── the index name (a pure function, no engine) ─────────────────────────────
+function indexNameCases(): void {
+  // The long name is pinned to the value tina4-python's fk_index_name() gives
+  // for the same input, so all four frameworks name the same index.
+  const long = fkIndexName("app.a_very_long_table_name_for_the_foreign_key_contract_checks", "parent_id");
+  check("fk_column_is_indexed_by_default (index name)",
+    fkIndexName("app.posts", "author_id") === "idx_app_posts_author_id"
+      && long === "idx_app_a_very_long_table_name_for_the_foreign_key_con_dd0c08ef" && long.length === 63,
+    `short=${fkIndexName("app.posts", "author_id")} long=${long}`);
+}
+
 // ── generator cases that need no engine ─────────────────────────────────────
 function generatorFileCases(): void {
   const book = readModel(plainProject, "FkcBook");
@@ -596,6 +608,7 @@ async function engineCases(engine: Engine, db: Database): Promise<void> {
 async function main(): Promise<void> {
   console.log("=== ADR-0122 foreign key contract ===\n");
   await validationCases();
+  indexNameCases();
   generatorFileCases();
 
   for (const engine of ENGINES) {

@@ -22,8 +22,11 @@ import { QueryCache, SQLTranslator } from "./sqlTranslator.js";
 import { Log, toResponseJson } from "../../core/src/index.js";
 import type { DatabaseAdapter, FieldDefinition, RelationshipDefinition } from "./types.js";
 import { Point, DEFAULT_SRID, SpatialNotSupportedError } from "./point.js";
-import { planForeignKeys, singlePrimaryKey, validateForeignKeyFields, type ForeignKeyTarget } from "./foreignKeys.js";
-import { ensureIndex, fkIndexName } from "./indexes.js";
+import {
+  missingReferencedTables, missingTablesMessage, planForeignKeys, singlePrimaryKey, validateForeignKeyFields,
+  type ForeignKeyTarget,
+} from "./foreignKeys.js";
+import { ensureForeignKeyIndexes } from "./indexes.js";
 
 /**
  * Convert a snake_case name to camelCase.
@@ -996,15 +999,9 @@ export class BaseModel {
 
     // A REFERENCES to a missing table fails the CREATE on PostgreSQL/MySQL/MSSQL
     // and only fails later, on the first insert, on SQLite: check it first.
-    const missing: string[] = [];
-    for (const ref of fks.references) {
-      if (!(await adapterTableExists(db, ref))) missing.push(ref);
-    }
+    const missing = await missingReferencedTables(db, fks);
     if (missing.length > 0) {
-      Log.error(
-        `createTable failed for ${this.tableName}: it references ${missing.join(", ")}, which does not ` +
-        "exist yet. Create the referenced model's table first (parents before children).",
-      );
+      Log.error(`createTable failed for ${this.tableName}: ${missingTablesMessage(missing)}`);
       return false;
     }
 
@@ -1013,9 +1010,7 @@ export class BaseModel {
       addSoftDeleteField(this, mappedFields);
       await adapterCreateTable(db, this.tableName, mappedFields, fks.constraints);
       // ADR-0122: every foreign key column gets idx_<table>_<column>.
-      for (const col of fks.indexColumns) {
-        await ensureIndex(db, this.tableName, col, fkIndexName(this.tableName, col));
-      }
+      await ensureForeignKeyIndexes(db, this.tableName, fks.indexColumns);
       return this.createSpatialIndexes(db, pointFields);
     }
 

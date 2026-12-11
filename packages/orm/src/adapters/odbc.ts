@@ -16,7 +16,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  * The connection string after stripping the "odbc:///" prefix is passed
  * directly to odbc.connect(), so any valid ODBC connection string works.
  */
-import { ANSI_DIALECT } from "./sqlDialect.js";
+import { ANSI_DIALECT, tableConstraints } from "./sqlDialect.js";
 import { buildDelete, buildInsertRow, buildInsertRows, buildUpdate } from "./sqlCrud.js";
 import type { DatabaseAdapter, DatabaseResult, ColumnInfo, FieldDefinition } from "../types.js";
 import { createRequire } from "node:module";
@@ -445,7 +445,7 @@ export class OdbcAdapter implements DatabaseAdapter {
   }
 
   /** Create a table from a FieldDefinition map. Uses generic SQL — works with most ODBC sources. */
-  async createTableAsync(name: string, columns: Record<string, FieldDefinition>, constraints: string[] = []): Promise<void> {
+  async createTableAsync(name: string, columns: Record<string, FieldDefinition>, constraints?: string[]): Promise<void> {
     const colDefs: string[] = [];
     for (const [colName, def] of Object.entries(columns)) {
       const sqlType = fieldTypeToOdbc(def);
@@ -462,7 +462,7 @@ export class OdbcAdapter implements DatabaseAdapter {
       colDefs.push(parts.join(" "));
     }
     // Table-level clauses from the model (ADR-0122 FOREIGN KEY ... REFERENCES ...).
-    colDefs.push(...constraints);
+    colDefs.push(...tableConstraints(constraints));
     await this.connection.query(`CREATE TABLE IF NOT EXISTS "${name}" (${colDefs.join(", ")})`);
   }
 
@@ -504,7 +504,6 @@ export class OdbcAdapter implements DatabaseAdapter {
 function fieldTypeToOdbc(def: FieldDefinition): string {
   switch (def.type) {
     case "integer": return "INTEGER";
-    case "foreignKey": return "INTEGER";   // the referenced integer key (ADR-0122)
     case "number":
     case "numeric": return "DOUBLE PRECISION";
     case "decimal": return `DECIMAL(${def.precision ?? 10},${def.scale ?? 2})`;

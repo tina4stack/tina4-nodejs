@@ -81,9 +81,10 @@ const FK_ACTIONS: Record<string, string> = {
  * restrict or no_action. Anything else - or a missing model - throws, so the
  * generator refuses before it writes a file.
  */
-export function parseFkSpecs(fieldsStr: string): Record<string, { model: string; action: string | null }> {
+export function parseFkSpecs(fieldsStr: unknown): Record<string, { model: string; action: string | null }> {
   const specs: Record<string, { model: string; action: string | null }> = {};
-  for (const part of (fieldsStr || "").split(",")) {
+  // --fields may be absent (undefined) or a bare flag (true): no fk specs then.
+  for (const part of (typeof fieldsStr === "string" ? fieldsStr : "").split(",")) {
     const bits = part.trim().split(":").map((b) => b.trim());
     if (bits.length < 2 || bits[1].toLowerCase() !== "fk") continue;
     if (bits.length < 3 || !bits[2]) {
@@ -121,6 +122,54 @@ function migrationCreatesTable(table: string): boolean {
     if (pattern.test(readFileSync(join(folder, file), "utf-8"))) return true;
   }
   return false;
+}
+
+/**
+ * The table `generate model <Model>` gives a model - computed without
+ * toTableName()'s side effect, which would record the parent's rename on THIS
+ * run's resolution envelope.
+ */
+function referencedTableName(model: string): string {
+  const snake = toSnake(model);
+  return SQL_RESERVED_TABLE_NAMES.has(snake) ? pluralizeReserved(snake) : snake;
+}
+
+/** `FOREIGN KEY (...) REFERENCES <table> (id) [ON DELETE ...]` for an opted-in spec, or null. */
+function fkConstraintLine(fname: string, refTable: string, action: string | null): string | null {
+  if (!action) return null;
+  const onDelete = action === "no action" ? "" : ` ON DELETE ${action.toUpperCase()}`;
+  return `    FOREIGN KEY (${fname}) REFERENCES ${refTable} (id)${onDelete}`;
+}
+
+/** Warn when no migration in ./migrations creates the table an fk column references yet. */
+function warnMissingParent(fname: string, model: string, refTable: string, table: string): void {
+  if (refTable === table || migrationCreatesTable(refTable)) return;
+  console.error(
+    `  ! ${fname} references ${refTable}, and no migration creates it yet. Generate ${model} ` +
+    "first, or this migration will fail on PostgreSQL, MySQL and MSSQL.",
+  );
+}
+
+/**
+ * ADR-0122's DDL for a migration's fk fields: the FOREIGN KEY lines that go
+ * inside the CREATE TABLE (only for a spec with an action), and the
+ * CREATE INDEX IF NOT EXISTS statements that follow it (every fk column).
+ */
+function fkMigrationDdl(
+  table: string, fields: Array<[string, string]>, fkSpecs: Record<string, { model: string; action: string | null }>,
+): { constraints: string[]; indexes: string } {
+  const constraints: string[] = [];
+  const indexLines: string[] = [];
+  for (const [fname, ftype] of fields) {
+    const spec = ftype === "fk" ? fkSpecs[fname] : undefined;
+    if (!spec) continue;
+    const refTable = referencedTableName(spec.model);
+    const line = fkConstraintLine(fname, refTable, spec.action);
+    if (line) constraints.push(line);
+    indexLines.push(`CREATE INDEX IF NOT EXISTS ${fkIndexName(table, fname)} ON ${table} (${fname});`);
+    warnMissingParent(fname, spec.model, refTable, table);
+  }
+  return { constraints, indexes: indexLines.length > 0 ? `\n\n${indexLines.join("\n")}` : "" };
 }
 
 // ── Helpers ─────────────────────────────────────────────────────────
@@ -1098,7 +1147,7 @@ export async function generateProgrammatic(
 
 function generateModel(name: string, flags: Record<string, string | boolean>, emitTest = true): void {
   // ADR-0122: an fk spec with an unknown action throws HERE, before any write.
-  const fkSpecs = parseFkSpecs((flags.fields as string) || "");
+  const fkSpecs = parseFkSpecs(flags.fields);
   const fields = fieldsOrDefault((flags.fields as string) || "");
   // The table is BORN here — announce=true, so a reserved-word rename (Order ->
   // orders) or a forced-reserved --table-name is said out loud, not silent (#123).
@@ -1643,7 +1692,7 @@ export function generateMigration(
   emitTest = true,
 ): void {
   // ADR-0122: an fk spec with an unknown action throws HERE, before any write.
-  const fkSpecs = parseFkSpecs((flags.fields as string) || "");
+  const fkSpecs = parseFkSpecs(flags.fields);
   const ts = timestamp();
   const dir = resolve("migrations");
   ensureDir(dir);
@@ -1727,36 +1776,15 @@ export function generateMigration(
     colLines.push("    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP");
 
     // tina4: ADR-0122 - every fk column is indexed; a fourth part in the spec
-    // opts in to a real FOREIGN KEY with that ON DELETE action. The referenced
-    // table is the one `generate model <Model>` would create.
-    const indexLines: string[] = [];
-    for (const [fname, ftype] of fields) {
-      if (ftype !== "fk" || !fkSpecs[fname]) continue;
-      const { model, action } = fkSpecs[fname];
-      // The name `generate model <Model>` gives the table - computed without
-      // toTableName()'s side effect, which would record the parent's rename on
-      // THIS run's resolution envelope.
-      const refSnake = toSnake(model);
-      const refTable = SQL_RESERVED_TABLE_NAMES.has(refSnake) ? pluralizeReserved(refSnake) : refSnake;
-      if (action) {
-        let clause = `    FOREIGN KEY (${fname}) REFERENCES ${refTable} (id)`;
-        if (action !== "no action") clause += ` ON DELETE ${action.toUpperCase()}`;
-        colLines.push(clause);
-      }
-      indexLines.push(`CREATE INDEX IF NOT EXISTS ${fkIndexName(table, fname)} ON ${table} (${fname});`);
-      if (refTable !== table && !migrationCreatesTable(refTable)) {
-        console.error(
-          `  ! ${fname} references ${refTable}, and no migration creates it yet. Generate ${model} ` +
-          "first, or this migration will fail on PostgreSQL, MySQL and MSSQL.",
-        );
-      }
-    }
+    // opts in to a real FOREIGN KEY with that ON DELETE action.
+    const fkDdl = fkMigrationDdl(table, fields, fkSpecs);
+    colLines.push(...fkDdl.constraints);
 
     upSql =
       `CREATE TABLE IF NOT EXISTS ${table} (\n` +
       `    -- tina4:edit  add columns beyond id + created_at\n` +
       `${colLines.join(",\n")}\n);`;
-    if (indexLines.length > 0) upSql += `\n\n${indexLines.join("\n")}`;
+    upSql += fkDdl.indexes;
     downSql =
       `-- tina4:edit  mirror the CREATE's added columns in the rollback\n` +
       `DROP TABLE IF EXISTS ${table};`;
