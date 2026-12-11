@@ -27,6 +27,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 import type { Tina4Request, Tina4Response, RouteDefinition } from "./types.js";
 import { isDebugMode } from "./errorOverlay.js";
 import { Readiness } from "./readiness.js";
+import { rtrimSlashes } from "./slashTrim.js";
 
 export const HEALTH_DEFAULT = "/__health";
 export const HEALTH_ALIAS = "/health";
@@ -99,9 +100,11 @@ export function resolveSystemPaths(env: NodeJS.ProcessEnv = process.env): System
 export function resolveReadinessTimeout(env: NodeJS.ProcessEnv = process.env): number {
   const raw = env.TINA4_READINESS_TIMEOUT ?? "";
   if (raw === "") return READINESS_TIMEOUT_DEFAULT;
-  // Number() reads "" and " " as 0 and "Infinity" as a number; the literal
-  // grammar below admits only a plain decimal, so neither slips through.
-  const value = /^\s*[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?\s*$/.test(raw) ? Number(raw) : NaN;
+  // Number() reads " " as 0, "0x10" as 16 and "Infinity" as a number; the
+  // literal grammar below admits only a plain decimal, so none slips through.
+  // Unambiguous (the '.' is required inside its group), so it is linear.
+  const trimmed = raw.trim();
+  const value = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(trimmed) ? Number(trimmed) : NaN;
   if (!Number.isFinite(value) || value <= 0) {
     throw new SystemRouteError(
       `TINA4_READINESS_TIMEOUT=${JSON.stringify(raw)} is not valid: set it to a number of `
@@ -145,7 +148,9 @@ export class SystemRoutes {
    * so `/health/` still reaches `/health`.
    */
   pathOf(rawPath: string): string | null {
-    const path = rawPath.length > 1 ? rawPath.replace(/\/+$/, "") || "/" : rawPath;
+    // rtrimSlashes, never /\/+$/: this runs on every request path, and that
+    // regex backtracks quadratically on a long run of '/' in V8.
+    const path = rawPath.length > 1 ? rtrimSlashes(rawPath) || "/" : rawPath;
     return this.paths.all.has(path) ? path : null;
   }
 }
@@ -198,7 +203,7 @@ export function isSystemPath(path: string | undefined): boolean {
  */
 export function reservedConflicts(system: SystemRoutes, routes: Array<Pick<RouteDefinition, "method" | "pattern">>): string[] {
   return routes
-    .filter((route) => system.paths.all.has(route.pattern.length > 1 ? route.pattern.replace(/\/+$/, "") : route.pattern))
+    .filter((route) => system.paths.all.has(route.pattern.length > 1 ? rtrimSlashes(route.pattern) || "/" : route.pattern))
     .map((route) => `${route.method} ${route.pattern}`);
 }
 
