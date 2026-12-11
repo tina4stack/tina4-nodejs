@@ -12,6 +12,9 @@ import { validToken, getPayload, isIdentityPayload, validateApiKey, bearerFromHe
 import { Log } from "./logger.js";
 import { currentRateLimitPolicy, isRateLimitProbe, slidingWindowHit, sweepExpired, sweepIntervalMs } from "./rateLimiter.js";
 import { isTruthy } from "./dotenv.js";
+import { CorsConfigError, readCorsConfig } from "./corsConfig.js";
+
+export { CorsConfigError };
 import { defaultRouter, type Router } from "./router.js";
 import { resolveClientIp, isTrustedProxy } from "./trustedProxy.js";
 import { currentCspNonce, resolveCspHeader } from "./csp.js";
@@ -478,136 +481,12 @@ export interface CorsConfig {
 }
 
 /**
- * A TINA4_CORS_* setting holds a value that cannot work (ADR-0048). Thrown by
- * startServer() with a message naming the setting, so the server never
- * listens; '*' with credentials names both settings.
- */
-export class CorsConfigError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "CorsConfigError";
-  }
-}
-
-const CORS_TRUE = ["true", "1", "yes", "on"];
-const CORS_FALSE = ["false", "0", "no", "off"];
-// RFC 9110 s5.6.2: a method or a field name is a token.
-const CORS_TOKEN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
-
-/** A list setting: a JSON array of strings, or a comma-separated string. Empty entries are an error. */
-function corsSettingList(key: string, value: string): string[] {
-  const text = value.trim();
-  let items: unknown;
-  if (text.startsWith("[")) {
-    try {
-      items = JSON.parse(text);
-    } catch {
-      items = undefined;
-    }
-    if (!Array.isArray(items) || !items.every((item) => typeof item === "string")) {
-      throw new CorsConfigError(`${key}='${value}' is not valid: a list in [...] must be a JSON array of strings.`);
-    }
-  } else {
-    items = text.split(",");
-  }
-  const trimmed = (items as string[]).map((item) => item.trim());
-  if (trimmed.includes("")) {
-    throw new CorsConfigError(`${key}='${value}' is not valid: it has an empty entry. Remove the extra comma.`);
-  }
-  return trimmed;
-}
-
-/** scheme://host[:port] for a configured origin, "*" or "null", or undefined when it is not one. */
-function configuredOrigin(entry: string): string | undefined {
-  if (entry === "*" || entry === "null") return entry;
-  if (/[*?#@\s]/.test(entry)) return undefined;
-  const match = entry.match(/^(https?):\/\/([^/:]+|\[[^\]]+\])(?::(\d+))?\/?$/i);
-  if (!match) return undefined;
-  try {
-    return new URL(entry).origin;
-  } catch {
-    return undefined;
-  }
-}
-
-/**
  * Read and validate the six TINA4_CORS_* settings into one policy (ADR-0048).
- *
- * An unset key, or one that is empty, takes its default. Origins are stored as
- * scheme://host[:port]. Throws CorsConfigError naming the setting when a value
- * cannot work, '*' with credentials included.
+ * Throws CorsConfigError naming the setting when a value cannot work, '*' with
+ * credentials included. See corsConfig.ts for the rules.
  */
 export function resolveCorsPolicy(env: NodeJS.ProcessEnv = process.env): CorsPolicy {
-  const raw = (key: string): string | undefined => {
-    const value = env[key];
-    return value === undefined || value.trim() === "" ? undefined : value;
-  };
-
-  const origins: string[] = [];
-  const originsValue = raw("TINA4_CORS_ORIGINS");
-  if (originsValue !== undefined) {
-    for (const entry of corsSettingList("TINA4_CORS_ORIGINS", originsValue)) {
-      const origin = configuredOrigin(entry);
-      if (origin === undefined) {
-        throw new CorsConfigError(
-          `TINA4_CORS_ORIGINS entry '${entry}' is not an origin: write it as scheme://host[:port] `
-          + "(http or https, no path, query or wildcard host), or null, or '*' on its own.");
-      }
-      if (!origins.includes(origin)) origins.push(origin);
-    }
-    if (origins.includes("*") && origins.length > 1) {
-      throw new CorsConfigError(
-        `TINA4_CORS_ORIGINS='${originsValue}' is not valid: '*' allows every origin and must be the only entry. `
-        + "List the origins, or use '*' alone.");
-    }
-  }
-
-  const tokens = (key: string, fallback: string, what: string): string => {
-    const value = raw(key);
-    if (value === undefined) return fallback;
-    const unique: string[] = [];
-    for (const item of corsSettingList(key, value)) {
-      if (!CORS_TOKEN.test(item) || (key === "TINA4_CORS_EXPOSE_HEADERS" && item === "*")) {
-        throw new CorsConfigError(`${key} entry '${item}' is not ${what}.`);
-      }
-      if (!unique.some((seen) => seen.toLowerCase() === item.toLowerCase())) unique.push(item);
-    }
-    return unique.join(", ");
-  };
-
-  const methods = tokens("TINA4_CORS_METHODS", "GET, POST, PUT, DELETE, PATCH, OPTIONS", "an HTTP method name");
-  const headers = tokens("TINA4_CORS_HEADERS", "Content-Type,Authorization,X-Request-ID", "a header name");
-  const exposeHeaders = tokens("TINA4_CORS_EXPOSE_HEADERS", "X-Request-ID", "a header name ('*' is not accepted here)");
-
-  let credentials = false;
-  const credentialsValue = raw("TINA4_CORS_CREDENTIALS");
-  if (credentialsValue !== undefined) {
-    const flag = credentialsValue.trim().toLowerCase();
-    if (!CORS_TRUE.includes(flag) && !CORS_FALSE.includes(flag)) {
-      throw new CorsConfigError(`TINA4_CORS_CREDENTIALS='${credentialsValue}' is not valid: set it to true or false.`);
-    }
-    credentials = CORS_TRUE.includes(flag);
-  }
-
-  let maxAge = 86400;
-  const maxAgeValue = raw("TINA4_CORS_MAX_AGE");
-  if (maxAgeValue !== undefined) {
-    const digits = maxAgeValue.trim();
-    if (!/^[0-9]+$/.test(digits) || !Number.isSafeInteger(Number(digits))) {
-      throw new CorsConfigError(
-        `TINA4_CORS_MAX_AGE='${maxAgeValue}' is not valid: set it to a whole number of seconds, 0 or more.`);
-    }
-    maxAge = Number(digits);
-  }
-
-  if (credentials && origins.length === 1 && origins[0] === "*") {
-    throw new CorsConfigError(
-      "TINA4_CORS_ORIGINS='*' with TINA4_CORS_CREDENTIALS=true cannot work: the Fetch Standard refuses "
-      + "Access-Control-Allow-Origin: * on a credentialed request. List the exact origins instead, e.g. "
-      + "TINA4_CORS_ORIGINS=https://app.example.com, or set TINA4_CORS_CREDENTIALS=false.");
-  }
-
-  return new CorsPolicy({ origins, methods, headers, maxAge, credentials, exposeHeaders });
+  return new CorsPolicy(readCorsConfig(env));
 }
 
 /** The policy startServer() resolved; undefined before a server starts. */
@@ -697,6 +576,8 @@ export class CorsPolicy {
   readonly maxAge: number;
   readonly credentials: boolean;
   readonly exposeHeaders: string;
+  /** Access-Control-Expose-Headers for an actual response, or nothing. */
+  private readonly exposeOut: Record<string, string>;
 
   constructor(config?: CorsConfig) {
     // Default is EMPTY, not "*" — deny by default (ADR-0018).
@@ -723,6 +604,7 @@ export class CorsPolicy {
     const exposeRaw = config?.exposeHeaders ?? process.env.TINA4_CORS_EXPOSE_HEADERS ?? "X-Request-ID";
     this.exposeHeaders = (Array.isArray(exposeRaw) ? exposeRaw : exposeRaw.split(","))
       .map((h) => h.trim()).filter((h) => h !== "").join(", ");
+    this.exposeOut = this.exposeHeaders === "" ? {} : { "Access-Control-Expose-Headers": this.exposeHeaders };
   }
 
   /** Whether an operator has actually declared a CORS policy. */
@@ -783,9 +665,10 @@ export class CorsPolicy {
     out["Access-Control-Allow-Origin"] = origin;
     out["Access-Control-Allow-Methods"] = this.allowedMethods;
     out["Access-Control-Allow-Headers"] = this.allowedHeaders;
+    // Max-Age belongs to a preflight; what browser code may read belongs to
+    // the ACTUAL response (ADR-0048).
     if (isPreflight) out["Access-Control-Max-Age"] = String(this.maxAge);
-    // What browser code may read off the ACTUAL response (ADR-0048).
-    if (!isPreflight && this.exposeHeaders !== "") out["Access-Control-Expose-Headers"] = this.exposeHeaders;
+    else Object.assign(out, this.exposeOut);
 
     if (this.credentials) {
       if (origin === "*") {
