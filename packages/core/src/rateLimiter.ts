@@ -235,6 +235,11 @@ export function buildRateLimitStore(url: string): RateLimitStore {
 }
 
 /** The one owner of the global policy's buckets in this process. */
+/** A provider's error text on one log line: its reply is network data, so control characters go. */
+function oneLine(text: string): string {
+  return text.replace(/[\u0000-\u001f\u007f]+/g, " ");
+}
+
 export class RateLimitCoordinator {
   /** Seconds between two outage diagnostics, so an outage cannot flood the log. */
   static OUTAGE_LOG_INTERVAL = 60;
@@ -269,7 +274,7 @@ export class RateLimitCoordinator {
     if (now < this.nextOutageLog) return;
     this.nextOutageLog = now + RateLimitCoordinator.OUTAGE_LOG_INTERVAL;
     Log.error(`Rate-limit provider ${redactRateLimitUrl(this.policy.url)} is unavailable `
-      + `(${redactRateLimitUrl(error.message)}); requests are allowed until it answers.`);
+      + `(${oneLine(redactRateLimitUrl(error.message))}); requests are allowed until it answers.`);
   }
 
   close(): void {

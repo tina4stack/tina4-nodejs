@@ -36,6 +36,7 @@ import {
 } from "../packages/core/src/index.ts";
 import { getToken } from "../packages/core/src/auth.ts";
 import { RateLimiter, loadRateLimitPolicy, resetRateLimitPolicy } from "../packages/core/src/rateLimiter.ts";
+import { parseRateLimitUrl } from "../packages/core/src/rateLimitPolicy.ts";
 import { freePort } from "./freePort.ts";
 
 const TEST_DIR = mkdtempSync(join(tmpdir(), "tina4-ratelimit-settings-"));
@@ -303,6 +304,22 @@ export default async function(req: any, res: any) { res.json({ ok: true }); }
   const missing = await get("/rl170/nowhere");
   assert("a request with no route is a 404, not a 429", missing === 404, String(missing));
   server.close();
+}
+
+// ── a long run of slashes in TINA4_RATE_LIMIT_URL is parsed in linear time ──
+{
+  // The database part was trimmed with /^\/+|\/+$/g, which backtracks on a
+  // long run of "/" (CodeQL js/polynomial-redos): "2", 50 000 slashes, then "x"
+  // took 1.7 s that way on V8; trimmed by index it is a few milliseconds.
+  const url = "redis://cache:6379/2" + "/".repeat(50_000) + "x";
+  const started = performance.now();
+  let named = "";
+  try { parseRateLimitUrl(url); } catch (error) { named = (error as Error).message; }
+  const ms = performance.now() - started;
+  assert("a long run of slashes in the URL is refused, naming the setting", named.includes("TINA4_RATE_LIMIT_URL"), named.slice(0, 80));
+  assert("a long run of slashes in the URL is parsed in linear time", ms < 250, `${ms.toFixed(0)} ms`);
+  assert("slashes around the database number are still trimmed",
+    parseRateLimitUrl("redis://cache:6379//2//").db === 2, JSON.stringify(parseRateLimitUrl("redis://cache:6379//2//")));
 }
 
 try { rmSync(TEST_DIR, { recursive: true, force: true }); } catch { /* best effort */ }

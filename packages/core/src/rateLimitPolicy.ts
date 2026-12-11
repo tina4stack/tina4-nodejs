@@ -131,6 +131,15 @@ function splitHostPort(text: string, hostport: string): { host: string; portText
   return colon === -1 ? { host: hostport, portText: "" } : { host: hostport.slice(0, colon), portText: hostport.slice(colon + 1) };
 }
 
+/** Leading and trailing "/" removed, by index: a regex here backtracks on a long run of slashes. */
+function trimSlashes(value: string): string {
+  let start = 0;
+  let end = value.length;
+  while (start < end && value.charCodeAt(start) === 47) start++;
+  while (end > start && value.charCodeAt(end - 1) === 47) end--;
+  return value.slice(start, end);
+}
+
 /** host:port/db?query -> its parts, the userinfo split off at the last "@". */
 function splitProviderRest(rest: string): { userinfo: string; hostport: string; dbText: string; query: string } {
   const queryAt = rest.indexOf("?");
@@ -141,7 +150,7 @@ function splitProviderRest(rest: string): { userinfo: string; hostport: string; 
   return {
     userinfo: at === -1 ? "" : authority.slice(0, at),
     hostport: at === -1 ? authority : authority.slice(at + 1),
-    dbText: slash === -1 ? "" : beforeQuery.slice(slash + 1).replace(/^\/+|\/+$/g, ""),
+    dbText: slash === -1 ? "" : trimSlashes(beforeQuery.slice(slash + 1)),
     query: queryAt === -1 ? "" : rest.slice(queryAt + 1),
   };
 }
