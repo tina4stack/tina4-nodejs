@@ -96,10 +96,10 @@ process.env.TINA4_SUPERVISOR_URL = `http://127.0.0.1:${upstreamPort}`;
 
 /** Stamps every relayed response after its handler: proof the relay went through the builder. */
 class RelayAfterStamp {
-  static afterStamp(req: any, res: any): [any, any] {
+  static afterStamp(req: any, res: any): unknown {
     const path = String(req.path ?? "");
     if (path.startsWith("/__dev/api/threads") || path.startsWith("/__feedback/api/turn")) res.header("X-Relay-After", "1");
-    return [req, res];
+    return undefined;
   }
 }
 MiddlewareRunner.use(RelayAfterStamp);
