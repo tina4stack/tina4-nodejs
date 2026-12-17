@@ -67,6 +67,29 @@ import * as net from "node:net";
 import { optionalPackageMissing } from "./optionalPackage.js";
 import { csrfCookieInUse } from "./csrfCookie.js";
 
+/**
+ * Log a warning for a live backend error this cache swallowed to stay fail-open.
+ *
+ * A cache operation that hides a backend/service error to keep serving (get ->
+ * miss, set -> no-op, delete -> false, clear -> partial) must still leave a
+ * trace, so a silently-degrading cache is VISIBLE in the logs (idea 07 - the
+ * per-operation twin of createBackend()'s construction-time fallback warning).
+ * Fail-open itself is unchanged; this only adds the line. A genuine miss (no
+ * error) never reaches here. Uses console.warn like the fallback warning, so the
+ * one cache sink stays consistent and never throws from the cache path.
+ *
+ * @param op    the operation whose error was swallowed (get/set/delete/clear).
+ * @param error the swallowed backend error.
+ */
+function warnSwallowed(op: string, error: unknown): void {
+  const detail = error instanceof Error ? error.message : String(error);
+  // eslint-disable-next-line no-console
+  console.warn(
+    `[tina4] Cache ${op} failed; serving fail-open (backend error swallowed)` +
+    (detail ? ` (${detail})` : ""),
+  );
+}
+
 // ── Credential parsing (WHATWG URL or TINA4_CACHE_USERNAME / _PASSWORD) ──
 
 interface ParsedCacheUrl {
@@ -547,13 +570,20 @@ class RedisBackend implements CacheBackend {
 
   /** One RESP command → reply string, or null on nil/error/connection failure. */
   protected async respCommand(...args: string[]): Promise<string | null> {
+    const op = (args[0] ?? "command").toLowerCase();
     try {
       const r = await this.client.command(...args);
       if (r === null || r === undefined) return null;
-      if (r instanceof Error) return null;
+      // A Redis error REPLY (e.g. WRONGTYPE) arrives as an Error object, not a
+      // throw: it is a real backend error this op swallows to a miss, so warn.
+      if (r instanceof Error) {
+        warnSwallowed(op, r);
+        return null;
+      }
       if (Array.isArray(r)) return null; // array replies handled by callers that need them
       return String(r);
-    } catch {
+    } catch (e) {
+      warnSwallowed(op, e);
       return null;
     }
   }
@@ -639,8 +669,9 @@ class RedisBackend implements CacheBackend {
       await this.walkPrefixedKeys(async (keys) => {
         await this.client.command("DEL", ...keys);
       });
-    } catch {
+    } catch (e) {
       /* best effort */
+      warnSwallowed("clear", e);
     }
   }
 
@@ -676,8 +707,9 @@ class RedisBackend implements CacheBackend {
       await this.walkPrefixedKeys(async (keys) => {
         for (const key of keys) seen.add(key);
       });
-    } catch {
+    } catch (e) {
       /* a failed walk reports 0 rather than a number from somewhere else */
+      warnSwallowed("stats", e);
     }
     return { hits: this.hits, misses: this.misses, size: seen.size, backend: this._name };
   }
