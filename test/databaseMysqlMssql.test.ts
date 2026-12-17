@@ -333,6 +333,44 @@ if (!(await reachable(MSSQL_HOST, MSSQL_PORT))) {
       try { db2?.close?.(); } catch { /* ignore */ }
     }
   }
+
+  // ── MSSQL commit / rollback with no transaction open ──────────────────
+  // SQL Server refuses a COMMIT with none open, so "write, then db.commit()"
+  // threw on MSSQL alone. Both are no-ops with nothing open (parity: Python's
+  // pymssql, PHP, Ruby); a real transaction still rolls back and commits.
+  {
+    let db3: any = null;
+    try {
+      db3 = await Database.create(`mssql://${MSSQL_USER}:${MSSQL_PASS}@${MSSQL_HOST}:${MSSQL_PORT}/${MSSQL_DB}`);
+      await db3.execute(`IF OBJECT_ID('${ID_TABLE}','U') IS NOT NULL DROP TABLE ${ID_TABLE}`);
+      await db3.execute(`CREATE TABLE ${ID_TABLE} (id INT IDENTITY(1,1) PRIMARY KEY, name VARCHAR(100))`);
+      await db3.execute(`INSERT INTO ${ID_TABLE} (name) VALUES (?)`, ["auto"]);
+      let noTxnError = "";
+      try {
+        await db3.commit();
+        await db3.rollback();
+      } catch (e) {
+        noTxnError = (e as Error).message;
+      }
+      assert("MSSQL commit and rollback with no transaction open are no-ops", noTxnError === "", `threw: ${noTxnError}`);
+
+      await db3.startTransaction();
+      await db3.execute(`INSERT INTO ${ID_TABLE} (name) VALUES (?)`, ["undone"]);
+      await db3.rollback();
+      await db3.startTransaction();
+      await db3.execute(`INSERT INTO ${ID_TABLE} (name) VALUES (?)`, ["kept"]);
+      await db3.commit();
+      const names = ((await db3.fetch(`SELECT name FROM ${ID_TABLE} ORDER BY id`)).records as Array<{ name: string }>)
+        .map((r) => r.name);
+      assert("MSSQL transaction still rolls back and commits", JSON.stringify(names) === JSON.stringify(["auto", "kept"]),
+        `names=${JSON.stringify(names)}`);
+    } catch (err) {
+      assert("MSSQL commit/rollback with no transaction open", false, `error: ${(err as Error).message}`);
+    } finally {
+      try { await db3?.execute(`IF OBJECT_ID('${ID_TABLE}','U') IS NOT NULL DROP TABLE ${ID_TABLE}`); } catch { /* ignore */ }
+      try { db3?.close?.(); } catch { /* ignore */ }
+    }
+  }
 }
 
 // Summary
