@@ -29,6 +29,10 @@ Node was the one port that limited every app by default. It no longer does: rate
 - **One coordinator per process.** The dispatcher, `RateLimiterMiddleware`, `rateLimiter()` and `new RateLimiter()` without numbers share one set of buckets and never count one request twice; `rateLimiter({ limit, windowSeconds })` and `new RateLimiter({ limit, windowSeconds })` remain a route's own limit.
   **Migrate:** `RateLimiter.check()`, `RateLimiter.reset()` and `RateLimiterMiddleware.check()` return promises (`await` them), and `RateLimiterMiddleware.check()` now takes a token (it only looked before); `loadRateLimitPolicy()` returns a promise. `RateLimiter.resetWarnings()` is gone (use `resetRateLimitPolicy()`), as are the `slidingWindowHit`, `sweepExpired` and `sweepIntervalMs` helpers; the `cleanupIntervalMs` option is ignored, because refilled buckets are swept at most once a window.
 
+### A swallowed Redis/Valkey cache error is logged (ADR-0024 amendment)
+
+- **A Redis or Valkey cache operation that fails now logs a warning through `Log.warning`** naming the operation (`get`, `set`, `delete`, `clear` or `stats`) and the error, then serves the same fail-open value as before. At most one line per operation per 60 seconds; the next one says how many were held back. An error reply to the clear/stats key walk is now reported instead of ending the walk as if it were empty. A genuine miss logs nothing, and building a backend that cannot be reached still logs only the fallback line. Based on tina4-nodejs#298 by Schalk.
+
 ### A public form page stores no session (ADR-0119)
 
 - `{{ form_token() }}` rendered for a visitor without a session binds the token to a signed `tina4_csrf` cookie (HttpOnly, SameSite=Lax, Path=/, Secure on HTTPS, browser-session lifetime) instead of storing a session. A visitor with a session keeps the session binding. `CsrfMiddleware` refuses a cookie-bound token without its cookie, with a cookie whose signature does not verify, or with another visitor's cookie (403 `CSRF_INVALID`).

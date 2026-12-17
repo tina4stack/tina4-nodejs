@@ -66,28 +66,48 @@ import * as crypto from "node:crypto";
 import * as net from "node:net";
 import { optionalPackageMissing } from "./optionalPackage.js";
 import { csrfCookieInUse } from "./csrfCookie.js";
+import { Log } from "./logger.js";
 
 /**
- * Log a warning for a live backend error this cache swallowed to stay fail-open.
+ * The warnings for backend errors a cache swallows to stay fail-open.
  *
- * A cache operation that hides a backend/service error to keep serving (get ->
- * miss, set -> no-op, delete -> false, clear -> partial) must still leave a
- * trace, so a silently-degrading cache is VISIBLE in the logs (idea 07 - the
- * per-operation twin of createBackend()'s construction-time fallback warning).
- * Fail-open itself is unchanged; this only adds the line. A genuine miss (no
- * error) never reaches here. Uses console.warn like the fallback warning, so the
- * one cache sink stays consistent and never throws from the cache path.
- *
- * @param op    the operation whose error was swallowed (get/set/delete/clear).
- * @param error the swallowed backend error.
+ * tina4: ADR-0024 (amendment 2026-12-17, per-operation warning). The cache never
+ * throws a backend failure at the caller - a failed get is a miss, a failed set
+ * a no-op, a failed delete false - but a silent swallow hides a degrading
+ * backend. So the first failure of an operation logs one warning naming it
+ * (get, set, delete, clear or stats) and the error, and further failures of that
+ * operation within the window are counted instead of logged: an outage costs one
+ * line per operation per minute, not one per request. The next warning says how
+ * many were held back. A genuine miss throws nothing and never gets here.
+ * Logging never breaks the operation. One instance per backend; any backend can
+ * hold one.
  */
-function warnSwallowed(op: string, error: unknown): void {
-  const detail = error instanceof Error ? error.message : String(error);
-  // eslint-disable-next-line no-console
-  console.warn(
-    `[tina4] Cache ${op} failed; serving fail-open (backend error swallowed)` +
-    (detail ? ` (${detail})` : ""),
-  );
+export class SwallowedErrorLog {
+  private state = new Map<string, { loggedAt: number; held: number }>();
+
+  /**
+   * @param op              the operation whose error was swallowed.
+   * @param error           the swallowed backend error.
+   * @param intervalSeconds the window: at most one line per operation per window.
+   */
+  record(op: string, error: unknown, intervalSeconds: number): void {
+    const now = performance.now() / 1000;
+    const entry = this.state.get(op);
+    if (entry && now - entry.loggedAt < intervalSeconds) {
+      entry.held++;
+      return;
+    }
+    this.state.set(op, { loggedAt: now, held: 0 });
+    const held = entry?.held ?? 0;
+    const tail = held ? `; ${held} more not logged since the last warning` : "";
+    try {
+      Log.warning(`Cache ${op} failed; serving fail-open (backend error swallowed${tail})`, {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    } catch {
+      /* logging never breaks the cache operation */
+    }
+  }
 }
 
 // ── Credential parsing (WHATWG URL or TINA4_CACHE_USERNAME / _PASSWORD) ──
@@ -529,6 +549,10 @@ class RedisBackend implements CacheBackend {
   protected client: RespClient;
   protected available = false;
   protected readyPromise: Promise<void>;
+  /** Seconds: at most one swallowed-error warning per operation per window
+   * (ADR-0024 amendment). A per-instance setting, not an env var. */
+  warnInterval = 60;
+  private swallowed = new SwallowedErrorLog();
 
   constructor(url = "redis://localhost:6379", maxEntries = 1000, name = "redis") {
     this.maxEntries = maxEntries;
@@ -568,28 +592,38 @@ class RedisBackend implements CacheBackend {
     return this.available;
   }
 
-  /** One RESP command → reply string, or null on nil/error/connection failure. */
-  protected async respCommand(...args: string[]): Promise<string | null> {
-    const op = (args[0] ?? "command").toLowerCase();
+  /** Log a swallowed backend error under the operation that asked. */
+  protected warnSwallowed(op: string, error: unknown): void {
+    this.swallowed.record(op, error, this.warnInterval);
+  }
+
+  /** One command; a Redis error REPLY (WRONGTYPE, NOPERM) arrives as an Error
+   * object rather than a throw, so it is thrown here and cannot pass as a nil. */
+  private async call(...args: string[]): Promise<RespReply> {
+    const reply = await this.client.command(...args);
+    if (reply instanceof Error) throw reply;
+    return reply;
+  }
+
+  /**
+   * Run one cache operation, fail-open: the reply string, or null on a nil or
+   * a failure. `op` is the operation the warning names (get, set, delete),
+   * never the wire command.
+   */
+  protected async respCommand(op: string, ...args: string[]): Promise<string | null> {
     try {
-      const r = await this.client.command(...args);
+      const r = await this.call(...args);
       if (r === null || r === undefined) return null;
-      // A Redis error REPLY (e.g. WRONGTYPE) arrives as an Error object, not a
-      // throw: it is a real backend error this op swallows to a miss, so warn.
-      if (r instanceof Error) {
-        warnSwallowed(op, r);
-        return null;
-      }
       if (Array.isArray(r)) return null; // array replies handled by callers that need them
       return String(r);
     } catch (e) {
-      warnSwallowed(op, e);
+      this.warnSwallowed(op, e);
       return null;
     }
   }
 
   async get(key: string): Promise<unknown | undefined> {
-    const raw = await this.respCommand("GET", this.prefix + key);
+    const raw = await this.respCommand("get", "GET", this.prefix + key);
     if (raw === null) {
       this.misses++;
       return undefined;
@@ -606,14 +640,14 @@ class RedisBackend implements CacheBackend {
     const fullKey = this.prefix + key;
     const serialized = JSON.stringify(value);
     if (ttl > 0) {
-      await this.respCommand("SETEX", fullKey, String(ttl), serialized);
+      await this.respCommand("set", "SETEX", fullKey, String(ttl), serialized);
     } else {
-      await this.respCommand("SET", fullKey, serialized);
+      await this.respCommand("set", "SET", fullKey, serialized);
     }
   }
 
   async delete(key: string): Promise<boolean> {
-    const result = await this.respCommand("DEL", this.prefix + key);
+    const result = await this.respCommand("delete", "DEL", this.prefix + key);
     return result === "1";
   }
 
@@ -648,7 +682,8 @@ class RedisBackend implements CacheBackend {
   private async walkPrefixedKeys(onPage: (keys: string[]) => Promise<void>): Promise<void> {
     let cursor = "0";
     do {
-      const reply = await this.client.command(
+      // An error reply throws (call), so a refused SCAN is not an empty walk.
+      const reply = await this.call(
         "SCAN", cursor, "MATCH", this.prefix + "*", "COUNT", "500",
       );
       // A SCAN reply is a 2-element multi-bulk: [next cursor, [key, ...]].
@@ -667,11 +702,10 @@ class RedisBackend implements CacheBackend {
     this.misses = 0;
     try {
       await this.walkPrefixedKeys(async (keys) => {
-        await this.client.command("DEL", ...keys);
+        await this.call("DEL", ...keys);
       });
     } catch (e) {
-      /* best effort */
-      warnSwallowed("clear", e);
+      this.warnSwallowed("clear", e);
     }
   }
 
@@ -708,8 +742,9 @@ class RedisBackend implements CacheBackend {
         for (const key of keys) seen.add(key);
       });
     } catch (e) {
-      /* a failed walk reports 0 rather than a number from somewhere else */
-      warnSwallowed("stats", e);
+      // A failed walk reports 0 rather than a partial count.
+      this.warnSwallowed("stats", e);
+      seen.clear();
     }
     return { hits: this.hits, misses: this.misses, size: seen.size, backend: this._name };
   }
@@ -1553,6 +1588,9 @@ class DatabaseBackend implements CacheBackend {
 
 /** Public shape of a unified cache backend (for cross-package reuse). */
 export type { CacheBackend };
+/** @internal Not exported from the package: the suite builds a backend at an
+ * unreachable port directly, as the Python suite builds `_RedisBackend`. */
+export { RedisBackend as _RedisBackend };
 
 /**
  * Build a unified cache backend from explicit params or env vars.
