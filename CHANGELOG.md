@@ -8,6 +8,12 @@ https://tina4.com/nodejs/36-releases
 
 ## Unreleased (3.13.171)
 
+### `.cache()` really caches
+
+- `.cache()` on a route set a flag nothing read, so the route was never cached unless `responseCache` was also listed as middleware. Now `.cache()` puts the route behind the response cache with no middleware listed, for every route the ref holds (`any()` and group routes included). `.cache(ttl)` takes an optional TTL in seconds; with none it is `TINA4_CACHE_TTL` (default 60). It is the same `responseCache` with the same rules (no-store, RFC 9111 freshness, per-credential entries, never a page with a cookie-bound form token). A route that also lists `responseCache` runs it once.
+- X-Cache-TTL now reports the lifetime a stored response was cached for on a MISS and the seconds left on a HIT (it was the configured TTL); a response the cache does not store carries no X-Cache headers.
+- Upgrading: a route marked `.cache()` that relied on the declaration doing nothing will now serve cached responses for its TTL. Remove `.cache()` from any route whose GET response must be fresh on every request.
+
 ### Breaking: rate limiting settled (ADR-0049)
 
 Node was the one port that limited every app by default. It no longer does: rate limiting is off until `TINA4_RATE_LIMIT` turns it on, the same in all four frameworks. What it does once on, and what it accepts, changed too.
@@ -98,6 +104,17 @@ Node was the one port that limited every app by default. It no longer does: rate
 - **An invalid `TINA4_CORS_*` value stops startup** naming the setting: an origin with a path, query, userinfo or wildcard host, a scheme other than http(s), `*` beside other origins, an empty list entry (`a,,b`), a method or header name that is not a token, `*` in `TINA4_CORS_EXPOSE_HEADERS`, a credentials value other than true/false/1/0/yes/no/on/off, or a max-age that is not a whole number of seconds. A list may also be a JSON array (`["https://a.example","https://b.example"]`). A configured origin is compared as `scheme://host[:port]` lower-cased, so `https://App.Example:443/` matches the browser's `https://app.example`.
 - **The policy is read once, after `.env`**, and every request uses it, `cors()` and a `CorsMiddleware` registered by hand alike; changing the environment while the app runs changes nothing.
 - **New: `Access-Control-Expose-Headers: X-Request-ID`** on an allowed cross-origin response (never on a preflight or a refusal), so browser code can read the request id. `TINA4_CORS_EXPOSE_HEADERS` changes the list.
+
+### Added: the logger can name a wrapper's caller
+
+- **`levelsBack` on every `Log` event method** (`debug`, `info`, `warning`, `error`, `critical`; the third argument, `Log.info(msg, undefined, 1)`). A logging helper passes `1` and the `function` field (`TINA4_LOG_FUNC=true`) names the helper's caller instead of the helper. The default of 0 stamps exactly as before, a negative value counts as 0, and a depth past the top of the stack leaves `function` out. An anonymous function counts as a frame. The value must be an integer: `"1"`, `1.5`, `true`, `null` or `NaN` throws `LogArgumentError` naming `levels_back`, and nothing is written (`"1"` used to act as 1 and `1.5` skipped 2). A context key called `levels_back` is still ordinary data. Started by Schalk in #296.
+- **Deep stacks are reached.** The caller walk read `new Error().stack`, which stops at `Error.stackTraceLimit` (10 by default), so `levelsBack` of 7 or more named nothing. The limit is raised for that one capture and put back.
+- **The logger finds its own frames by function identity, not by name.** An app function or facade method called `info` or `error` used to be skipped as if it were the logger: it was never stamped, and a facade that passed `levelsBack = 1` named one frame too high. Both are fixed, in source and in the bundled `dist`.
+
+### AutoCrud pagination bounds (PAGE-DEC-01)
+
+- The list endpoint now clamps the low end the way it already capped the high end. `?limit=0` or a negative `?limit=` gives a one-row page (on 3.13.170 it read the whole table past the 100-row cap on SQLite and gave an empty page on PostgreSQL), `?offset=7&limit=0` is the row at offset 7 instead of a `NaN` page, and an offset past 9007199254740991 (2^53-1), sent directly or worked out from a huge `?page=`, is clamped to it instead of answering 500. A non-numeric `?limit=`, `?offset=` or `?page=` (`?limit=abc`) falls back to its default instead of answering 500 (`parseInt("abc")` is `NaN`, and `Math.max(1, NaN)` is `NaN`). Node's default page size is still 100 and `?per_page=` is still not read. Thanks to Schalk (SAB13711), who wrote the clamp.
+- **`buildQuery()` is public, and its numbers changed for direct callers too.** It floors `limit` at 1 (a `limit` of 0 or less used to reach the SQL as given), clamps `offset` to 9007199254740991, and returns the `page` worked out from that clamped offset. `parseQueryString()` ignores a `page`, `limit` or `offset` that is not a whole number instead of returning `NaN`.
 
 ## 3.13.170 - 2026-12-05
 
