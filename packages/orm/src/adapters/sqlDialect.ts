@@ -175,3 +175,27 @@ export function buildWhereClause(
     .map((k, i) => `${dialect.quote(k)} = ${dialect.marker(startAt + i)}`)
     .join(" AND ");
 }
+
+/**
+ * The table-level clauses a model adds after its columns (ADR-0122's opt-in
+ * `FOREIGN KEY ... REFERENCES ...`). Shared by every adapter's createTable so
+ * none of them grows its own branch for an absent list.
+ */
+export function tableConstraints(constraints: readonly string[] | undefined): string[] {
+  return [...(constraints ?? [])];
+}
+
+/**
+ * Field definitions as the DDL builders should see them: a `foreignKey`
+ * column holds the referenced integer key, so it is declared as `integer`
+ * (ADR-0122). Without this every adapter's type switch fell through to TEXT /
+ * NVARCHAR(MAX) / VARCHAR(255), which MySQL and MSSQL cannot index and
+ * PostgreSQL cannot reference from an INTEGER key.
+ */
+export function ddlColumns<T extends { type: string }>(columns: Record<string, T>): Record<string, T> {
+  const out: Record<string, T> = {};
+  for (const [name, def] of Object.entries(columns)) {
+    out[name] = def.type === "foreignKey" ? { ...def, type: "integer" } : def;
+  }
+  return out;
+}

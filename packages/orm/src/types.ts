@@ -32,6 +32,20 @@ export interface FieldDefinition {
   references?: string;
   /** For type "foreignKey": override the has-many property name on the referenced model */
   relatedName?: string;
+  /**
+   * For type "foreignKey" (ADR-0122): emit a real FOREIGN KEY constraint in
+   * createTable(). Default false - without it the field stays read-side-only
+   * (no REFERENCES / ON DELETE). Refused on Firebird (ForeignKeyNotSupportedError).
+   */
+  constraint?: boolean;
+  /**
+   * For type "foreignKey" with `constraint: true`: "cascade", "set null",
+   * "restrict" or "no action" (the default, no clause written). Any case, "_"
+   * read as a space. Without `constraint: true` it throws: it would do nothing.
+   */
+  onDelete?: string;
+  /** For type "foreignKey": index the column as idx_<table>_<column> (default true). */
+  index?: boolean;
   /** For type "point": spatial reference id (default WGS 84 / 4326). */
   srid?: number;
   /** For type "point": create the provider's spatial index (default true). */
@@ -222,7 +236,7 @@ export interface DatabaseAdapter {
   query<T = Record<string, unknown>>(sql: string, params?: unknown[]): T[];
 
   /** Create a table from field definitions (legacy, DDL composition lives above the adapter). */
-  createTable(name: string, columns: Record<string, FieldDefinition>): void;
+  createTable(name: string, columns: Record<string, FieldDefinition>, constraints?: string[]): void;
 
   /** Get the last inserted id (legacy — prefer DatabaseResult.lastId from execute/executeMany). */
   lastInsertId(): number | bigint | string | null;
