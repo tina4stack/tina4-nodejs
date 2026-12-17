@@ -21,9 +21,10 @@ is green against the real lab. Node-only: the alerts are on this repo's manifest
 
 ## Tests (real, no mocks)
 - [x] `test/zeroDependencyInstall.test.ts` asserts the published `mongodb` and `tedious` ranges (mutation-proven)
-- [ ] Every Mongo / DocStore / MSSQL / packaging test file green on the lab (Mongo 7 standalone)
-- [ ] Mongo suites green on the lab's Mongo 8 replica set (`TINA4_LAB_MONGO_RS=1`)
-- [ ] Full suite on CI: zero new failures or skips vs v3
+- [x] Every Mongo / DocStore / MSSQL / packaging test file green on the lab (Mongo 7 standalone): 86 files, 0 failed
+- [x] Mongo suites green on the lab's Mongo 8 replica set (`TINA4_LAB_MONGO_RS=1`): 50 files, 0 failed
+- [x] Full suite on CI: 25359 passed, 0 failed, 46 skipped; the skip set matches v3 at 030db249 line for line (44 firebird, 2 os=win32)
+- [x] Full suite native on the lab (Windows 11, Node 25.2.1): 25396 passed; ssoContract failed only because the lab Keycloak was down, green once it was recreated; 47 host-tagged skips
 
 ## Bugs
 - [ ] tar 8 cannot be used yet. Forcing it with an `overrides` entry breaks `@mapbox/node-pre-gyp@2.0.3`:
@@ -34,6 +35,6 @@ is green against the real lab. Node-only: the alerts are on this repo's manifest
   and the remaining 21 tar alerts close.
 
 ## Commits
-- (filled in when the PR lands)
+- 8b09d53d  deps: raise the mongodb and tedious floors and lift tar (security update) (#312)
 
-## Status: In Progress
+## Status: Complete for this PR; the tar 8 item stays open until node-pre-gyp 3.0.0 is on npm
