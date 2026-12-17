@@ -310,7 +310,7 @@ async function main() {
     ) as unknown as Tina4Response;
     await customMw(req201b, res201b, () => { next201b = true; });
     assert("statusCodes:[201] DOES cache a 201 (2nd GET is a HIT)", !next201b && served201 === body201, `next=${next201b} served=${served201}`);
-    // The configured ttl: 120 is advertised on the HIT.
+    // A HIT reports the seconds the entry has left: stored a moment ago for 120s.
     assert("custom config ttl:120 reflected in X-Cache-TTL on HIT", h201b["x-cache-ttl"] === "120", JSON.stringify(h201b));
 
     await clearCache();
@@ -799,10 +799,10 @@ async function main() {
     await mwB(reqB, resB, () => { bNext = true; });
     assert("instance B serves HIT from shared backend (no next)", !bNext && servedBody === body, `body=${servedBody} status=${servedStatus}`);
     assert("instance B HIT sets X-Cache: HIT header", headersB["x-cache"] === "HIT");
-    // X-Cache-TTL advertises the configured lifetime in seconds (parity with
-    // Python/PHP/Ruby). ttl: 60 here → header "60".
+    // A HIT reports the seconds the entry has left (cache_contract
+    // x-cache-ttl-reports-the-entry-lifetime): stored a moment ago for 60s.
     assert("instance B HIT sets X-Cache-TTL: 60 header", headersB["x-cache-ttl"] === "60", JSON.stringify(headersB));
-    // The MISS path (instance A) sets X-Cache-TTL too.
+    // The MISS that stored it (instance A) reports the lifetime it was stored for.
     assert("instance A MISS sets X-Cache-TTL: 60 header", headersA["x-cache-ttl"] === "60", JSON.stringify(headersA));
 
     await clearCache();
