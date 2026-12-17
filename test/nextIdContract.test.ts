@@ -38,6 +38,8 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 import process from "node:process";
 import net from "node:net";
 import { randomBytes } from "node:crypto";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Database, createAdapterFromUrl, MongodbAdapter } from "@tina4/orm";
 import { exitOnceDrained } from "../packages/core/src/server.ts";
 
@@ -64,6 +66,7 @@ const MONGO_DB = "tina4_nextid_node";
 
 let pass = 0;
 let fail = 0;
+let skipped = 0;
 function check(name: string, condition: boolean, detail = ""): void {
   if (condition) {
     pass++;
@@ -162,7 +165,98 @@ async function hammer(
 
 const distinct = (arr: number[]): number => new Set(arr).size;
 
+// ── Engines for the seed case ──────────────────────────────────────────────
+type Engine = "sqlite" | "postgres" | "mysql" | "mssql" | "firebird";
+const ALL_ENGINES: Engine[] = ["sqlite", "postgres", "mysql", "mssql", "firebird"];
+// --engine=<name> runs ONLY the seed case on that engine: CI's firebird job uses
+// --engine=firebird, because Firebird is not provisioned in the main test job,
+// and the concurrency cases need PostgreSQL/MySQL/MongoDB, which that job lacks.
+const engineArg = process.argv.find((arg) => arg.startsWith("--engine="))?.slice("--engine=".length);
+if (engineArg !== undefined && !ALL_ENGINES.includes(engineArg as Engine)) throw new Error(`Unknown engine: ${engineArg}`);
+const SEED_ENGINES: Engine[] = engineArg === undefined ? ALL_ENGINES : [engineArg as Engine];
+const URL_VARS: Record<Exclude<Engine, "sqlite">, string> = {
+  postgres: "TINA4_TEST_PG_URL", mysql: "TINA4_TEST_MYSQL_URL",
+  mssql: "TINA4_TEST_MSSQL_URL", firebird: "TINA4_TEST_FIREBIRD_URL",
+};
+
+function seedEngineUrl(engine: Engine): string {
+  if (engine === "sqlite") return `sqlite:///${join(tmpdir(), `node_nid_seed_${process.pid}.db`).replace(/\\/g, "/")}`;
+  return (process.env[URL_VARS[engine]] ?? "").trim();
+}
+
+/** Drop the table and whatever counter getNextId() made for it. */
+async function dropSeedArtifacts(db: Database, engine: Engine, table: string): Promise<void> {
+  const statements = [`DROP TABLE ${table}`];
+  if (engine === "firebird") statements.push(`DROP SEQUENCE GEN_${table.toUpperCase()}_ID`);
+  else if (engine === "postgres") statements.push(`DROP SEQUENCE IF EXISTS ${table}_id_seq`);
+  else statements.push(`DELETE FROM tina4_sequences WHERE seq_name = '${table}.id'`);
+  for (const sql of statements) {
+    try {
+      await db.execute(sql);
+      await db.commit();
+    } catch {
+      try { await db.rollback(); } catch { /* nothing open */ }
+    }
+  }
+}
+
+// A table that already holds rows (loaded by raw SQL, a migration, an import)
+// must not hand out an id it already has: the first getNextId() on it returns
+// MAX(pk) + 1. Firebird used to create its generator at 0, so the first id was
+// 1 and the insert collided with an existing row. Parity with the Python
+// master's test_first_next_id_on_a_table_with_rows_continues_after_the_max_id.
+async function seedCase(engine: Engine): Promise<void> {
+  const name = `first_next_id_on_a_table_with_rows_continues_after_the_max_id [${engine}]`;
+  const url = seedEngineUrl(engine);
+  if (!url) {
+    skipped++;
+    console.log(`  \x1b[33mSKIP\x1b[0m ${name} - [needs:${engine}] ${URL_VARS[engine as Exclude<Engine, "sqlite">]} not set`);
+    return;
+  }
+  let db: Database;
+  try {
+    db = await Database.create(url, undefined, undefined, 1);
+  } catch (e) {
+    check(`connect [${engine}]`, false, (e as Error).message);
+    return;
+  }
+  const table = `nid_seed_${hex(4)}`;
+  try {
+    await db.execute(`CREATE TABLE ${table} (id INTEGER NOT NULL PRIMARY KEY, name VARCHAR(20))`);
+    await db.commit();
+    for (let i = 1; i <= 5; i++) {
+      await db.execute(`INSERT INTO ${table} (id, name) VALUES (?, ?)`, [i, `row${i}`]);
+    }
+    await db.commit();
+    const first = await db.getNextId(table);
+    const second = await db.getNextId(table);
+    if (first !== 6 || second !== 7) {
+      check(name, false, `first next id ${first}, then ${second}`);
+      return;
+    }
+    // The id really is free: inserting it succeeds and there are now six rows.
+    await db.execute(`INSERT INTO ${table} (id, name) VALUES (?, ?)`, [first, "new"]);
+    await db.commit();
+    const row = await db.fetchOne<Record<string, unknown>>(`SELECT COUNT(*) AS n FROM ${table}`);
+    const count = Number(row ? Object.values(row)[0] : 0);
+    check(name, count === 6, `${count} rows after inserting id ${first}`);
+  } catch (e) {
+    check(name, false, `threw: ${(e as Error).message}`);
+  } finally {
+    await dropSeedArtifacts(db, engine, table);
+    db.close();
+  }
+}
+
 async function run(): Promise<void> {
+  if (engineArg === undefined) await concurrencyCases();
+  for (const engine of SEED_ENGINES) await seedCase(engine);
+
+  console.log(`\nnextIdContract: ${pass} passed, ${fail} failed, ${skipped} skipped`);
+  exitOnceDrained(fail === 0 ? 0 : 1);
+}
+
+async function concurrencyCases(): Promise<void> {
   // ── PostgreSQL ────────────────────────────────────────────────────────────
   if (!(await tcpReachable(PG_HOST, PG_PORT))) {
     skip(`no reachable postgres at ${PG_HOST}:${PG_PORT} (set TINA4_TEST_PG_*)`);
@@ -289,9 +383,6 @@ async function run(): Promise<void> {
       }
     }
   }
-
-  console.log(`\nnextIdContract: ${pass} passed, ${fail} failed`);
-  exitOnceDrained(fail === 0 ? 0 : 1);
 }
 
 run().catch((e) => {
