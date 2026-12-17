@@ -114,7 +114,7 @@ if (SYMLINKS_PERMITTED) symlinkSync(join(TEST_DIR, ".env"), join(TEST_DIR, "inno
 const ORIG_CWD = process.cwd();
 process.chdir(TEST_DIR);
 setEnv({
-  TINA4_RATE_LIMIT: "100000", TINA4_NO_AI_PORT: "true", TINA4_CSRF: undefined,
+  TINA4_RATE_LIMIT: undefined, TINA4_NO_AI_PORT: "true", TINA4_CSRF: undefined,
   TINA4_MCP: undefined, TINA4_MCP_REMOTE: undefined, TINA4_MCP_TOKEN: undefined,
   TINA4_API_KEY: undefined, TINA4_HOST: undefined, TINA4_SECRET: "app-secret-0123456789abcdef0123456",
   TINA4_DATABASE_URL: undefined,

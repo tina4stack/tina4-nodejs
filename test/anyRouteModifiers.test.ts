@@ -42,7 +42,6 @@ function assert(label: string, condition: boolean, detail = "") {
 
 const SECRET = "any-modifiers-secret-0123456789ab";
 process.env.TINA4_SECRET = SECRET;
-process.env.TINA4_RATE_LIMIT = "100000";
 process.env.TINA4_NO_BROWSER = "true";
 
 const PORT = 3727;

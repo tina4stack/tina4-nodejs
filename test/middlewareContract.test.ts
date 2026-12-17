@@ -51,7 +51,7 @@ interface Case {
   then: {
     status: number; body?: string; json_body?: unknown; json_code?: string; location?: string;
     header_values?: Record<string, string>; headers_present?: string[]; headers_absent?: string[];
-    logged?: boolean;
+    logged?: boolean; cookies_present?: string[];
   };
 }
 
@@ -141,6 +141,10 @@ for (const cls of [
 
 const handler = async (req: any, res: any) => {
   res.header("X-Handler", "ran");
+  const extra = cases.get(String(req.path ?? "").split("/").pop())?.given?.handler_sets ?? {};
+  if (extra.header) res.header(extra.header[0], extra.header[1]);
+  if (extra.cookie) res.cookie(extra.cookie[0], extra.cookie[1]);
+  if (extra.content_disposition) res.header("Content-Disposition", extra.content_disposition);
   return res.json({ handler: "ran" }, 200);
 };
 for (const id of cases.keys()) {
@@ -228,6 +232,10 @@ async function runCase(id: string): Promise<string[]> {
     }
     for (const name of then.headers_present ?? []) if (one(name) === undefined) problems.push(`${where}: missing ${name}`);
     for (const name of then.headers_absent ?? []) if (one(name) !== undefined) problems.push(`${where}: present ${name}`);
+    const cookieNames = values(reply, "set-cookie").map((v) => v.split("=", 1)[0].trim());
+    for (const name of then.cookies_present ?? []) {
+      if (!cookieNames.includes(name)) problems.push(`${where}: no Set-Cookie for ${name}`);
+    }
     if (then.logged) {
       await new Promise((settle) => setTimeout(settle, 100));
       const hook = kase.given.phase === "before" ? "beforeProbe" : "afterProbe";
@@ -250,7 +258,7 @@ try {
     const source = readFileSync(import.meta.filename, "utf8").toLowerCase();
     const missing = [...CASES.keys()].filter((id) => !source.includes(id.toLowerCase()));
     assert("the fixture copy is the shared contract",
-      missing.length === 0 && CASES.size === 22 && JSON.stringify(SCOPES) === '["route","global","pre_match"]'
+      missing.length === 0 && CASES.size === 23 && JSON.stringify(SCOPES) === '["route","global","pre_match"]'
         && FIXTURE._comment.join("\n").includes("tina4-nodejs/test/fixtures/middleware_contract.json"),
       `missing=${JSON.stringify(missing)}`);
   }
@@ -280,6 +288,7 @@ try {
   await check("MW-A06", "an after hook that leaves a 401 does not stop the after chain");
   await check("MW-A07", "an after hook that returns the response it was given keeps the after chain going");
   await check("MW-A08", "an after hook replaces the response after its own before hook refused");
+  await check("MW-A09", "a clean 500 from an after hook keeps the fields the request set and drops the failed body's");
 } finally {
   server.child.kill("SIGKILL");
   try { rmSync(TEST_DIR, { recursive: true, force: true }); } catch { /* ignore */ }

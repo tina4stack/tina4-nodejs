@@ -26,6 +26,8 @@ import {
   resolveClientIp,
   resetTrustedProxyCache,
   rateLimiter,
+  parseTrustedProxies,
+  TrustedProxyConfigError,
 } from "../packages/core/src/index.ts";
 import { createRequest } from "../packages/core/src/request.ts";
 import { createResponse, commitResponse } from "../packages/core/src/response.ts";
@@ -155,10 +157,17 @@ setTrusted(undefined);
 assert("trusted proxy is empty by default",
   trustedProxyNetworks().length === 0 && !isTrustedProxy("10.0.0.1"));
 
-// A typo must not take the whole allow-list down with it.
+// ADR-0049 supersedes ADR-0019's skip-and-log: a malformed entry stops startup
+// (parseTrustedProxies throws, naming the setting), and should the environment
+// be changed to one after boot, nothing at all is trusted - the safe reading -
+// rather than the entries around the typo.
 setTrusted("10.0.0.0/8, not-an-ip, ::1");
-assert("trusted proxy ignores a malformed entry",
-  isTrustedProxy("10.1.2.3") && isTrustedProxy("::1") && !isTrustedProxy("192.168.0.1"));
+let refused: Error | null = null;
+try { parseTrustedProxies(process.env.TINA4_TRUSTED_PROXIES); } catch (e) { refused = e as Error; }
+assert("trusted proxy refuses a malformed entry and trusts nothing",
+  refused instanceof TrustedProxyConfigError && refused.message.includes("TINA4_TRUSTED_PROXIES")
+    && !isTrustedProxy("10.1.2.3") && !isTrustedProxy("::1") && !isTrustedProxy("192.168.0.1"),
+  String(refused));
 
 // --------------------------------------------------------- forwarded-for chain
 // A client can PREPEND to X-Forwarded-For; the proxy appends. So the leftmost

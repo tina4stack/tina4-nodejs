@@ -226,6 +226,50 @@ async function main() {
     skip("valkey backend", `valkey not running on ${VALKEY.host}:${VALKEY.port}`);
   }
 
+  // ── A Redis cache reconnects after its server comes back (regression) ──
+  // The shared RESP client kept its first connect promise for life, so once the
+  // server went away every later cache call failed until the process restarted.
+  // NO MOCK: a REAL relay in front of the REAL Redis is cut, then reopened on
+  // the same port.
+  if (await reachable(REDIS.host, REDIS.port)) {
+    const relayed = new Set<net.Socket>();
+    const openRelay = (port = 0): Promise<net.Server> => new Promise((resolve) => {
+      const server = net.createServer((client) => {
+        const upstream = net.connect({ host: REDIS.host, port: REDIS.port });
+        for (const s of [client, upstream]) {
+          relayed.add(s);
+          s.on("error", () => { client.destroy(); upstream.destroy(); });
+          s.on("close", () => { relayed.delete(s); client.destroy(); upstream.destroy(); });
+        }
+        client.pipe(upstream);
+        upstream.pipe(client);
+      });
+      server.listen(port, "127.0.0.1", () => resolve(server));
+    });
+    const cutRelay = async (server: net.Server): Promise<void> => {
+      const closed = new Promise((r) => server.close(r));
+      for (const s of relayed) s.destroy();
+      await closed;
+    };
+    let relay = await openRelay();
+    const relayPort = (relay.address() as net.AddressInfo).port;
+    const b = await createBackend({ backend: "redis", cacheUrl: `redis://127.0.0.1:${relayPort}/${REDIS.db}` });
+    await b.set("reconnect_k", { v: 1 }, 60);
+    const before = JSON.stringify(await b.get("reconnect_k"));
+    await cutRelay(relay);
+    const during = await b.get("reconnect_k");
+    relay = await openRelay(relayPort);
+    await b.set("reconnect_k", { v: 2 }, 60);
+    const after = JSON.stringify(await b.get("reconnect_k"));
+    assert("redis cache reconnects after its server comes back",
+      b.name() === "redis" && before === '{"v":1}' && during === undefined && after === '{"v":2}',
+      `${b.name()}: ${before} -> ${String(during)} -> ${after}`);
+    await b.delete("reconnect_k");
+    await cutRelay(relay);
+  } else {
+    skip("redis cache reconnects after its server comes back", `redis not running on ${REDIS.host}:${REDIS.port}`);
+  }
+
   if (await reachable(MEMCACHED.host, MEMCACHED.port)) {
     await roundtrip(await createBackend({ backend: "memcached", cacheUrl: `memcached://${MEMCACHED.host}:${MEMCACHED.port}` }), "memcached");
   } else {

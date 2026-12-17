@@ -49,7 +49,7 @@ tina4-nodejs/
         logger.ts        # Structured logging
         messenger.ts     # Messaging system
         queue.ts         # Queue system
-        rateLimiter.ts   # Rate limiting middleware
+        rateLimiter.ts   # Rate limiting (ADR-0049): token bucket, one coordinator, memory/Redis/Valkey stores
         service.ts       # Service layer helpers
         session.ts       # Session management
         testing.ts       # Inline testing framework (attach tests to functions)
@@ -145,7 +145,7 @@ The HTTP foundation. Handles request/response lifecycle, route matching, middlew
 - `graphql.ts` — GraphQL engine. **Hardening:** selection-set nesting is bounded by `TINA4_GRAPHQL_MAX_DEPTH` (default `50`; `<= 0` disables; exposed as the public `gql.maxDepth` field + `graphqlMaxDepth()` helper). Depth increments on every recursive entry — sub-selections, fragment spreads, AND inline fragments — so an over-deep query or a circular fragment fails with `Query exceeds maximum depth of N` instead of overflowing the stack (top-level starts at depth 1). A resolver exception is logged via `Log.error` and the detail is surfaced to the client **only** under `TINA4_DEBUG` (`isDebugMode()`); otherwise it returns a generic `Internal server error` (path preserved) so internal state never leaks.
 - `i18n.ts` — Internationalization / localization
 - `logger.ts` — Structured logging. Five first-class severity levels: `debug`(0) < `info`(1) < `warning`(2) < `error`(3) < `critical`(4). `critical` is the HIGHEST level, NOT a relabelled `error`, and renders magenta. `Log.critical()` ALWAYS emits like every other level — subject only to `TINA4_LOG_LEVEL` (which it always clears) and teed to the log file whenever a file is being written. There is NO enable toggle: the old `TINA4_LOG_CRITICAL` opt-in was retired in v3.13.39 (the env var is no longer read), so a critical log is never a silent no-op. `Log.isEnabled("critical")` is ordinary threshold logic (`4 >= configured min`). **Dev/prod-aware default file output (v3.13.39, Python master 4c6d881):** stdout is ALWAYS on. When `TINA4_LOG_OUTPUT` is unset (default), the log FILE (`logs/tina4.log`) is written ONLY in development (`TINA4_DEBUG` truthy); in production / containers (`TINA4_DEBUG` falsy) the logger is stdout-only — no file to bloat the writable layer / disk (12-factor: logs on stdout for the platform to capture). Explicit `TINA4_LOG_OUTPUT=file`/`both`, OR an explicit `TINA4_LOG_FILE` path, always forces a file (explicit wins). `readEnv()` resolves all of this into a single `fileEnabled` flag that gates the file writer. Full parity with Python master. **Format is TEXT by default (settled logger contract, 2026-08-01):** `TINA4_LOG_FORMAT=json` is the ONLY thing that selects JSON, and it applies to BOTH sinks (stdout and file). The implicit "production means JSON" switch (an unset `TINA4_DEBUG`) is DELETED — it made the same `.env` produce four different formats across the four frameworks. `TINA4_DEBUG` now decides COLOUR only: ANSI on a dev terminal, clean bytes on a production pipe. An object/array passed as the MESSAGE is still JSON-encoded INLINE inside the text line (never `[object Object]`). **`TINA4_LOG_STRICT`:** truthy makes a log-write failure THROW instead of being swallowed (default off — logging must never crash an app that did not ask for it). **Every `TINA4_LOG_*` var is read LAZILY on each call**, so a script, worker, CLI tool or test that logs without booting a server still gets the operator's configuration; `Log.configure()` remains an explicit override.
-- `rateLimiter.ts` — Rate limiting middleware
+- `rateLimiter.ts` — Rate limiting (ADR-0049): off by default, `TINA4_RATE_LIMIT=true` (240 per 60 s) or a number turns it on; a token bucket per client address, one coordinator per process, `TINA4_RATE_LIMIT_URL` memory:// or redis:// / valkey:// for a shared quota
 - `dotenv.ts` — `.env` file loading
 - `health.ts` — Health and readiness system routes (ADR-0046): `/__health` (`TINA4_HEALTH_PATH`) + `/health`, `/__ready` (`TINA4_READINESS_PATH`) + `/ready`, answered before every middleware and route match; strict path validation and exact reserved-route conflicts fail startup; monotonic uptime; `no-store`, no ETag. `isSystemPath()` is the predicate CORS and the rate limiter consult.
 - `readiness.ts` — `Readiness` check registry: `register/unregister/list/clearApplicationChecks`; all checks run together against one `TINA4_READINESS_TIMEOUT` (default 5s); an opened Database registers the framework `database` check
@@ -1139,11 +1139,13 @@ parity with tina4-python (SIGINT/SIGBREAK/SIGTERM on Windows).
 On SIGTERM, SIGINT or (Windows) SIGBREAK it: stops background tasks, sends RFC 6455 close code
 **1001 ("going away")** to every live WebSocket, closes the listeners so new
 connections get a clean refusal, waits for in-flight requests to finish (up to
-`TINA4_SHUTDOWN_TIMEOUT`), closes the database, and exits **0**.
+the drain part of `TINA4_SHUTDOWN_TIMEOUT`), runs the `onShutdown` hooks newest first,
+closes the database, and exits **0**. In the production cluster the primary drains every
+worker on one signal and exits 0.
 
 | Env var | Default | Purpose |
 | --- | --- | --- |
-| `TINA4_SHUTDOWN_TIMEOUT` | `30` | Seconds to wait for in-flight requests before force-closing them. Matches Kubernetes' default `terminationGracePeriodSeconds` and Gunicorn's `graceful_timeout`, and is the same env var and default as tina4-python / tina4-php / tina4-ruby. A non-numeric or negative value warns and falls back to 30. |
+| `TINA4_SHUTDOWN_TIMEOUT` | `30` | Total shutdown budget in seconds (ADR-0047): in-flight requests drain for `timeout - min(5, timeout/4)`, then `onShutdown` hooks (newest first, database still open), the database close and the final log line get the reserve. Same env var and default as tina4-python / tina4-php / tina4-ruby. `0`, a negative or a malformed value makes `startServer()` throw `ShutdownConfigError` naming the variable. |
 | `TINA4_DEFAULT_WEBSERVER` | unset | **Accepted and ignored in Node.** `TRUE` pins the built-in server. Node has only one server (`node:http`), so there is nothing to switch and this is a genuine no-op. It exists here so the env surface is identical across all four frameworks: in tina4-python it forces the built-in asyncio server instead of uvicorn/hypercorn/granian, and in tina4-ruby it forces WEBrick instead of Puma. Setting it must never be an error. |
 
 **SIGHUP is deliberately NOT trapped** — the default disposition terminates the

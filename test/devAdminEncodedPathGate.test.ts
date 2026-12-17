@@ -32,7 +32,6 @@ import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 process.env.TINA4_DEBUG = "true";
 process.env.TINA4_NO_BROWSER = "true";
-process.env.TINA4_RATE_LIMIT = "100000";
 process.env.TINA4_SECRET = "dev-admin-encoded-path-secret-0123456789";
 
 const SCRATCH_DIR = mkdtempSync(join(tmpdir(), "tina4-dev-encoded-path-"));

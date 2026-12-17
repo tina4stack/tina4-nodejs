@@ -34,11 +34,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { exitOnceDrained } from "../packages/core/src/server.ts";
 
-// Lean boot: no banner, no browser, no AI port, no rate-limit interference.
+// Lean boot: no banner, no browser, no AI port.
 process.env.TINA4_SUPPRESS = "true";
 process.env.TINA4_NO_BROWSER = "true";
 process.env.TINA4_NO_AI_PORT = "true";
-process.env.TINA4_RATE_LIMIT = "100000";
 
 const { startServer, loopbackBindHosts } = await import("../packages/core/src/index.ts");
 
