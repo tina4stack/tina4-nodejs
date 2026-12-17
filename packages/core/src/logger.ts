@@ -361,18 +361,25 @@ const OWN_FRAMES = new Set<string>([
 ]);
 const ANON_NAMES = new Set<string>(["", "anonymous", "<anonymous>"]);
 
-function resolveCallerName(): string | undefined {
+// The logger's own frames are always skipped. `levelsBack` then skips that many
+// ADDITIONAL application frames above the direct caller, so a logging wrapper can
+// pass levelsBack = 1 and have the log name its own caller instead of the wrapper.
+// Walking past the top of the stack yields undefined, never a throw. Default 0 is
+// the original behaviour.
+function resolveCallerName(levelsBack = 0): string | undefined {
   try {
     const stack = new Error().stack;
     if (!stack) return undefined;
     const lines = stack.split("\n");
-    for (let i = 1; i < lines.length && i < 32; i++) {
+    let skip = levelsBack > 0 ? levelsBack : 0;
+    for (let i = 1; i < lines.length && i < 32 + skip; i++) {
       const m = lines[i].match(/^\s+at\s+(?:async\s+)?([^\s(]+)\s*\(/);
       if (!m) continue;
       const name = m[1];
       const bare = name.includes(".") ? name.split(".").pop()! : name;
       if (OWN_FRAMES.has(name) || OWN_FRAMES.has(bare)) continue;
       if (ANON_NAMES.has(bare)) continue;
+      if (skip > 0) { skip--; continue; }
       return bare;
     }
     return undefined;
@@ -954,36 +961,37 @@ export class Log {
 
   // ── event methods (Decision 23) ──────────────────────────────────────
 
-  static debug(message: unknown, context?: unknown): void {
-    Log.emit("DEBUG", message, context);
+  static debug(message: unknown, context?: unknown, levelsBack = 0): void {
+    Log.emit("DEBUG", message, context, levelsBack);
   }
 
-  static info(message: unknown, context?: unknown): void {
-    Log.emit("INFO", message, context);
+  static info(message: unknown, context?: unknown, levelsBack = 0): void {
+    Log.emit("INFO", message, context, levelsBack);
   }
 
-  static warning(message: unknown, context?: unknown): void {
-    Log.emit("WARNING", message, context);
+  static warning(message: unknown, context?: unknown, levelsBack = 0): void {
+    Log.emit("WARNING", message, context, levelsBack);
   }
 
-  static error(message: unknown, context?: unknown): void {
-    Log.emit("ERROR", message, context);
+  static error(message: unknown, context?: unknown, levelsBack = 0): void {
+    Log.emit("ERROR", message, context, levelsBack);
   }
 
   /** Highest severity. Always emits, subject only to the configured
-   * threshold — there is no separate enable toggle. */
-  static critical(message: unknown, context?: unknown): void {
-    Log.emit("CRITICAL", message, context);
+   * threshold — there is no separate enable toggle. `levelsBack` skips extra
+   * caller frames, as on every event method. */
+  static critical(message: unknown, context?: unknown, levelsBack = 0): void {
+    Log.emit("CRITICAL", message, context, levelsBack);
   }
 
-  private static emit(level: EventLevel, rawMessage: unknown, rawContext: unknown): void {
+  private static emit(level: EventLevel, rawMessage: unknown, rawContext: unknown, levelsBack = 0): void {
     const s = ensureSnapshot();
     const consoleOk = s.stdoutEnabled && LEVELS[level] >= LEVELS[s.level];
     const fileOk = s.fileEnabled && LEVELS[level] >= LEVELS[s.fileLevel];
     if (!consoleOk && !fileOk) return;
 
     const requestId = Log.getRequestId();
-    const callerName = s.callerCapture ? resolveCallerName() : undefined;
+    const callerName = s.callerCapture ? resolveCallerName(levelsBack) : undefined;
     const event = buildEvent(level, rawMessage, requestId, callerName, rawContext);
 
     if (consoleOk) {

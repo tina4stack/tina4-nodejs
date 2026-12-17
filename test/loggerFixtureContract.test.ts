@@ -650,6 +650,52 @@ console.log("=== Structured logger contract (feature 2) ===\n");
 
 {
   cleanEnv();
+  const dir = freshDir("f13");
+  process.env.TINA4_LOG_DIR = dir;
+  process.env.TINA4_LOG_OUTPUT = "file";
+  process.env.TINA4_LOG_FORMAT = "json";
+  process.env.TINA4_LOG_FUNC = "true";
+  Log.reset();
+  // A logging wrapper that stamps its OWN caller, not itself (levelsBack = 1).
+  function logViaWrapper(message: string) {
+    Log.info(message, undefined, 1);
+  }
+  function wrapperCaller() {
+    logViaWrapper("through a wrapper");
+  }
+  wrapperCaller();
+  const entry = JSON.parse(readLine(join(dir, "tina4.log"))) as Record<string, unknown>;
+  assert(
+    "caller depth override names the wrappers caller",
+    entry.function === "wrapperCaller" && entry.function !== "logViaWrapper",
+    JSON.stringify(entry),
+  );
+  Log.reset();
+}
+
+{
+  cleanEnv();
+  const dir = freshDir("f14");
+  process.env.TINA4_LOG_DIR = dir;
+  process.env.TINA4_LOG_OUTPUT = "file";
+  process.env.TINA4_LOG_FORMAT = "json";
+  process.env.TINA4_LOG_FUNC = "true";
+  Log.reset();
+  function logOffTheTop() {
+    Log.info("off the top", undefined, 999); // more frames than exist
+  }
+  logOffTheTop(); // must not throw
+  const entry = JSON.parse(readLine(join(dir, "tina4.log"))) as Record<string, unknown>;
+  assert(
+    "caller depth beyond the stack omits the function",
+    entry.message === "off the top" && !("function" in entry),
+    JSON.stringify(entry),
+  );
+  Log.reset();
+}
+
+{
+  cleanEnv();
   const dir = freshDir("f04");
   process.env.TINA4_LOG_DIR = dir;
   process.env.TINA4_LOG_OUTPUT = "file";
