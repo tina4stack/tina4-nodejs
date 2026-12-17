@@ -351,6 +351,30 @@ async function runLive(engine: string, cfg: EngineConfig, graph: GraphAdapter): 
     );
   }
 
+  // graph-update-node-adds-several-new-keys
+  {
+    // Ultipa 6.3 refused a SET of two or more keys a node lacks when the same
+    // statement returned properties(n) ("write conflict"); the update must land.
+    await clean();
+    const a = await graph.addNode(LABEL, { name: "Grace" });
+    let out: GraphNode | null = null;
+    let detail = "";
+    try {
+      out = await graph.updateNode(a!.id, { city: "New York", born: 1906, navy: true });
+    } catch (err) {
+      detail = `threw: ${(err as Error).message}`;
+    }
+    const got = (await graph.getNode(a!.id))?.properties ?? {};
+    const all = (p: Record<string, unknown>) =>
+      p.name === "Grace" && p.city === "New York" && Number(p.born) === 1906 && p.navy === true;
+    ok(
+      `${tag}graph-update-node-new-keys: updateNode adds three new keys at once, verified by re-read`,
+      out !== null && all(out.properties) && all(got),
+      detail || JSON.stringify({ out: out?.toDict(), got }),
+    );
+    await graph.deleteNode(a!.id);
+  }
+
   // graph-neighbors
   {
     await clean();
