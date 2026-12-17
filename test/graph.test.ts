@@ -369,7 +369,7 @@ async function runLive(engine: string, cfg: EngineConfig, graph: GraphAdapter): 
       p.name === "Grace" && p.city === "New York" && Number(p.born) === 1906 && p.navy === true;
     ok(
       `${tag}graph-update-node-new-keys: updateNode adds three new keys at once, verified by re-read`,
-      out !== null && all(out.properties) && all(got),
+      out !== null && out.id === a!.id && all(out.properties) && all(got),
       detail || JSON.stringify({ out: out?.toDict(), got }),
     );
     await graph.deleteNode(a!.id);
