@@ -212,7 +212,9 @@ export function buildQuery(
   // limit/offset/page (not just using them locally) lets the caller build the
   // REST envelope from the values the SQL actually used, instead of recomputing
   // the same arithmetic a second time from the raw, unclamped query params.
-  const limit = Math.min(options.limit ?? DEFAULT_ROW_CAP, DEFAULT_ROW_CAP);
+  // Point 06 (PAGE-DEC-02): lower-bound the per-page size to 1 as well, so a
+  // direct ?limit=0 can never produce a degenerate zero-limit page.
+  const limit = Math.max(1, Math.min(options.limit ?? DEFAULT_ROW_CAP, DEFAULT_ROW_CAP));
   const page = Math.max(options.page ?? 1, 1);
   const offset = (page - 1) * limit;
 
@@ -289,7 +291,10 @@ export function parseQueryString(query: Record<string, string>): QueryOptions {
   // Allow ?offset= as an alternative to ?page= (offset-based pagination)
   if (query.offset !== undefined) {
     const offset = parseInt(query.offset, 10);
-    const limit = options.limit ?? 100;
+    // Point 06 (PAGE-DEC-02): lower-bound the divisor to 1 so a ?limit=0 here
+    // cannot divide by zero (NaN page); a negative ?offset= floors to page <= 0,
+    // which buildQuery then clamps back to page 1 (offset 0).
+    const limit = Math.max(1, options.limit ?? 100);
     // Convert offset → page so the rest of the pipeline stays unchanged
     options.page = Math.floor(offset / limit) + 1;
   }

@@ -225,6 +225,68 @@ async function runCases(engine: "sqlite" | "postgres"): Promise<void> {
       `got per_page=${JSON.stringify(body?.per_page)}`,
     );
   }
+
+  // negative_offset_clamps_to_zero (point 06 / PAGE-DEC-02): a direct ?offset=-5
+  // is clamped to 0 before it reaches SQL - never a negative OFFSET to the driver.
+  for (const badOffset of ["-5", "-100"]) {
+    const { statusCode, body } = await invokeHandler(listHandler, {
+      query: { offset: badOffset, limit: "10" },
+    });
+    assert(
+      `[${engine}] negative_offset_clamps_to_zero: offset=${badOffset} must not error`,
+      statusCode === 200,
+      `got ${statusCode}: ${JSON.stringify(body)}`,
+    );
+    assert(
+      `[${engine}] negative_offset_clamps_to_zero: offset=${badOffset} -> envelope offset 0`,
+      body?.offset === 0,
+      `got offset=${JSON.stringify(body?.offset)}`,
+    );
+    assert(
+      `[${engine}] negative_offset_clamps_to_zero: offset=${badOffset} -> envelope page 1`,
+      body?.page === 1,
+      `got page=${JSON.stringify(body?.page)}`,
+    );
+    assert(
+      `[${engine}] negative_offset_clamps_to_zero: offset=${badOffset} -> all 5 rows`,
+      Array.isArray(body?.records) && body.records.length === 5,
+      `got ${JSON.stringify(body?.records?.length)}`,
+    );
+  }
+
+  // zero_or_negative_limit_clamps_to_one (point 06 / PAGE-DEC-02): a direct
+  // ?limit=0 (or negative) is clamped to 1 - a sane one-row page, never a
+  // degenerate zero-limit read.
+  for (const badLimit of ["0", "-5"]) {
+    const { statusCode, body } = await invokeHandler(listHandler, {
+      query: { limit: badLimit },
+    });
+    assert(
+      `[${engine}] zero_or_negative_limit_clamps_to_one: limit=${badLimit} must not error`,
+      statusCode === 200,
+      `got ${statusCode}: ${JSON.stringify(body)}`,
+    );
+    assert(
+      `[${engine}] zero_or_negative_limit_clamps_to_one: limit=${badLimit} -> envelope limit 1`,
+      body?.limit === 1,
+      `got limit=${JSON.stringify(body?.limit)}`,
+    );
+    assert(
+      `[${engine}] zero_or_negative_limit_clamps_to_one: limit=${badLimit} -> envelope per_page 1`,
+      body?.per_page === 1,
+      `got per_page=${JSON.stringify(body?.per_page)}`,
+    );
+    assert(
+      `[${engine}] zero_or_negative_limit_clamps_to_one: limit=${badLimit} -> 1 row`,
+      Array.isArray(body?.records) && body.records.length === 1,
+      `got ${JSON.stringify(body?.records?.length)}`,
+    );
+    assert(
+      `[${engine}] zero_or_negative_limit_clamps_to_one: limit=${badLimit} -> total stays 5`,
+      body?.total === 5,
+      `got total=${JSON.stringify(body?.total)}`,
+    );
+  }
 }
 
 async function main(): Promise<void> {
