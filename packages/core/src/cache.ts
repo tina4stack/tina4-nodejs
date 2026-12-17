@@ -1934,9 +1934,10 @@ export function responseCache(config?: ResponseCacheConfig): Middleware {
     if (cached) {
       // Cache HIT — serve from the (possibly distributed) backend.
       res.header("X-Cache", "HIT");
-      // X-Cache-TTL advertises the configured cache lifetime in seconds
-      // (parity with Python/PHP/Ruby, which set it alongside X-Cache).
-      res.header("X-Cache-TTL", String(ttl));
+      // X-Cache-TTL on a HIT is the seconds the entry has left (cache_contract
+      // x-cache-ttl-reports-the-entry-lifetime, Python's rule in all four).
+      const left = typeof cached.expiresAt === "number" ? Math.round((cached.expiresAt - Date.now()) / 1000) : ttl;
+      res.header("X-Cache-TTL", String(Math.max(0, left)));
       res.header("Content-Type", cached.contentType);
       res(cached.body, cached.statusCode, cached.contentType);
       return;
@@ -1945,6 +1946,7 @@ export function responseCache(config?: ResponseCacheConfig): Middleware {
     // Cache MISS — intercept the response to capture and store it.
     const originalEnd = res.raw.end.bind(res.raw);
     let captured = false;
+    let storedFor: number | null = null;
 
     res.raw.end = function (chunk?: any, ...args: any[]) {
       const vary = varyFields(res.raw.getHeader("Vary"));
@@ -1953,6 +1955,7 @@ export function responseCache(config?: ResponseCacheConfig): Middleware {
       if (!captured && storeTtl > 0 && allowedCodes.has(res.raw.statusCode)
           && mayStore(req as any, vary, res.raw.getHeader("Cache-Control"), res.raw.getHeader("Set-Cookie"))) {
         captured = true;
+        storedFor = storeTtl;
         const body = typeof chunk === "string" ? chunk : chunk?.toString() ?? "";
         const contentType = String(res.raw.getHeader("Content-Type") ?? "application/octet-stream");
         const varyValues: Record<string, string | undefined> = {};
@@ -1972,8 +1975,13 @@ export function responseCache(config?: ResponseCacheConfig): Middleware {
         } as CacheEntry, storeTtl).catch(() => { /* best effort */ });
       }
 
-      res.header("X-Cache", "MISS");
-      res.header("X-Cache-TTL", String(ttl));
+      // MISS only when the response was stored, with the lifetime it was stored
+      // for: the TTL cut to the response's own freshness (RFC 9111 s4.2.1). A
+      // response the cache did not store carries neither header.
+      if (storedFor !== null) {
+        res.header("X-Cache", "MISS");
+        res.header("X-Cache-TTL", String(storedFor));
+      }
       return originalEnd(chunk, ...args);
     } as any;
 

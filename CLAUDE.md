@@ -1212,7 +1212,9 @@ The cache never keeps an entry longer than the response's own freshness lifetime
 `s-maxage`, then `max-age`, then `Expires`), and does not store a response that is stale on arrival
 (`max-age=0`, `s-maxage=0`, `Expires: 0` or any invalid `Expires`), whatever `public` or `must-revalidate` says.
 A response to a request carrying `Authorization` is still stored only with `public`, `s-maxage` or
-`must-revalidate` (ADR-0020).
+`must-revalidate` (ADR-0020). `X-Cache: MISS` is sent only when the response was stored, with
+`X-Cache-TTL` the lifetime it was stored for; a HIT sends the seconds the entry has left; a response
+the cache does not store carries neither header.
 
 ```typescript
 import {

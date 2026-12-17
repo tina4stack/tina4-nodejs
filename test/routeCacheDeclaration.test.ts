@@ -54,7 +54,9 @@ async function check(label: string, fn: () => Promise<boolean | string>) {
 
 const here = dirname(fileURLToPath(import.meta.url));
 const FIXTURE = JSON.parse(readFileSync(join(here, "fixtures", "cache_contract.json"), "utf-8"));
-const VALUES = FIXTURE.route_cache_declaration as { declared_ttl: number; default_ttl: number; response_max_age: number };
+const VALUES = FIXTURE.route_cache_declaration as {
+  declared_ttl: number; default_ttl: number; response_max_age: number; hit_wait_seconds: number;
+};
 
 const ENV_KEYS = ["TINA4_SECRET", "TINA4_CACHE_BACKEND", "TINA4_CACHE_TTL", "TINA4_SESSION_BACKEND", "TINA4_SESSION_PATH"] as const;
 const savedEnv = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
@@ -100,6 +102,11 @@ async function main() {
   defaultRouter.get("/route-cache/form", async (_req: Tina4Request, res: Tina4Response) =>
     res.html(String(new Frond().renderString("{{ form_token_value() }}", {})))).cache(ttl);
   defaultRouter.get("/route-cache/plain", json("plain"));
+  defaultRouter.get("/route-cache/ttl-clock", json("ttl-clock")).cache(ttl);
+  defaultRouter.get("/route-cache/miss-lifetime", async (_req: Tina4Request, res: Tina4Response) => {
+    res.header("Cache-Control", `max-age=${VALUES.response_max_age}`);
+    return res.json({ calls: count("miss-lifetime") });
+  }).cache(ttl);
 
   const port = await freePort();
   mkdirSync(join(tmpDir, "src", "routes"), { recursive: true });
@@ -176,6 +183,35 @@ async function main() {
       const second = await get("/route-cache/plain");
       return (second.headers.get("x-cache") === null && callsOf(second.body) === callsOf(first.body) + 1)
         || `x-cache=${second.headers.get("x-cache")} calls=${first.body},${second.body}`;
+    });
+
+    console.log("-- x-cache-ttl-reports-the-entry-lifetime --");
+
+    await check("a miss reports the lifetime the entry was stored with", async () => {
+      const miss = await get("/route-cache/miss-lifetime");
+      return (miss.headers.get("x-cache") === "MISS" && miss.headers.get("x-cache-ttl") === String(VALUES.response_max_age))
+        || `x-cache=${miss.headers.get("x-cache")} ttl=${miss.headers.get("x-cache-ttl")}`;
+    });
+
+    await check("a hit reports the seconds the entry has left", async () => {
+      const miss = await get("/route-cache/ttl-clock");
+      await new Promise((resolve) => setTimeout(resolve, VALUES.hit_wait_seconds * 1000));
+      const hit = await get("/route-cache/ttl-clock");
+      const left = ttlOf(hit.headers);
+      const expected = VALUES.declared_ttl - VALUES.hit_wait_seconds;
+      return (miss.headers.get("x-cache") === "MISS" && miss.headers.get("x-cache-ttl") === String(VALUES.declared_ttl)
+        && hit.headers.get("x-cache") === "HIT" && left >= expected - 1 && left <= expected && callsOf(hit.body) === 1)
+        || `x-cache=${miss.headers.get("x-cache")},${hit.headers.get("x-cache")} ttl=${miss.headers.get("x-cache-ttl")},${hit.headers.get("x-cache-ttl")} calls=${hit.body}`;
+    });
+
+    await check("a response the cache does not store carries no x cache header", async () => {
+      for (let i = 0; i < 2; i++) {
+        const reply = await get("/route-cache/no-store");
+        if (reply.headers.get("x-cache") !== null || reply.headers.get("x-cache-ttl") !== null) {
+          return `x-cache=${reply.headers.get("x-cache")} ttl=${reply.headers.get("x-cache-ttl")}`;
+        }
+      }
+      return true;
     });
   } finally {
     server.close();

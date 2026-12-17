@@ -11,6 +11,7 @@ https://tina4.com/nodejs/36-releases
 ### `.cache()` really caches
 
 - `.cache()` on a route set a flag nothing read, so the route was never cached unless `responseCache` was also listed as middleware. Now `.cache()` puts the route behind the response cache with no middleware listed, for every route the ref holds (`any()` and group routes included). `.cache(ttl)` takes an optional TTL in seconds; with none it is `TINA4_CACHE_TTL` (default 60). It is the same `responseCache` with the same rules (no-store, RFC 9111 freshness, per-credential entries, never a page with a cookie-bound form token). A route that also lists `responseCache` runs it once.
+- X-Cache-TTL now reports the lifetime a stored response was cached for on a MISS and the seconds left on a HIT (it was the configured TTL); a response the cache does not store carries no X-Cache headers.
 - Upgrading: a route marked `.cache()` that relied on the declaration doing nothing will now serve cached responses for its TTL. Remove `.cache()` from any route whose GET response must be fresh on every request.
 
 ### Breaking: rate limiting settled (ADR-0049)
