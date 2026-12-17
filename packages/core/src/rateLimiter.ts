@@ -26,6 +26,7 @@ import { Log } from "./logger.js";
 import { RespClient, type RespReply } from "./cache.js";
 import { SecurityHeadersMiddleware, applyCorsForRefusal } from "./middleware.js";
 import { resolveClientIp, trustedProxyNetworks } from "./trustedProxy.js";
+import { Readiness } from "./readiness.js";
 import {
   RateLimitConfigError, currentRateLimitPolicy, effectiveRateLimitWorkers, isRateLimitProbe, parseRateLimitPolicy,
   parseRateLimitUrl, redactRateLimitUrl, setLoadedRateLimitPolicy, validateRateLimitTopology,
@@ -329,6 +330,12 @@ export async function loadRateLimitPolicy(): Promise<RateLimitPolicy> {
   if (policy.enabled) await pingProvider(coordinator, policy);
   replaceCoordinator(coordinator);
   setLoadedRateLimitPolicy(policy);
+  if (policy.enabled && parseRateLimitUrl(policy.url).scheme !== "memory") {
+    // A shared provider is an ACTIVATED dependency, so it gates readiness
+    // (ADR-0046 decision D). The check reads the degraded flag only: no
+    // network call, so it can never be the slow part of a probe.
+    Readiness._registerFramework("rate_limit", rateLimitReadinessCheck);
+  }
   if (policy.off) {
     logOnce("off", "warning", `TINA4_RATE_LIMIT=${process.env.TINA4_RATE_LIMIT ?? ""}: rate limiting disabled.`);
   } else if (policy.enabled) {
@@ -348,6 +355,11 @@ export function rateLimitCoordinator(): RateLimitCoordinator {
 /** True while the shared provider is unreachable (a readiness signal). */
 export function isRateLimitDegraded(): boolean {
   return coordinatorInstance !== null && coordinatorInstance.degraded;
+}
+
+/** The framework `rate_limit` readiness check: ready unless degraded. */
+function rateLimitReadinessCheck(): boolean {
+  return !isRateLimitDegraded();
 }
 
 /** Forget the loaded policy, its buckets and the logged-once ledger (for tests). */

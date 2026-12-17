@@ -23,6 +23,9 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  *   TEST_PG_URL          the lab PostgreSQL, for the pg* modes
  *   TEST_DEAD_URL        a PostgreSQL URL the parent test controls (a real TCP
  *                        relay it can cut or blackhole after boot)
+ *
+ * GET /slow answers "drained" after 6 seconds: the in-flight request a graceful
+ * shutdown must let finish (readiness-during-shutdown).
  */
 import { appendFileSync } from "node:fs";
 import { join } from "node:path";
@@ -51,6 +54,11 @@ get("/register-more", (_req: any, res: any) => {
     router.addRoute({ method: "GET", pattern: `/late/${n}`, handler: (_q: any, r: any) => r.text(`late ${n}`) });
   }
   return res.text("registered");
+});
+
+get("/slow", async (_req: any, res: any) => {
+  await new Promise((r) => setTimeout(r, 6000));
+  return res.text("drained");
 });
 
 // A CMS-style catch-all: it must never answer a system path.

@@ -23,7 +23,9 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  * real TCP endpoint that accepts and never answers - which is exactly what a
  * blackholed database is. The relay sits between the app and the real
  * PostgreSQL, so the app opens a genuine connection before the test takes the
- * network away from it.
+ * network away from it. The rate-limit check runs against the REAL lab Redis
+ * (TINA4_TEST_REDIS_URL) behind the same kind of relay, and the drain case
+ * sends the real graceful-shutdown signal to the child.
  *
  * Run with: npx tsx test/healthContract.test.ts
  */
@@ -33,7 +35,9 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { TSX_CLI, killProcessTree } from "./_portableSpawn.ts";
+import { randomBytes } from "node:crypto";
+import { TSX_CLI, TSX_LOADER_URL, killProcessTree } from "./_portableSpawn.ts";
+import { spawnBreakable } from "./_ctrlBreak.ts";
 import { freePort } from "./freePort.ts";
 import {
   resolveSystemPaths, resolveReadinessTimeout, SystemRouteError, Readiness,
@@ -46,6 +50,7 @@ const APP = join(REPO, "test", "_healthContractApp.ts");
 const FIXTURE = JSON.parse(readFileSync(join(import.meta.dirname, "fixtures", "health_contract.json"), "utf8"));
 const PACKAGE_VERSION: string = JSON.parse(readFileSync(join(REPO, "package.json"), "utf8")).version;
 const PG_URL = process.env.TINA4_TEST_PG_URL ?? "";
+const REDIS_URL = process.env.TINA4_TEST_REDIS_URL ?? "";
 const SCRATCH = mkdtempSync(join(tmpdir(), "tina4-health-contract-"));
 
 let pass = 0;
@@ -62,15 +67,18 @@ function assert(name: string, condition: boolean, detail = ""): void {
 }
 
 const requireServices = /^(1|true|yes|on)$/i.test(process.env.TINA4_REQUIRE_SERVICES ?? "");
-function needsPostgres(name: string): boolean {
-  if (PG_URL) return true;
+function needsService(name: string, service: string, url: string, variable: string): boolean {
+  if (url) return true;
   if (requireServices) {
-    console.log(`  \x1b[31mFAIL\x1b[0m ${name} [needs:postgres] TINA4_TEST_PG_URL is not set under TINA4_REQUIRE_SERVICES`);
+    console.log(`  \x1b[31mFAIL\x1b[0m ${name} [needs:${service}] ${variable} is not set under TINA4_REQUIRE_SERVICES`);
     fail++;
   } else {
-    console.log(`  \x1b[33mSKIP\x1b[0m ${name} [needs:postgres] TINA4_TEST_PG_URL is not set`);
+    console.log(`  \x1b[33mSKIP\x1b[0m ${name} [needs:${service}] ${variable} is not set`);
   }
   return false;
+}
+function needsPostgres(name: string): boolean {
+  return needsService(name, "postgres", PG_URL, "TINA4_TEST_PG_URL");
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -716,6 +724,202 @@ for (const [variant, takeAway] of [["connect", "blackhole"], ["statement", "sile
           && after.ms < 3500 && relay.open() === 0 && health.status === 200,
         `before=${before.status} after=${after.status} ${Math.round(after.ms)}ms ${after.raw} sockets still open=${relay.open()} `
           + `of ${JSON.stringify(relay.sockets)} health=${health.status}`);
+    });
+  } finally {
+    relay.close();
+  }
+}
+
+// ── readiness-during-shutdown ────────────────────────────────────────────────
+console.log("\n--- readiness-during-shutdown ---");
+
+/**
+ * One raw keep-alive HTTP/1.1 connection: the test owns every byte on it, so
+ * it can hold a request half-sent across the shutdown signal.
+ */
+class KeepAlive {
+  private buffer = Buffer.alloc(0);
+  private readonly replies: Reply[] = [];
+  closed = false;
+
+  private constructor(private readonly socket: net.Socket) {
+    socket.on("data", (chunk) => { this.buffer = Buffer.concat([this.buffer, chunk]); this.parse(); });
+    socket.on("close", () => { this.closed = true; });
+    socket.on("error", () => { /* reported as closed */ });
+  }
+
+  static open(port: number): Promise<KeepAlive> {
+    return new Promise((resolve, reject) => {
+      const socket = net.connect(port, "127.0.0.1", () => resolve(new KeepAlive(socket)));
+      socket.once("error", reject);
+    });
+  }
+
+  write(text: string): void { this.socket.write(text); }
+
+  get(path: string): void { this.write(`GET ${path} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n`); }
+
+  /** The next whole response, or null once the server closed the connection or the time ran out. */
+  async next(timeoutMs = 15_000): Promise<Reply | null> {
+    const deadline = Date.now() + timeoutMs;
+    while (this.replies.length === 0 && !this.closed && Date.now() < deadline) await sleep(20);
+    return this.replies.shift() ?? null;
+  }
+
+  close(): void { this.socket.destroy(); }
+
+  private parse(): void {
+    for (;;) {
+      const head = this.buffer.indexOf("\r\n\r\n");
+      if (head === -1) return;
+      const lines = this.buffer.toString("latin1", 0, head).split("\r\n");
+      const headers: http.IncomingHttpHeaders = {};
+      for (const line of lines.slice(1)) {
+        const colon = line.indexOf(":");
+        headers[line.slice(0, colon).trim().toLowerCase()] = line.slice(colon + 1).trim();
+      }
+      // Every probe answer carries Content-Length; a chunked one would stall here and fail the case.
+      const end = head + 4 + Number(headers["content-length"] ?? 0);
+      if (this.buffer.length < end) return;
+      this.replies.push({ status: Number(lines[0].split(" ")[1]), headers, body: this.buffer.toString("utf8", head + 4, end) });
+      this.buffer = this.buffer.subarray(end);
+    }
+  }
+}
+
+interface Drainable { port: number; log: () => string; signal: () => Promise<void>; exit: (ms: number) => Promise<number | null>; stop: () => void }
+
+/**
+ * Boot the app as ONE process (`node --import <tsx loader>`, never the tsx CLI
+ * wrapper, which relays signals itself - see gracefulShutdown.test.ts) so the
+ * graceful-shutdown signal reaches the server and the exit code is its own:
+ * SIGTERM to its process group on POSIX, a real CTRL_BREAK_EVENT to its own
+ * console group on Windows (SIGBREAK runs the same drain; test/_ctrlBreak.ts).
+ */
+async function serveDrainable(env: Record<string, string>): Promise<Drainable> {
+  const dir = project();
+  const port = await freePort();
+  const logPath = join(dir, "server.log");
+  const log = (): string => { try { return readFileSync(logPath, "utf8"); } catch { return ""; } };
+  const argv = ["--import", TSX_LOADER_URL, APP];
+  let running: Omit<Drainable, "port" | "log">;
+  let exited: () => boolean;
+  if (process.platform === "win32") {
+    const child = await spawnBreakable([process.execPath, ...argv], { cwd: dir, logPath, env: childEnv(port, env) });
+    exited = () => child.exited();
+    running = {
+      signal: async () => { await child.sendBreak(); },
+      exit: (ms) => Promise.race([child.exit, sleep(ms).then(() => null)]),
+      stop: () => child.kill(),
+    };
+  } else {
+    const fd = openSync(logPath, "w");
+    const child = spawn(process.execPath, argv, { cwd: dir, detached: true, stdio: ["ignore", fd, fd], env: childEnv(port, env) });
+    closeSync(fd);
+    const exit = new Promise<number | null>((r) => child.once("exit", (code) => r(code)));
+    exited = () => child.exitCode !== null || child.signalCode !== null;
+    running = {
+      signal: async () => { process.kill(-child.pid!, "SIGTERM"); },
+      exit: (ms) => Promise.race([exit, sleep(ms).then(() => null)]),
+      stop: () => { if (!exited()) { try { killProcessTree(child.pid!); } catch { /* already gone */ } } },
+    };
+  }
+  const deadline = Date.now() + 120_000;
+  while (Date.now() < deadline && !exited()) {
+    if (log().includes("health-contract-app: serving")) return { port, log, ...running };
+    await sleep(100);
+  }
+  running.stop();
+  throw new Error(`the app never came up:\n${log().slice(-3000)}`);
+}
+
+{
+  // ADR-0047 x ADR-0046: the moment a graceful shutdown starts, readiness
+  // answers 503 (its checks not run) while an in-flight request still drains;
+  // liveness stays 200. The listener stops accepting at QUIESCING, and Node's
+  // quiesce also closes every keep-alive connection that is IDLE at that
+  // moment (server.closeIdleConnections(), or close() would wait on it for the
+  // whole budget). So a probe can see this 503 only on a connection that was
+  // carrying a request when the signal landed: here the probe's request line
+  // is already on the wire and its headers are not, exactly a load balancer
+  // probe caught mid-send. The idle pooled connection is the other branch the
+  // fixture names: it is closed, which withdraws traffic just the same.
+  const name = "readiness is not ready while shutdown drains";
+  const app = await serveDrainable({ TEST_READY_MODES: "pass", TINA4_SHUTDOWN_TIMEOUT: "20" });
+  const probe = await KeepAlive.open(app.port);
+  const idle = await KeepAlive.open(app.port);
+  try {
+    probe.get("/__ready");
+    const first = await probe.next();
+    idle.get("/health");
+    const idleFirst = await idle.next();
+
+    let slowDone = false;
+    const slow = request(app.port, "GET", "/slow", {}, 30_000)
+      .catch((err: Error): Reply => ({ status: 0, headers: {}, body: err.message }))
+      .finally(() => { slowDone = true; });
+    await sleep(800); // the slow request is now in flight
+    probe.write("GET /__ready HTTP/1.1\r\n");
+    await sleep(300); // the request line has arrived: this connection is not idle
+    await app.signal();
+    await sleep(800); // the signal has been handled; the slow request still drains
+    const drainingAtProbe = !slowDone;
+    probe.write("Host: 127.0.0.1\r\n\r\n");
+    const during = await probe.next();
+    const duringBody = during ? json(during) : null;
+    probe.get("/health");
+    const live = await probe.next();
+    const drainingAfterProbe = !slowDone;
+    const answer = await slow;
+    const code = await app.exit(30_000);
+    assert(name,
+      first?.status === 200 && json(first)?.checks?.alpha?.status === "ok"
+        && during?.status === 503
+        && JSON.stringify(Object.keys(duringBody ?? {})) === JSON.stringify(FIXTURE.readiness_body.keys)
+        && duringBody.status === "error" && JSON.stringify(duringBody.checks) === "{}"
+        && live?.status === 200 && json(live)?.status === "ok"
+        && drainingAtProbe && drainingAfterProbe
+        && answer.status === 200 && answer.body === "drained" && code === 0,
+      `first=${first?.status} ${first?.body} during=${during?.status} ${during?.body} health=${live?.status} ${live?.body} `
+        + `in flight at probe=${drainingAtProbe}/${drainingAfterProbe} slow=${answer.status} ${answer.body} exit=${code}\n${app.log().slice(-1500)}`);
+    assert("an idle keep-alive connection is closed when shutdown starts",
+      idleFirst?.status === 200 && idle.closed, `first=${idleFirst?.status} closed=${idle.closed}`);
+  } finally {
+    probe.close();
+    idle.close();
+    app.stop();
+  }
+}
+
+// ── readiness-rate-limit ─────────────────────────────────────────────────────
+console.log("\n--- readiness-rate-limit ---");
+if (needsService("a degraded rate limit provider is not ready", "redis", REDIS_URL, "TINA4_TEST_REDIS_URL")) {
+  // ADR-0046 decision D x ADR-0049: a shared rate-limit provider is an
+  // activated dependency. While it is unreachable the limiter fails open and
+  // reports degraded, and readiness withdraws the instance. The outage is
+  // REAL: the lab Redis sits behind a TCP relay, and the relay is cut. The
+  // check reads the flag only, so the probe answers at once.
+  const name = "a degraded rate limit provider is not ready";
+  const redis = new URL(REDIS_URL);
+  const relay = new Relay(redis.hostname === "localhost" ? "127.0.0.1" : redis.hostname, Number(redis.port || 6379));
+  await relay.start();
+  const limiterUrl = `${relay.url(REDIS_URL)}?prefix=t46-${randomBytes(4).toString("hex")}`;
+  try {
+    await withApp({ TINA4_RATE_LIMIT: "1000", TINA4_RATE_WINDOW: "60", TINA4_RATE_LIMIT_URL: limiterUrl }, async ({ port }) => {
+      const before = await ready(port);
+      const page = await request(port, "GET", "/a-page");
+      relay.cut();
+      await sleep(200);
+      const failOpen = await request(port, "GET", "/a-page");
+      const after = await ready(port);
+      const health = await request(port, "GET", "/health");
+      assert(name,
+        before.status === 200 && before.body?.checks?.rate_limit?.status === "ok" && page.status === 200
+          && failOpen.status === 200
+          && after.status === 503 && after.body?.checks?.rate_limit?.status === "error" && after.ms < 1000
+          && !after.raw.includes(String(relay.port)) && health.status === 200,
+        `before=${before.status} ${before.raw} page=${page.status} fail-open=${failOpen.status} `
+          + `after=${after.status} ${Math.round(after.ms)}ms ${after.raw} health=${health.status}`);
     });
   } finally {
     relay.close();

@@ -27,6 +27,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 import type { Tina4Request, Tina4Response, RouteDefinition } from "./types.js";
 import { isDebugMode } from "./errorOverlay.js";
 import { Readiness } from "./readiness.js";
+import { isShuttingDown } from "./shutdown.js";
 import { rtrimSlashes } from "./slashTrim.js";
 
 export const HEALTH_DEFAULT = "/__health";
@@ -224,9 +225,19 @@ export function livenessBody(system: SystemRoutes, version: string): Record<stri
   return body;
 }
 
-/** `{status, uptime, framework, checks}`, plus `version` in debug only, and the status code. */
+/**
+ * `{status, uptime, framework, checks}`, plus `version` in debug only, and the
+ * status code.
+ *
+ * A draining instance is not ready, whatever its checks would say: from the
+ * moment a graceful shutdown begins (ADR-0047) the orchestrator must stop
+ * sending it traffic while in-flight requests finish. Its checks are not run,
+ * so the answer is 503 with `checks: {}`. Liveness is untouched.
+ */
 export async function readinessBody(system: SystemRoutes, version: string): Promise<{ status: number; body: Record<string, unknown> }> {
-  const { ready, checks } = await Readiness.run(system.timeoutSeconds);
+  const { ready, checks } = isShuttingDown()
+    ? { ready: false, checks: {} }
+    : await Readiness.run(system.timeoutSeconds);
   const body: Record<string, unknown> = {
     status: ready ? "ok" : "error",
     uptime: system.uptime(),
