@@ -38,6 +38,7 @@ Node was the one port that limited every app by default. It no longer does: rate
 ### A swallowed Redis/Valkey cache error is logged (ADR-0024 amendment)
 
 - **A Redis or Valkey cache operation that fails now logs a warning through `Log.warning`** naming the operation (`get`, `set`, `delete`, `clear` or `stats`) and the error, then serves the same fail-open value as before. At most one line per operation per 60 seconds; the next one says how many were held back. An error reply to the clear/stats key walk is now reported instead of ending the walk as if it were empty. A genuine miss logs nothing, and building a backend that cannot be reached still logs only the fallback line. Based on tina4-nodejs#298 by Schalk.
+- **The cache factory's fallback warning goes through `Log.warning` too** ("Cache backend '<name>' is unavailable ... falling back to 'file'", plus the install command when a driver is missing). It went to `console.warn`, so it skipped Tina4's log file, level and format; Python logs it through its Log. The `[tina4]` prefix is gone, as Log stamps its own.
 
 ### A public form page stores no session (ADR-0119)
 
