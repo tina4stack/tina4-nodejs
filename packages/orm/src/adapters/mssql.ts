@@ -491,7 +491,13 @@ export class MssqlAdapter implements DatabaseAdapter {
     throw new Error("Use commitAsync() for MSSQL.");
   }
 
+  // With no transaction open, commit and rollback are no-ops: SQL Server refuses
+  // a COMMIT with none ("no corresponding BEGIN TRANSACTION"), so the ordinary
+  // "write, then db.commit()" sequence threw on MSSQL alone. Every statement
+  // outside a transaction already auto-committed; the Python master (pymssql),
+  // PHP and Ruby all treat it as nothing to do.
   async commitAsync(): Promise<void> {
+    if (!this._inTransaction) return;
     await new Promise<void>((resolve, reject) => {
       this.connection.commitTransaction((err: Error | null) => (err ? reject(err) : resolve()));
     });
@@ -503,6 +509,7 @@ export class MssqlAdapter implements DatabaseAdapter {
   }
 
   async rollbackAsync(): Promise<void> {
+    if (!this._inTransaction) return;
     await new Promise<void>((resolve, reject) => {
       this.connection.rollbackTransaction((err: Error | null) => (err ? reject(err) : resolve()));
     });

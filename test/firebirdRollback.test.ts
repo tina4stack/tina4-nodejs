@@ -98,6 +98,7 @@ const CASES = [
   "updateAsync changes the row (identifier folding)",
   "deleteAsync removes the row (identifier folding)",
   "createTableAsync round-trips with insertAsync",
+  "commit and rollback with no transaction open are no-ops",
 ];
 
 async function main(): Promise<void> {
@@ -176,6 +177,19 @@ async function main(): Promise<void> {
     await db.insertAsync(TABLE, { id: 3, name: "STANDALONE" });
     const standalone = await countByName("STANDALONE");
     assert(CASES[3], standalone === 1, `expected 1 for standalone insert, got ${standalone}`);
+
+    // --- POSITIVE: with no transaction open, commit and rollback do nothing.
+    // They used to throw "No active transaction ...", so the ordinary "write,
+    // then commit" sequence failed on Firebird alone (parity: Python, PHP, Ruby).
+    let noTxnError = "";
+    try {
+      await db.commitAsync();
+      await db.rollbackAsync();
+    } catch (e) {
+      noTxnError = (e as Error).message;
+    }
+    assert(CASES[7], noTxnError === "" && (await countByName("STANDALONE")) === 1,
+      `threw: ${noTxnError}`);
 
     // --- POSITIVE: update/delete must address the same folded identifiers as insert.
     // These hand-rolled `"${k}"` instead of fbQuote(k), so they emitted lowercase-

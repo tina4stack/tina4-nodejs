@@ -722,8 +722,12 @@ export class FirebirdAdapter implements DatabaseAdapter {
     throw new Error("Use commitAsync() for Firebird.");
   }
 
+  // With no transaction open, commit and rollback are no-ops: every statement
+  // outside one already auto-committed, and the Python master, PHP and Ruby all
+  // treat a commit with nothing open as nothing to do. Throwing here made the
+  // ordinary "write, then db.commit()" sequence fail on Firebird alone.
   async commitAsync(): Promise<void> {
-    if (!this.transaction) throw new Error("No active transaction to commit.");
+    if (!this.transaction) return;
     await new Promise<void>((resolve, reject) => {
       this.transaction.commit((err: Error | null) => {
         if (err) reject(err);
@@ -740,7 +744,7 @@ export class FirebirdAdapter implements DatabaseAdapter {
   }
 
   async rollbackAsync(): Promise<void> {
-    if (!this.transaction) throw new Error("No active transaction to rollback.");
+    if (!this.transaction) return;
     await new Promise<void>((resolve, reject) => {
       this.transaction.rollback((err: Error | null) => {
         if (err) reject(err);
