@@ -1517,6 +1517,7 @@ npm test
 This executes `test/run-all.ts`, which ran **262 files** in the last lab verification:
 - `test/integration.ts` — Full integration test (creates a temp project, starts a real server, runs assertions)
 - `test/*.test.ts` — all test files are discovered automatically. Plain suites run under `tsx`; Vitest suites are detected from their imports and run through Vitest. The metrics handoff suite runs normally and requires the native `tina4` CLI on PATH.
+- `TINA4_RELOCATED_TESTS` (comma-separated `test/` file names) leaves those files out of `npm test` and lists them in the summary. CI's `test` job sets it to `graph.test.ts`, which runs in the `graph` job against Neo4j, Memgraph and ArangoDB. Unset, every file runs; a name that matches no file fails the run.
 - `test/_*.ts` are helpers, not suites, so the runner never collects them: `_serviceGate.ts` (the require-services gate), `_testSummary.ts`, and `_driverlessTree.ts` (builds a tree where a bare specifier genuinely cannot resolve).
 
 **Always run tests after making changes.** All tests must pass.

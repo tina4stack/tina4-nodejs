@@ -130,7 +130,23 @@ const allTestFiles = readdirSync(__dirname)
 
 const VITEST_FILES = new Set(allTestFiles.filter(isVitestSuite));
 
-const testFiles = allTestFiles.filter((file) => !VITEST_FILES.has(file));
+// RELOCATED files run in another CI job, the one that provisions what they need.
+// TINA4_RELOCATED_TESTS names them (comma-separated test/ file names): the main
+// `test` job sets it to graph.test.ts, because Neo4j, Memgraph and ArangoDB are
+// provisioned only in the `graph` job, where that file runs. With it unset (the
+// lab, a local run) every file runs. A relocated file is listed in the summary,
+// never dropped silently, and a name that matches no test file fails the run,
+// so a typo cannot hide a suite.
+const RELOCATED = new Set(
+  (process.env.TINA4_RELOCATED_TESTS ?? "").split(",").map((f) => f.trim()).filter(Boolean),
+);
+const unknownRelocated = [...RELOCATED].filter((f) => !allTestFiles.includes(f));
+if (unknownRelocated.length > 0) {
+  console.error(`TINA4_RELOCATED_TESTS names no test file: ${unknownRelocated.join(", ")}`);
+  process.exit(1);
+}
+
+const testFiles = allTestFiles.filter((file) => !VITEST_FILES.has(file) && !RELOCATED.has(file));
 
 // Also include integration.ts
 const allFiles = ["integration.ts", ...testFiles];
@@ -337,6 +353,9 @@ console.log(
 );
 if (failures.length > 0) {
   console.log(`  Failed files: ${failures.join(", ")}`);
+}
+if (RELOCATED.size > 0) {
+  console.log(`  Relocated (run in their own CI job, not here): ${[...RELOCATED].join(", ")}`);
 }
 console.log(`${"=".repeat(60)}\n`);
 
