@@ -55,7 +55,7 @@ const OPTIONAL_PEERS = [
 // never checks the version at all.
 const DECLARED_SQL_DRIVER_PEERS: Record<string, string> = {
   mysql2: "^3.22.5",
-  tedious: "^19.2.1",
+  tedious: "^19.2.1 || ^20.4.4",
   "node-firebird": "^2.14.3",
   odbc: "^2.4.9",
 };
