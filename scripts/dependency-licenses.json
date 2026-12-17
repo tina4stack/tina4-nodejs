@@ -472,15 +472,6 @@
     },
     {
       "ecosystem": "npm",
-      "name": "@js-joda/core",
-      "version": "6.3.2",
-      "platform": "",
-      "lock_license": "BSD-3-Clause",
-      "upstream_declaration": "BSD-3-Clause",
-      "evidence": "package-lock.json"
-    },
-    {
-      "ecosystem": "npm",
       "name": "@js-sdsl/ordered-map",
       "version": "4.4.2",
       "platform": "",
@@ -2272,15 +2263,6 @@
     },
     {
       "ecosystem": "npm",
-      "name": "sprintf-js",
-      "version": "1.1.3",
-      "platform": "",
-      "lock_license": "BSD-3-Clause",
-      "upstream_declaration": "BSD-3-Clause",
-      "evidence": "package-lock.json"
-    },
-    {
-      "ecosystem": "npm",
       "name": "sql-escaper",
       "version": "1.5.2",
       "platform": "",
@@ -2345,11 +2327,11 @@
     {
       "ecosystem": "npm",
       "name": "tedious",
-      "version": "19.2.2",
+      "version": "20.4.4",
       "platform": "",
       "lock_license": "MIT",
       "upstream_declaration": "MIT",
-      "evidence": "package-lock.json"
+      "evidence": "npm registry tarball tedious@20.4.4: LICENSE file + package.json; sha512 matches package-lock.json"
     },
     {
       "ecosystem": "npm",

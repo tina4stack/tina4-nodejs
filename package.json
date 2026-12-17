@@ -96,7 +96,7 @@
     "odbc": "^2.4.9",
     "pg": "^8.20.0",
     "redis": "^4.7.0",
-    "tedious": "^19.2.1"
+    "tedious": "^19.2.1 || ^20.4.4"
   },
   "peerDependenciesMeta": {
     "mongodb": {
