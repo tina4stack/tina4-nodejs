@@ -131,7 +131,6 @@ await new Promise<void>((resolve) => agent.listen(0, "127.0.0.1", resolve));
 process.env.TINA4_DEBUG = "true";
 process.env.TINA4_NO_AI_PORT = "true";
 process.env.TINA4_NO_BROWSER = "true";
-process.env.TINA4_RATE_LIMIT = "100000";
 process.env.TINA4_SECRET = "feedback-test-secret-0123456789abcdef-0123";
 process.env.TINA4_SUPERVISOR_URL = `http://127.0.0.1:${(agent.address() as AddressInfo).port}`;
 delete process.env.TINA4_FEEDBACK_DEV_USER;

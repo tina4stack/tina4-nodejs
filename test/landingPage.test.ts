@@ -307,7 +307,6 @@ async function httpGet(port: number, path: string): Promise<{
   setupProject();
   process.env.TINA4_DEBUG = "true";
   process.env.TINA4_OVERRIDE_CLIENT = "true";
-  process.env.TINA4_RATE_LIMIT = "10000";
   process.env.TINA4_NO_AI_PORT = "true";
   process.env.TINA4_NO_BROWSER = "true";
   delete process.env.TINA4_TEMPLATE_ROUTING;
@@ -340,7 +339,6 @@ async function httpGet(port: number, path: string): Promise<{
   setupProject();
   process.env.TINA4_DEBUG = "false";
   process.env.TINA4_OVERRIDE_CLIENT = "true";
-  process.env.TINA4_RATE_LIMIT = "10000";
   process.env.TINA4_NO_AI_PORT = "true";
   process.env.TINA4_NO_BROWSER = "true";
   delete process.env.TINA4_TEMPLATE_ROUTING;
@@ -398,7 +396,6 @@ else delete process.env.TINA4_DEBUG;
 if (origRouting !== undefined) process.env.TINA4_TEMPLATE_ROUTING = origRouting;
 else delete process.env.TINA4_TEMPLATE_ROUTING;
 delete process.env.TINA4_OVERRIDE_CLIENT;
-delete process.env.TINA4_RATE_LIMIT;
 delete process.env.TINA4_NO_AI_PORT;
 delete process.env.TINA4_NO_BROWSER;
 

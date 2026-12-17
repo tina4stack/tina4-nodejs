@@ -158,7 +158,6 @@ async function boot(fsx: Fs, name: string, extraEnv: Record<string, string>): Pr
       TINA4_OVERRIDE_CLIENT: "true",
       TINA4_NO_BROWSER: "true",
       TINA4_NO_AI_PORT: "true",
-      TINA4_RATE_LIMIT: "false",
       TINA4_AUTO_MIGRATE: "false",
       // a production boot refuses to start without a signing secret (ADR-0079 s2)
       TINA4_SECRET: Buffer.byteLength(process.env.TINA4_SECRET ?? "") >= 32

@@ -30,6 +30,11 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  *     response, so there is no single exit point to strip at - the interception
  *     IS the mechanism (ADR-0011: the CONTRACT is the outcome, and Ruby and
  *     Python satisfy it by stripping late at their single return instead).
+ *   * `rateLimitStage` counts the request before anything else can answer it
+ *     (ADR-0049): before the dev gate, the session, the middleware, route
+ *     matching and the auth gate, so a 404 and a failed sign-in take a token,
+ *     and a refused request starts no session. It is a no-op unless
+ *     TINA4_RATE_LIMIT turns the limiter on.
  *   * `sessionAutoStart` wraps `end` after that, so its save-and-set-cookie
  *     runs on the real `end` rather than on the HEAD interceptor's.
  *
@@ -40,6 +45,9 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { gzipSync } from "node:zlib";
 import { createHash } from "node:crypto";
 import type { Tina4Request } from "./types.js";
+// The rate-limit prologue stage (ADR-0049) lives with the limiter; it is named
+// here so PROLOGUE_STAGES stays the one list of what runs, in order.
+export { rateLimitStage, rateLimitFinalHeaders } from "./rateLimiter.js";
 import type { Session as SessionInstance } from "./session.js";
 import { setFormTokenSession } from "./session.js";
 import { csrfCookieIntercept } from "./csrfCookie.js";
@@ -62,6 +70,7 @@ export const PROLOGUE_STAGES = [
   "headStripIntercept",
   "compressionEtagIntercept",
   "csrfCookieIntercept",
+  "rateLimitStage",
   "sessionAutoStart",
 ] as const;
 

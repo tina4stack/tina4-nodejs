@@ -10,10 +10,9 @@ import type { Tina4Request, Tina4Response, Middleware } from "./types.js";
 import { HTTP_OK, HTTP_FORBIDDEN } from "./constants.js";
 import { validToken, getPayload, isIdentityPayload, validateApiKey, bearerFromHeader } from "./auth.js";
 import { Log } from "./logger.js";
-import { currentRateLimitPolicy, isRateLimitProbe, slidingWindowHit, sweepExpired, sweepIntervalMs } from "./rateLimiter.js";
 import { isTruthy } from "./dotenv.js";
 import { defaultRouter, type Router } from "./router.js";
-import { resolveClientIp, isTrustedProxy } from "./trustedProxy.js";
+import { isTrustedProxy } from "./trustedProxy.js";
 import { currentCspNonce, resolveCspHeader } from "./csp.js";
 import { CSRF_BINDING_CLAIM, CSRF_COOKIE_NAME, csrfCookieBindingHolds } from "./csrfCookie.js";
 import { getFrond, getFrameworkFrond, wantsJson, negotiatedErrorBody, renderNegotiatedError, isAnswered } from "./response.js";
@@ -750,6 +749,17 @@ function isCorsPreflight(method: string | undefined, requestOrigin: string): boo
   return method === "OPTIONS" && requestOrigin !== "";
 }
 
+/**
+ * The CORS headers a refusal answered before the middleware chain still owes
+ * an allowed Origin (ADR-0049: a 429 carries them), without answering anything.
+ */
+export function applyCorsForRefusal(req: Tina4Request, res: Tina4Response): void {
+  // node:http already refuses CR/LF in a header; stripping them again keeps the
+  // origin a CORS warning may quote on one log line.
+  const requestOrigin = String(req.headers.origin ?? "").replace(/[\r\n]/g, "");
+  applyCorsHeaders(res, new CorsPolicy().headersFor(requestOrigin, false, isSameOriginRequest(req)));
+}
+
 /** The Allow header for a path, from the LIVE router. */
 function allowHeaderForUrl(url: string | undefined): string {
   const pathname = new URL(url ?? "/", "http://localhost").pathname;
@@ -837,101 +847,6 @@ export class CorsMiddleware {
    */
   static isPreflight(method: string): boolean {
     return method?.toUpperCase() === "OPTIONS";
-  }
-}
-
-/**
- * Class-based rate limiter middleware using the before/after convention.
- * Uses the same sliding-window algorithm as the `rateLimiter()` function.
- *
- * Reads configuration from env vars (read once at startup):
- *   TINA4_RATE_LIMIT  — max requests per window (default 100; false, 0, no or
- *                       off switches it off)
- *   TINA4_RATE_WINDOW — window duration in seconds (default 60)
- * A value that cannot work stops startup (RateLimitConfigError). Health and
- * readiness probes are never counted.
- *
- * Usage:
- *   Router.use(RateLimiterMiddleware);
- *   post("/login", handler, [RateLimiterMiddleware]);
- *
- * The table is swept once a window.
- */
-export class RateLimiterMiddleware {
-  private static store = new Map<string, number[]>();
-  private static cleanupTimer: ReturnType<typeof setInterval> | null = null;
-  private static cleanupWindowSeconds = 0;
-
-  private static ensureCleanup(windowSeconds: number): void {
-    if (RateLimiterMiddleware.cleanupTimer && RateLimiterMiddleware.cleanupWindowSeconds === windowSeconds) return;
-    if (RateLimiterMiddleware.cleanupTimer) clearInterval(RateLimiterMiddleware.cleanupTimer);
-    RateLimiterMiddleware.cleanupWindowSeconds = windowSeconds;
-    RateLimiterMiddleware.cleanupTimer = setInterval(
-      () => sweepExpired(RateLimiterMiddleware.store, Date.now() - windowSeconds * 1000),
-      sweepIntervalMs(windowSeconds),
-    );
-    if (RateLimiterMiddleware.cleanupTimer.unref) {
-      RateLimiterMiddleware.cleanupTimer.unref();
-    }
-  }
-
-  static beforeRateLimit(req: Tina4Request, res: Tina4Response): [Tina4Request, Tina4Response] {
-    const settings = currentRateLimitPolicy();
-    if (!settings.enabled || isRateLimitProbe(req.path)) return [req, res];
-    const limit = settings.limit;
-    const windowMs = settings.windowSeconds * 1000;
-
-    RateLimiterMiddleware.ensureCleanup(settings.windowSeconds);
-
-    const now = Date.now();
-
-    // Client key. X-Forwarded-For is honoured ONLY when the socket peer is a
-    // declared trusted proxy (TINA4_TRUSTED_PROXIES). ADR-0019.
-    const ip = resolveClientIp(req.headers, req.socket?.remoteAddress ?? "") || "unknown";
-
-    const hit = slidingWindowHit(RateLimiterMiddleware.store, ip, limit, windowMs, now);
-    const resetTimestamp = Math.ceil((hit.oldest + windowMs) / 1000);
-
-    res.header("X-RateLimit-Limit", String(limit));
-    res.header("X-RateLimit-Remaining", String(Math.max(0, limit - hit.count)));
-    res.header("X-RateLimit-Reset", String(resetTimestamp));
-
-    if (!hit.allowed) {
-      const retryAfter = Math.max(1, resetTimestamp - Math.ceil(now / 1000));
-      res.header("Retry-After", String(retryAfter));
-      res.header("X-RateLimit-Remaining", "0");
-      res({
-        error: "Too Many Requests",
-        statusCode: 429,
-        message: `Rate limit exceeded. Try again in ${retryAfter} seconds.`,
-      }, 429);
-      return [req, res];
-    }
-
-    return [req, res];
-  }
-
-  /**
-   * Check if an IP is within rate limits without recording a request.
-   * Returns [allowed, info] matching Python/Ruby API.
-   */
-  static check(ip: string): [boolean, { limit: number; remaining: number; reset: number; window: number }] {
-    const { limit, windowSeconds } = currentRateLimitPolicy();
-    const windowMs = windowSeconds * 1000;
-    const now = Date.now();
-    const cutoff = now - windowMs;
-
-    const timestamps = (RateLimiterMiddleware.store.get(ip) ?? []).filter((t) => t > cutoff);
-    const remaining = Math.max(0, limit - timestamps.length);
-    const reset = timestamps.length > 0
-      ? Math.ceil((timestamps[0] + windowMs - now) / 1000)
-      : windowSeconds;
-
-    if (timestamps.length >= limit) {
-      return [false, { limit, remaining: 0, reset, window: windowSeconds }];
-    }
-
-    return [true, { limit, remaining: remaining - 1, reset: windowSeconds, window: windowSeconds }];
   }
 }
 

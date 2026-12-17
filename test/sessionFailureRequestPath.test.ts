@@ -127,7 +127,6 @@ process.env.TINA4_LOG_FORMAT = "json";
 process.env.TINA4_LOG_LEVEL = "DEBUG";
 delete process.env.TINA4_DEBUG;          // production-shaped: no error overlay
 process.env.TINA4_NO_BROWSER = "true";
-process.env.TINA4_RATE_LIMIT = "";       // rate limiter out of the way
 
 let logMark = 0;
 

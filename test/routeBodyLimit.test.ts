@@ -163,8 +163,6 @@ async function bootApp(port: number, extraEnv: Record<string, string>, readyPort
       // Every request the dispatcher sees is logged: a request the transport
       // refused on its head never reaches the dispatcher, so never the log.
       TINA4_LOG_REQUESTS: "true",
-      // Dozens of requests per listener; the rate limiter is not under test.
-      TINA4_RATE_LIMIT: "false",
       ...extraEnv,
     },
   });

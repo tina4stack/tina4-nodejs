@@ -102,7 +102,6 @@ async function main() {
   const prevDebug = process.env.TINA4_DEBUG;
   delete process.env.TINA4_DEBUG;
   const prevRate = process.env.TINA4_RATE_LIMIT;
-  process.env.TINA4_RATE_LIMIT = "100000";
 
   MiddlewareRunner.reset();
 

@@ -44,7 +44,6 @@ console.log("=== MCP reply bytes (ADR-0050: the encoded JSON-RPC reply is sent u
 
 process.env.TINA4_DEBUG = "true";
 process.env.TINA4_NO_AI_PORT = "true";
-process.env.TINA4_RATE_LIMIT = "100000";
 process.env.TINA4_SECRET = "mcp-reply-bytes-test-secret-0123456789abcdef";
 
 const app = new McpServer("/app-mcp", "Reply Bytes", "1.0.0");
