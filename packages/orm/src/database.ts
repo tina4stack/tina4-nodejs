@@ -1979,7 +1979,8 @@ export class Database {
   /**
    * Pre-generate the next available primary key ID using engine-aware strategies.
    *
-   * - Firebird: auto-creates a generator if missing, then increments via GEN_ID (atomic).
+   * - Firebird: creates the generator on first use seeded from MAX(pk) (an existing one
+   *   is left alone), then increments via GEN_ID (atomic).
    * - PostgreSQL: tries nextval() first; if sequence missing, auto-creates it
    *   seeded from MAX; falls through to sequence table on failure.
    * - SQLite/MySQL/MSSQL: uses tina4_sequences table with atomic UPDATE + SELECT
@@ -2006,11 +2007,33 @@ export class Database {
       if (this.dbType === "firebird") {
         const genName = generatorName ?? `GEN_${table.toUpperCase()}_ID`;
 
-        // Auto-create the generator if it does not exist
-        try {
-          await adapterExecute(adapter, `CREATE GENERATOR ${genName}`);
-        } catch {
-          // Generator already exists — ignore
+        // First use: create the generator SEEDED from MAX(pk), so a table that
+        // already holds rows (raw SQL, a migration, an import) never gets back an
+        // id it has. It used to be created at 0, and the first id (1) collided
+        // with an existing row. Firebird 4+ hands out the START WITH value first.
+        // An existing generator is left alone. No rollback on either failure
+        // below: a failed statement does not poison a Firebird transaction, and
+        // rolling back would discard a caller's open transaction. Parity with the
+        // Python master's get_next_id.
+        const exists = await adapterFetchOne<Record<string, unknown>>(adapter,
+          "SELECT COUNT(*) AS n FROM RDB$GENERATORS WHERE RDB$GENERATOR_NAME = ?",
+          [genName.toUpperCase()],
+        );
+        if (!Number(exists ? Object.values(exists)[0] : 0)) {
+          let start = 1; // no such table: a free-standing named sequence
+          try {
+            const maxRow = await adapterFetchOne<Record<string, unknown>>(adapter,
+              `SELECT COALESCE(MAX(${pkColumn}), 0) AS max_id FROM ${table}`,
+            );
+            start = Number(maxRow ? Object.values(maxRow)[0] ?? 0 : 0) + 1;
+          } catch {
+            // The table does not exist: keep start = 1.
+          }
+          try {
+            await adapterExecute(adapter, `CREATE SEQUENCE ${genName} START WITH ${start}`);
+          } catch {
+            // A concurrent first caller created it — draw from theirs.
+          }
         }
 
         const row = await adapterFetchOne<Record<string, unknown>>(adapter, `SELECT GEN_ID(${genName}, 1) AS NEXT_ID FROM RDB$DATABASE`);
