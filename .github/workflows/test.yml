@@ -589,6 +589,20 @@ jobs:
           printf '%s\n' "$clean" | grep -Eq '^ORM field column read-back: [1-9][0-9]* passed, 0 failed$' || {
             echo "::error::Firebird ORM read-back did not report passing cases with zero failures."; exit 1; }
 
+      # The getNextId seed case on Firebird: rows 1..5 exist, the first id must be
+      # 6. --engine=firebird runs only that case (the concurrency cases need
+      # PostgreSQL/MySQL/MongoDB, which this job does not provide).
+      - name: Run the getNextId seed case against live Firebird
+        run: |
+          set -o pipefail
+          out=$(npx tsx test/nextIdContract.test.ts --engine=firebird 2>&1 | tee /dev/stderr)
+          clean=$(printf '%s\n' "$out" | sed -E 's/\x1b\[[0-9;]*m//g')
+          if printf '%s\n' "$clean" | grep -qw SKIP; then
+            echo "::error::Firebird getNextId seed case skipped."; exit 1
+          fi
+          printf '%s\n' "$clean" | grep -Eq '^nextIdContract: [1-9][0-9]* passed, 0 failed, 0 skipped$' || {
+            echo "::error::Firebird getNextId seed case did not report passing cases with zero failures/skips."; exit 1; }
+
       # foreignKeyContract (ADR-0122): the Firebird index and the refused
       # constraint opt-in; its pure cases run here too and must not skip.
       # firebirdPrimaryKey: the key flag, primaryKeyPosition and the declared

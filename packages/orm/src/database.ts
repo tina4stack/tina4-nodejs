@@ -137,6 +137,47 @@ async function directFetchOne<T = Record<string, unknown>>(
  * (SQLite's executeRows, Firebird's executeRowsAsync, or the cache wrapper
  * forwarding either). `undefined` means the adapter has none and NOTHING ran.
  */
+/**
+ * GEN_ID(gen, 1) on Firebird, creating the generator seeded from MAX(pk) on
+ * first use (see createSeededFirebirdGenerator). Parity with the Python master.
+ */
+async function firebirdNextId(adapter: DatabaseAdapter, genName: string, table: string, pkColumn: string): Promise<number> {
+  const exists = await adapterFetchOne<Record<string, unknown>>(adapter,
+    "SELECT COUNT(*) AS n FROM RDB$GENERATORS WHERE RDB$GENERATOR_NAME = ?",
+    [genName.toUpperCase()],
+  );
+  if (!Number(exists ? Object.values(exists)[0] : 0)) {
+    await createSeededFirebirdGenerator(adapter, genName, table, pkColumn);
+  }
+  const row = await adapterFetchOne<Record<string, unknown>>(adapter, `SELECT GEN_ID(${genName}, 1) AS NEXT_ID FROM RDB$DATABASE`);
+  return Number(row?.NEXT_ID ?? row?.next_id ?? 1);
+}
+
+/**
+ * Create the generator so its first value is MAX(pk) + 1. It used to be created
+ * at 0, so on a table that already held rows (raw SQL, a migration, an import)
+ * the first id (1) collided with an existing row. Firebird 4+ hands out the
+ * START WITH value first. No rollback on either failure: a failed statement does
+ * not poison a Firebird transaction, and rolling back would discard a caller's
+ * open transaction.
+ */
+async function createSeededFirebirdGenerator(adapter: DatabaseAdapter, genName: string, table: string, pkColumn: string): Promise<void> {
+  let start = 1; // no such table: a free-standing named sequence
+  try {
+    const maxRow = await adapterFetchOne<Record<string, unknown>>(adapter,
+      `SELECT COALESCE(MAX(${pkColumn}), 0) AS max_id FROM ${table}`,
+    );
+    start = Number(maxRow ? Object.values(maxRow)[0] ?? 0 : 0) + 1;
+  } catch {
+    // The table does not exist: keep start = 1.
+  }
+  try {
+    await adapterExecute(adapter, `CREATE SEQUENCE ${genName} START WITH ${start}`);
+  } catch {
+    // A concurrent first caller created it - draw from theirs.
+  }
+}
+
 export async function adapterExecuteRows(
   adapter: DatabaseAdapter, sql: string, params?: unknown[],
 ): Promise<unknown[] | undefined> {
@@ -1979,7 +2020,8 @@ export class Database {
   /**
    * Pre-generate the next available primary key ID using engine-aware strategies.
    *
-   * - Firebird: auto-creates a generator if missing, then increments via GEN_ID (atomic).
+   * - Firebird: creates the generator on first use seeded from MAX(pk) (an existing one
+   *   is left alone), then increments via GEN_ID (atomic).
    * - PostgreSQL: tries nextval() first; if sequence missing, auto-creates it
    *   seeded from MAX; falls through to sequence table on failure.
    * - SQLite/MySQL/MSSQL: uses tina4_sequences table with atomic UPDATE + SELECT
@@ -2002,19 +2044,9 @@ export class Database {
         }
       }
 
-      // Firebird — use generators (atomic)
+      // Firebird — use generators, created on first use seeded from MAX(pk)
       if (this.dbType === "firebird") {
-        const genName = generatorName ?? `GEN_${table.toUpperCase()}_ID`;
-
-        // Auto-create the generator if it does not exist
-        try {
-          await adapterExecute(adapter, `CREATE GENERATOR ${genName}`);
-        } catch {
-          // Generator already exists — ignore
-        }
-
-        const row = await adapterFetchOne<Record<string, unknown>>(adapter, `SELECT GEN_ID(${genName}, 1) AS NEXT_ID FROM RDB$DATABASE`);
-        return Number(row?.NEXT_ID ?? row?.next_id ?? 1);
+        return firebirdNextId(adapter, generatorName ?? `GEN_${table.toUpperCase()}_ID`, table, pkColumn);
       }
 
       // PostgreSQL — try sequence first, auto-create if missing, fall through to sequence table
