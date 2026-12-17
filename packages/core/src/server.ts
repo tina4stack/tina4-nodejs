@@ -48,7 +48,7 @@ import {
   createResponse, setDefaultTemplatesDir, wantsJson, negotiatedErrorBody, renderNegotiatedError,
   isAnswered, commitResponse, responseTouches, markHandlerStart, resetResponse, selectNoContent,
 } from "./response.js";
-import { MiddlewareChain, MiddlewareRunner, cors, requestLogger, isMiddlewareClass, attachCsrfFromEnv, SecurityHeadersMiddleware } from "./middleware.js";
+import { MiddlewareChain, MiddlewareRunner, cors, requestLogger, isMiddlewareClass, attachCsrfFromEnv, SecurityHeadersMiddleware, loadCorsPolicy } from "./middleware.js";
 import { tryServeStatic, staticLookupPath } from "./static.js";
 import { loadEnv, isTruthy } from "./dotenv.js";
 import { isDebugMode } from "./errorOverlay.js";
@@ -2467,6 +2467,11 @@ export async function startServer(config?: Tina4Config): Promise<{
   // TINA4_READINESS_TIMEOUT, stops the start with a SystemRouteError naming
   // the setting. This is also the instance's one uptime start point.
   const system = configureSystemRoutes();
+
+  // The CORS policy likewise: resolved once, now that .env is loaded, and
+  // validated - '*' with credentials or any value that cannot work throws a
+  // CorsConfigError naming the setting and the server never listens (ADR-0048).
+  loadCorsPolicy();
 
   // Refuse to boot with pre-3.12 un-prefixed env vars set.
   _checkLegacyEnvVars();

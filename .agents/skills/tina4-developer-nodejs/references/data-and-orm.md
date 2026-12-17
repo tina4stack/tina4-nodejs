@@ -55,7 +55,8 @@ export class User extends BaseModel {
 - Field types: `"integer"`, `"string"`, `"text"`, `"number"`/`"numeric"`, `"boolean"`, `"datetime"`,
   `"json"`, `"foreignKey"`.
 - Field options: `primaryKey`, `autoIncrement`, `required`, `default` (value or `() => value` for a
-  per-row default), `maxLength`, `references` + `relatedName` (for `foreignKey`).
+  per-row default), `maxLength`, `references` + `relatedName` + `index` / `constraint` / `onDelete`
+  (for `foreignKey`, see Relationships).
 - camelCase JS properties auto-map to snake_case columns (e.g. `createdAt` ↔ `created_at`) via
   `autoMap` (on by default). Override with `static fieldMapping = { firstName: "first_name" }`.
 
@@ -173,13 +174,47 @@ export class User extends BaseModel {
 }
 ```
 
-**Index the foreign key column: nothing does it for you.** a `foreignKey` field is read-side only: it
-wires the accessors, and Tina4 writes no index, no `REFERENCES` and no `ON DELETE` clause on any
-engine. PostgreSQL won't fill the gap. It never indexes a referencing column, even when you add
-the constraint by hand, so without the index every join on `user_id`, and every delete of a user,
-scans the whole posts table. That's quick on a seed database and slow in production. Write the
-index in a migration, and add the constraint in the same migration when the database must refuse
-orphan rows.
+Eager-load with the `include` argument to avoid N+1 queries:
+
+```typescript
+const user  = await User.findById(1, ["posts"]);     // user.toDict(["posts"]) includes them
+const users = await User.find({}, 100, 0, undefined, ["posts"]);
+await User.eagerLoad(users, ["posts"]);              // or load onto an existing array
+```
+
+**The column is indexed; the constraint is opt-in.** When `createTable()`, the boot-time model
+sync or a migration from `tina4 generate model` builds the table, every `foreignKey` column gets an
+index named `idx_<table>_<column>`, on every engine. Pass `index: false` to leave it out. Tina4
+writes no `REFERENCES` and no `ON DELETE` unless the field asks for one:
+
+```typescript
+export class Post extends BaseModel {
+  static tableName = "posts";
+  static fields = {
+    id:      { type: "integer" as const, primaryKey: true, autoIncrement: true },
+    user_id: { type: "foreignKey" as const, references: "User", constraint: true, onDelete: "cascade" },
+    title:   { type: "string" as const },
+  };
+}
+BaseModel.registerModel("User", User);   // the constraint reads User's table and key
+BaseModel.registerModel("Post", Post);
+```
+
+`onDelete` takes `"cascade"`, `"set null"`, `"restrict"` or `"no action"` (the default), and only
+with `constraint: true`: on its own, `registerModel()` and `createTable()` throw. So does
+`"set null"` on a `required` column. The database now refuses a `user_id` that points at nothing,
+and deleting a user deletes their posts. Create the users table before the posts table, or
+`createTable()` resolves `false` and logs the missing table. Firebird keeps its no-foreign-key
+rule: `constraint: true` throws `ForeignKeyNotSupportedError` there, while the index still applies.
+
+The generator takes the same choice: `tina4 generate model Post --fields
+"title:string,user_id:fk:User"` indexes the column, and `user_id:fk:User:cascade` adds the
+constraint too (`set_null`, `restrict` and `no_action` work the same way).
+
+A table that already exists, or one built from hand-written DDL, gets none of this. PostgreSQL
+never indexes a referencing column, so every join on `user_id`, and every delete of a user, scans
+the whole posts table. Add the index in a migration, and the constraint too when the database
+must refuse orphan rows:
 
 ```sql
 -- migrations/000005_posts_user_id.sql
@@ -187,16 +222,6 @@ CREATE INDEX idx_posts_user_id ON posts (user_id);
 -- only when the database must refuse a user_id that points at nothing:
 ALTER TABLE posts ADD CONSTRAINT fk_posts_user
     FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE;
-```
-
-Leave out `ON DELETE CASCADE` if a user's posts should block the delete instead.
-
-Eager-load with the `include` argument to avoid N+1 queries:
-
-```typescript
-const user  = await User.findById(1, ["posts"]);     // user.toDict(["posts"]) includes them
-const users = await User.find({}, 100, 0, undefined, ["posts"]);
-await User.eagerLoad(users, ["posts"]);              // or load onto an existing array
 ```
 
 ## Pagination

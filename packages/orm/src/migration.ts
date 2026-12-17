@@ -19,6 +19,11 @@ import { fieldTypeToMssql } from "./adapters/mssql.js";
 import { fbQuote, fieldTypeToFirebird } from "./adapters/firebird.js";
 import type { DiscoveredModel } from "./model.js";
 import {
+  missingReferencedTables, missingTablesMessage, planForeignKeys, singlePrimaryKey, type ForeignKeyPlan,
+} from "./foreignKeys.js";
+import { ensureForeignKeyIndexes, rewriteCreateIndex, skipCreateIndex } from "./indexes.js";
+import { ddlColumns } from "./adapters/sqlDialect.js";
+import {
   getAdapter,
   adapterQuery, adapterExecute, adapterTableExists,
   adapterCreateTable, adapterColumns,
@@ -181,8 +186,11 @@ export async function shouldSkipCreateTable(
  */
 export async function syncModels(models: DiscoveredModel[]): Promise<void> {
   const adapter = getAdapter();
+  // ADR-0122: a foreignKey constraint references another model by class name.
+  const byName = new Map(models.map((m) => [discoveredName(m), m] as const));
 
-  for (const { definition } of models) {
+  for (const discovered of parentsFirst(models)) {
+    const { definition } = discovered;
     const { tableName, fields, softDelete, fieldMapping } = definition;
     const mapping = fieldMapping ?? {};
 
@@ -206,10 +214,7 @@ export async function syncModels(models: DiscoveredModel[]): Promise<void> {
     }
 
     if (!(await adapterTableExists(adapter, tableName))) {
-      // adapterCreateTable prefers createTableAsync — engine-aware DDL on
-      // PostgreSQL/MySQL/MSSQL/Firebird (TIMESTAMP/BOOLEAN/SERIAL etc.).
-      await adapterCreateTable(adapter, tableName, dbFields);
-      console.log(`    Created table: ${tableName}`);
+      await createSyncedTable(adapter, discovered, byName, dbFields);
     } else {
       // Check for new columns. SQLite exposes the legacy getTableColumns/
       // addColumn helpers; other engines use getColumns()/ALTER TABLE.
@@ -225,7 +230,8 @@ export async function syncModels(models: DiscoveredModel[]): Promise<void> {
         : await adapterColumns(adapter, tableName);
       const existingNames = new Set(existingCols.map((c) => c.name.toLowerCase()));
 
-      for (const [colName, def] of Object.entries(dbFields)) {
+      // A foreignKey column is added as an INTEGER, as createTable declares it (ADR-0122).
+      for (const [colName, def] of Object.entries(ddlColumns(dbFields))) {
         if (!existingNames.has(colName.toLowerCase())) {
           if ((adapter as any).addColumn) {
             (adapter as any).addColumn(tableName, colName, def);
@@ -237,6 +243,82 @@ export async function syncModels(models: DiscoveredModel[]): Promise<void> {
       }
     }
   }
+}
+
+/**
+ * Create one discovered model's table with the same foreign key DDL
+ * Model.createTable() writes (ADR-0122): the opt-in constraints and an index per
+ * foreign key column. A model whose foreign keys cannot be honoured (a
+ * constraint on Firebird, a bad onDelete, a missing referenced table) is logged
+ * and NOT created, so no table is born without the constraint it asked for.
+ */
+async function createSyncedTable(
+  adapter: DatabaseAdapter, discovered: DiscoveredModel, byName: Map<string, DiscoveredModel>,
+  dbFields: Record<string, FieldDefinition>,
+): Promise<void> {
+  const { tableName, fields, fieldMapping } = discovered.definition;
+  const mapping = fieldMapping ?? {};
+  let fks: ForeignKeyPlan;
+  try {
+    fks = planForeignKeys({
+      db: adapter, model: discoveredName(discovered), table: tableName, fields,
+      column: (prop) => mapping[prop] ?? prop, resolve: (ref) => foreignKeyTarget(byName, discovered, ref),
+    });
+    const missing = await missingReferencedTables(adapter, fks);
+    if (missing.length > 0) throw new Error(missingTablesMessage(missing));
+  } catch (err) {
+    Log.error(`Model sync could not create ${tableName}: ${err instanceof Error ? err.message : String(err)}`);
+    return;
+  }
+  // adapterCreateTable prefers createTableAsync — engine-aware DDL on
+  // PostgreSQL/MySQL/MSSQL/Firebird (TIMESTAMP/BOOLEAN/SERIAL etc.).
+  await adapterCreateTable(adapter, tableName, dbFields, fks.constraints);
+  await ensureForeignKeyIndexes(adapter, tableName, fks.indexColumns);
+  console.log(`    Created table: ${tableName}`);
+}
+
+/** The class name a discovered model is referenced by (`references: "Author"`). */
+function discoveredName(m: DiscoveredModel): string {
+  return m.definition.className ?? m.modelClass?.name ?? m.definition.tableName;
+}
+
+/** The referenced discovered model's table and single key column, or null when unknown. */
+function foreignKeyTarget(
+  byName: Map<string, DiscoveredModel>, self: DiscoveredModel, ref: string,
+): { table: string; primaryKey: string } | null {
+  const target = ref === discoveredName(self) ? self : byName.get(ref);
+  if (!target) return null;
+  const mapping = target.definition.fieldMapping ?? {};
+  return {
+    table: target.definition.tableName,
+    primaryKey: singlePrimaryKey(ref, target.definition.fields, (f) => mapping[f] ?? f),
+  };
+}
+
+/**
+ * Discovered models ordered so a model whose foreignKey constraint references
+ * another discovered model comes after it (parents before children). A cycle
+ * keeps the declared order; createTable's missing-table check reports it.
+ */
+function parentsFirst(models: DiscoveredModel[]): DiscoveredModel[] {
+  const names = new Set(models.map(discoveredName));
+  const parents = (m: DiscoveredModel): string[] => Object.values(m.definition.fields ?? {})
+    .filter((d) => d?.type === "foreignKey" && d.constraint && d.references
+      && d.references !== discoveredName(m) && names.has(d.references))
+    .map((d) => String(d.references));
+  const done = new Set<string>();
+  const out: DiscoveredModel[] = [];
+  let pending = [...models];
+  while (pending.length > 0) {
+    const ready = pending.filter((m) => parents(m).every((p) => done.has(p)));
+    const batch = ready.length > 0 ? ready : [pending[0]];
+    for (const m of batch) {
+      out.push(m);
+      done.add(discoveredName(m));
+    }
+    pending = pending.filter((m) => !batch.includes(m));
+  }
+  return out;
 }
 
 /**
@@ -1282,13 +1364,18 @@ async function runPendingMigrations(
         // and CREATE TABLE on Firebird/MSSQL. Pre-check the catalogue so a genuine
         // already-exists is skipped instead of raising — every other error still
         // raises (rolls the file back).
+        // ADR-0122: CREATE INDEX IF NOT EXISTS on MySQL/MSSQL/Firebird is
+        // skipped when the catalogue has the index, else run without the IF NOT
+        // EXISTS those engines cannot parse.
         const skipReason =
-          (await shouldSkipForFirebird(db, stmt)) ?? (await shouldSkipCreateTable(db, stmt));
+          (await shouldSkipForFirebird(db, stmt))
+          ?? (await shouldSkipCreateTable(db, stmt))
+          ?? (await skipCreateIndex(db, stmt));
         if (skipReason) {
           console.log(`  Migration ${file}: ${skipReason}`);
           continue;
         }
-        await adapterExecute(db, stmt);
+        await adapterExecute(db, rewriteCreateIndex(db, stmt));
       }
 
       // Record as applied (passed = 1) via recordApplied(), which DELETEs any
