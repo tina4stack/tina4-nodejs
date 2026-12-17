@@ -95,6 +95,11 @@ Node was the one port that limited every app by default. It no longer does: rate
 - **The policy is read once, after `.env`**, and every request uses it, `cors()` and a `CorsMiddleware` registered by hand alike; changing the environment while the app runs changes nothing.
 - **New: `Access-Control-Expose-Headers: X-Request-ID`** on an allowed cross-origin response (never on a preflight or a refusal), so browser code can read the request id. `TINA4_CORS_EXPOSE_HEADERS` changes the list.
 
+### AutoCrud pagination bounds (PAGE-DEC-01)
+
+- The list endpoint now clamps the low end the way it already capped the high end. `?limit=0` or a negative `?limit=` gives a one-row page (on 3.13.170 it read the whole table past the 100-row cap on SQLite and gave an empty page on PostgreSQL), `?offset=7&limit=0` is the row at offset 7 instead of a `NaN` page, and an offset past 9007199254740991 (2^53-1), sent directly or worked out from a huge `?page=`, is clamped to it instead of answering 500. A non-numeric `?limit=`, `?offset=` or `?page=` (`?limit=abc`) falls back to its default instead of answering 500 (`parseInt("abc")` is `NaN`, and `Math.max(1, NaN)` is `NaN`). Node's default page size is still 100 and `?per_page=` is still not read. Thanks to Schalk (SAB13711), who wrote the clamp.
+- **`buildQuery()` is public, and its numbers changed for direct callers too.** It floors `limit` at 1 (a `limit` of 0 or less used to reach the SQL as given), clamps `offset` to 9007199254740991, and returns the `page` worked out from that clamped offset. `parseQueryString()` ignores a `page`, `limit` or `offset` that is not a whole number instead of returning `NaN`.
+
 ## 3.13.170 - 2026-12-05
 
 ### Hardening and behaviour changes
