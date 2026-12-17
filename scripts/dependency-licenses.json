@@ -887,11 +887,11 @@
     {
       "ecosystem": "npm",
       "name": "@types/whatwg-url",
-      "version": "11.0.5",
+      "version": "13.0.0",
       "platform": "",
       "lock_license": "MIT",
       "upstream_declaration": "MIT",
-      "evidence": "package-lock.json"
+      "evidence": "npm registry tarball @types/whatwg-url@13.0.0: LICENSE file + package.json; sha512 matches package-lock.json"
     },
     {
       "ecosystem": "npm",
@@ -1094,11 +1094,11 @@
     {
       "ecosystem": "npm",
       "name": "bson",
-      "version": "6.10.4",
+      "version": "7.4.0",
       "platform": "",
       "lock_license": "Apache-2.0",
       "upstream_declaration": "Apache-2.0",
-      "evidence": "package-lock.json"
+      "evidence": "npm registry tarball bson@7.4.0: LICENSE.md + package.json; sha512 matches package-lock.json"
     },
     {
       "ecosystem": "npm",
@@ -1787,20 +1787,20 @@
     {
       "ecosystem": "npm",
       "name": "mongodb",
-      "version": "6.21.0",
+      "version": "7.10.1",
       "platform": "",
       "lock_license": "Apache-2.0",
       "upstream_declaration": "Apache-2.0",
-      "evidence": "package-lock.json"
+      "evidence": "npm registry tarball mongodb@7.10.1: LICENSE.md + package.json; sha512 matches package-lock.json"
     },
     {
       "ecosystem": "npm",
       "name": "mongodb-connection-string-url",
-      "version": "3.0.2",
+      "version": "7.0.3",
       "platform": "",
       "lock_license": "Apache-2.0",
       "upstream_declaration": "Apache-2.0",
-      "evidence": "package-lock.json"
+      "evidence": "npm registry tarball mongodb-connection-string-url@7.0.3: LICENSE file + package.json; sha512 matches package-lock.json"
     },
     {
       "ecosystem": "npm",
@@ -2318,11 +2318,11 @@
     {
       "ecosystem": "npm",
       "name": "tar",
-      "version": "7.5.22",
+      "version": "7.5.24",
       "platform": "",
       "lock_license": "BlueOak-1.0.0",
       "upstream_declaration": "BlueOak-1.0.0",
-      "evidence": "package-lock.json"
+      "evidence": "npm registry tarball tar@7.5.24: LICENSE.md + package.json; sha512 matches package-lock.json"
     },
     {
       "ecosystem": "npm",
@@ -2390,11 +2390,11 @@
     {
       "ecosystem": "npm",
       "name": "tr46",
-      "version": "5.1.1",
+      "version": "6.0.0",
       "platform": "",
       "lock_license": "MIT",
       "upstream_declaration": "MIT",
-      "evidence": "package-lock.json"
+      "evidence": "npm registry tarball tr46@6.0.0: LICENSE.md + package.json; sha512 matches package-lock.json"
     },
     {
       "ecosystem": "npm",
@@ -2462,20 +2462,20 @@
     {
       "ecosystem": "npm",
       "name": "webidl-conversions",
-      "version": "7.0.0",
+      "version": "8.0.1",
       "platform": "",
       "lock_license": "BSD-2-Clause",
       "upstream_declaration": "BSD-2-Clause",
-      "evidence": "package-lock.json"
+      "evidence": "npm registry tarball webidl-conversions@8.0.1: LICENSE.md + package.json; sha512 matches package-lock.json"
     },
     {
       "ecosystem": "npm",
       "name": "whatwg-url",
-      "version": "14.2.0",
+      "version": "15.1.0",
       "platform": "",
       "lock_license": "MIT",
       "upstream_declaration": "MIT",
-      "evidence": "package-lock.json"
+      "evidence": "npm registry tarball whatwg-url@15.1.0: LICENSE.txt + package.json; sha512 matches package-lock.json"
     },
     {
       "ecosystem": "npm",

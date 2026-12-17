@@ -8,6 +8,13 @@ https://tina4.com/nodejs/36-releases
 
 ## Unreleased (3.13.171)
 
+### Security updates: driver ranges
+
+- **`mongodb` is now `^7.9.0`** (it was `^6.0.0`), as the optional peer and in `@tina4/orm`. Security update: GHSA-qmhq-mh7j-xr7c, GHSA-c5cf-gf4q-92vj, GHSA-77w5-j825-v4qm.
+  **Migrate:** an app on mongodb 6 runs `npm install mongodb@7`. Driver 7 needs Node 20.19 or later, and Tina4 already needs 22. Tina4's Mongo code (the ORM adapter, the queue backend, the session handler, the cache and DocStore) uses none of what driver 7 removed.
+- **`tedious` is now `^20.4.4`** (it was `^19.2.1 || ^20.4.4`). Security update: GHSA-2mw9-3rwf-qwcg.
+  **Migrate:** an app pinned to tedious 19 moves to 20 (`npm install tedious@20`). tedious 20 needs Node 22 or later, which Tina4 already requires.
+
 ### `.cache()` really caches
 
 - `.cache()` on a route set a flag nothing read, so the route was never cached unless `responseCache` was also listed as middleware. Now `.cache()` puts the route behind the response cache with no middleware listed, for every route the ref holds (`any()` and group routes included). `.cache(ttl)` takes an optional TTL in seconds; with none it is `TINA4_CACHE_TTL` (default 60). It is the same `responseCache` with the same rules (no-store, RFC 9111 freshness, per-credential entries, never a page with a cookie-bound form token). A route that also lists `responseCache` runs it once.
