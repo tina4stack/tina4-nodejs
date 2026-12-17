@@ -5,7 +5,7 @@ patched versions wherever a registry release allows it, and every Mongo, MSSQL a
 is green against the real lab. Node-only: the alerts are on this repo's manifests and lockfile.
 
 ## Scope
-- [x] Read the open alerts (29: tar 22, mongodb 4, tedious 1; scope and manifest per alert)
+- [x] Read the open alerts (28: tar 23, mongodb 4, tedious 1; scope and manifest per alert)
 - [x] `mongodb` floor `^6.0.0` -> `^7.9.0` (root optional peer, root devDependency, `@tina4/orm`)
 - [x] `tedious` `^19.2.1 || ^20.4.4` -> `^20.4.4` (root optional peer, `@tina4/orm`)
 - [x] `tar` (via `odbc` -> `@mapbox/node-pre-gyp@2.0.3`): lockfile 7.5.22 -> 7.5.24, in range
@@ -32,7 +32,7 @@ is green against the real lab. Node-only: the alerts are on this repo's manifest
   fails, and npm drops the optional `odbc` package, so the ODBC suites would lose their driver.
   Upstream tagged v3.0.0 (tar ^8.1.2) on 2026-12-16 but has not published it to npm. When it lands:
   add `"@mapbox/node-pre-gyp": "^3.0.0"` to `overrides`, prove `odbc` installs its prebuilt binary,
-  and the remaining 21 tar alerts close.
+  and the remaining 22 tar alerts close.
 
 ## Commits
 - 8b09d53d  deps: raise the mongodb and tedious floors and lift tar (security update) (#312)
