@@ -353,32 +353,80 @@ function boundedForSink(event: LogEvent, format: "text" | "json", maxBytes: numb
 // Real caller-name capture (Decision 16) — TINA4_LOG_FUNC opt-in.
 // ============================================================================
 
-const OWN_FRAMES = new Set<string>([
-  "log", "Log.log", "emit", "Log.emit",
-  "callerName", "Log.callerName", "resolveCallerName", "Log.resolveCallerName",
-  "info", "debug", "warning", "error", "critical",
-  "Log.info", "Log.debug", "Log.warning", "Log.error", "Log.critical",
-]);
+// The logger's own frames are dropped by FUNCTION IDENTITY, never by name or
+// file: Error.captureStackTrace(holder, entry) leaves out the public event
+// method that was called (`entry`) and every frame inside it. So an
+// application facade whose method is itself called `info` or `error` is an
+// application frame like any other, and a core module that logs from inside
+// the one esbuild bundle @tina4/core ships as (dist/index.js) is stamped too.
 const ANON_NAMES = new Set<string>(["", "anonymous", "<anonymous>"]);
 
-function resolveCallerName(): string | undefined {
+interface StackFrame { name: string }
+
+/** A public event method (Log.info and friends), the frame capture starts above. */
+type EventMethod = (...args: never[]) => void;
+
+/** One V8 stack line as a frame, or undefined for a line that is not a JS
+ * frame with a location (the "Error" header, `at Array.forEach (<anonymous>)`). */
+function parseFrame(text: string): StackFrame | undefined {
+  const m = /^\s+at\s+(?:async\s+)?(?:(.+?)\s+\()?.+:\d+:\d+\)?$/.exec(text);
+  return m ? { name: m[1] ?? "" } : undefined;
+}
+
+/** The application frames above `entry`, innermost first, at least `depth`
+ * deep. A plain `new Error().stack` stops at Error.stackTraceLimit (10 by
+ * default), which would cap levelsBack, so the limit is raised for this one
+ * capture and always put back. */
+function framesAbove(entry: EventMethod, depth: number): StackFrame[] {
+  const saved = Error.stackTraceLimit;
+  const holder: { stack?: string } = {};
   try {
-    const stack = new Error().stack;
-    if (!stack) return undefined;
-    const lines = stack.split("\n");
-    for (let i = 1; i < lines.length && i < 32; i++) {
-      const m = lines[i].match(/^\s+at\s+(?:async\s+)?([^\s(]+)\s*\(/);
-      if (!m) continue;
-      const name = m[1];
-      const bare = name.includes(".") ? name.split(".").pop()! : name;
-      if (OWN_FRAMES.has(name) || OWN_FRAMES.has(bare)) continue;
-      if (ANON_NAMES.has(bare)) continue;
-      return bare;
+    Error.stackTraceLimit = typeof saved === "number" ? Math.max(saved, depth) : depth;
+    Error.captureStackTrace(holder, entry);
+  } finally {
+    Error.stackTraceLimit = saved;
+  }
+  return (holder.stack ?? "").split("\n").map(parseFrame).filter((f): f is StackFrame => f !== undefined);
+}
+
+/** The name a frame is stamped with, or undefined for a frame that names no
+ * function (anonymous, `new X`, `x [as y]`): such a frame is never the stamp,
+ * and the walk moves on to the next one. */
+function landingName(frame: StackFrame): string | undefined {
+  const bare = frame.name.split(".").pop() ?? "";
+  return ANON_NAMES.has(bare) || /\s/.test(bare) ? undefined : bare;
+}
+
+// `levelsBack` skips that many ADDITIONAL application frames above the direct
+// caller, so a logging wrapper can pass levelsBack = 1 and have the log name its
+// own caller instead of the wrapper. Every application frame counts toward the
+// skip, an anonymous one included (the Python reference); anonymous frames are
+// refused only as the landing frame. A negative value counts as 0. Walking past
+// the top of the stack yields undefined, never a throw. Default 0 is the
+// original behaviour.
+function resolveCallerName(entry: EventMethod, levelsBack = 0): string | undefined {
+  try {
+    let skip = levelsBack > 0 ? levelsBack : 0;
+    for (const frame of framesAbove(entry, 32 + skip)) {
+      if (skip > 0) { skip--; continue; }
+      const name = landingName(frame);
+      if (name !== undefined) return name;
     }
     return undefined;
   } catch {
     return undefined;
   }
+}
+
+/** levelsBack is an integer (Decision 25: an invalid public argument raises
+ * the logger's argument error). "1", 1.5, true, null and NaN all fail the same
+ * way, before anything is written. */
+function checkLevelsBack(levelsBack: unknown): void {
+  if (Number.isInteger(levelsBack)) return;
+  throw new LogArgumentError(`levels_back must be an integer, got ${levelsBack === null ? "null" : typeof levelsBack}`, {
+    argument: "levels_back",
+    accepted: ["integer"],
+  });
 }
 
 // ============================================================================
@@ -954,36 +1002,40 @@ export class Log {
 
   // ── event methods (Decision 23) ──────────────────────────────────────
 
-  static debug(message: unknown, context?: unknown): void {
-    Log.emit("DEBUG", message, context);
+  static debug(message: unknown, context?: unknown, levelsBack = 0): void {
+    Log.emit("DEBUG", message, context, levelsBack, Log.debug);
   }
 
-  static info(message: unknown, context?: unknown): void {
-    Log.emit("INFO", message, context);
+  static info(message: unknown, context?: unknown, levelsBack = 0): void {
+    Log.emit("INFO", message, context, levelsBack, Log.info);
   }
 
-  static warning(message: unknown, context?: unknown): void {
-    Log.emit("WARNING", message, context);
+  static warning(message: unknown, context?: unknown, levelsBack = 0): void {
+    Log.emit("WARNING", message, context, levelsBack, Log.warning);
   }
 
-  static error(message: unknown, context?: unknown): void {
-    Log.emit("ERROR", message, context);
+  static error(message: unknown, context?: unknown, levelsBack = 0): void {
+    Log.emit("ERROR", message, context, levelsBack, Log.error);
   }
 
   /** Highest severity. Always emits, subject only to the configured
-   * threshold — there is no separate enable toggle. */
-  static critical(message: unknown, context?: unknown): void {
-    Log.emit("CRITICAL", message, context);
+   * threshold — there is no separate enable toggle. `levelsBack` skips extra
+   * caller frames, as on every event method. */
+  static critical(message: unknown, context?: unknown, levelsBack = 0): void {
+    Log.emit("CRITICAL", message, context, levelsBack, Log.critical);
   }
 
-  private static emit(level: EventLevel, rawMessage: unknown, rawContext: unknown): void {
+  private static emit(
+    level: EventLevel, rawMessage: unknown, rawContext: unknown, levelsBack: number, entry: EventMethod,
+  ): void {
+    checkLevelsBack(levelsBack);
     const s = ensureSnapshot();
     const consoleOk = s.stdoutEnabled && LEVELS[level] >= LEVELS[s.level];
     const fileOk = s.fileEnabled && LEVELS[level] >= LEVELS[s.fileLevel];
     if (!consoleOk && !fileOk) return;
 
     const requestId = Log.getRequestId();
-    const callerName = s.callerCapture ? resolveCallerName() : undefined;
+    const callerName = s.callerCapture ? resolveCallerName(entry, levelsBack) : undefined;
     const event = buildEvent(level, rawMessage, requestId, callerName, rawContext);
 
     if (consoleOk) {

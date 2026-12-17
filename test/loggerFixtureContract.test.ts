@@ -650,6 +650,232 @@ console.log("=== Structured logger contract (feature 2) ===\n");
 
 {
   cleanEnv();
+  const dir = freshDir("f13");
+  process.env.TINA4_LOG_DIR = dir;
+  process.env.TINA4_LOG_OUTPUT = "file";
+  process.env.TINA4_LOG_FORMAT = "json";
+  process.env.TINA4_LOG_FUNC = "true";
+  Log.reset();
+  // A logging wrapper that stamps its OWN caller, not itself (levelsBack = 1).
+  function logViaWrapper(message: string) {
+    Log.info(message, undefined, 1);
+  }
+  function wrapperCaller() {
+    logViaWrapper("through a wrapper");
+  }
+  wrapperCaller();
+  const entry = JSON.parse(readLine(join(dir, "tina4.log"))) as Record<string, unknown>;
+  assert(
+    "caller depth override names the wrappers caller",
+    entry.function === "wrapperCaller" && entry.function !== "logViaWrapper",
+    JSON.stringify(entry),
+  );
+  Log.reset();
+}
+
+{
+  cleanEnv();
+  const dir = freshDir("f14");
+  process.env.TINA4_LOG_DIR = dir;
+  process.env.TINA4_LOG_OUTPUT = "file";
+  process.env.TINA4_LOG_FORMAT = "json";
+  process.env.TINA4_LOG_FUNC = "true";
+  Log.reset();
+  function logOffTheTop() {
+    Log.info("off the top", undefined, 999); // more frames than exist
+  }
+  logOffTheTop(); // must not throw
+  const entry = JSON.parse(readLine(join(dir, "tina4.log"))) as Record<string, unknown>;
+  assert(
+    "caller depth beyond the stack omits the function",
+    entry.message === "off the top" && !("function" in entry),
+    JSON.stringify(entry),
+  );
+  Log.reset();
+}
+
+// ── caller depth (levelsBack): the review cases ──────────────────────────
+// Each block configures a fresh JSON file sink with TINA4_LOG_FUNC on, runs a
+// real call shape, and reads the first record back from disk.
+function firstCallerEntry(label: string, run: () => void): Record<string, unknown> {
+  cleanEnv();
+  const dir = freshDir(label);
+  process.env.TINA4_LOG_DIR = dir;
+  process.env.TINA4_LOG_OUTPUT = "file";
+  process.env.TINA4_LOG_FORMAT = "json";
+  process.env.TINA4_LOG_FUNC = "true";
+  Log.reset();
+  run();
+  const entry = JSON.parse(readLine(join(dir, "tina4.log"))) as Record<string, unknown>;
+  Log.reset();
+  return entry;
+}
+
+// An application facade whose methods share the logger's method names. The
+// logger must tell its own frames apart by module, not by name.
+class AppLog {
+  static info(message: string): void {
+    Log.info(message, undefined, 1); // stamp my caller, not me
+  }
+  static error(message: string): void {
+    Log.error(message); // an app method called `error` logging directly
+  }
+}
+
+{
+  function handlerA() {
+    AppLog.info("through a facade");
+  }
+  function outerA() {
+    handlerA();
+  }
+  const entry = firstCallerEntry("k03", () => outerA());
+  assert(
+    "caller depth wrapper named like a log method names its caller",
+    entry.function === "handlerA", // not outerA: the facade's `info` is one app frame
+    JSON.stringify(entry),
+  );
+}
+
+{
+  function appErrorCaller() {
+    AppLog.error("from an app method named error");
+  }
+  const entry = firstCallerEntry("k04", () => appErrorCaller());
+  assert(
+    "caller depth application function named like a log method is stamped",
+    entry.function === "error", // the app's own `error`, not skipped as a logger frame
+    JSON.stringify(entry),
+  );
+}
+
+{
+  // A genuinely anonymous wrapper, the Node counterpart of a Python lambda.
+  // An immediately-invoked arrow is the shape V8 prints with no name at all
+  // ("at file:line:col"); an arrow held in a variable or array borrows that
+  // variable's name, so it would not test the anonymous case.
+  function handlerB() {
+    ((message: string) => Log.info(message, undefined, 1))("through a lambda");
+  }
+  function outerB() {
+    handlerB();
+  }
+  const entry = firstCallerEntry("k05", () => outerB());
+  assert(
+    "caller depth counts a lambda wrapper as a frame",
+    entry.function === "handlerB",
+    JSON.stringify(entry),
+  );
+}
+
+{
+  function descend(n: number): void {
+    if (n === 0) Log.info("deep", undefined, 20); // skip all 20 descend frames
+    else descend(n - 1);
+  }
+  function deepTop() {
+    descend(19); // 20 descend frames deep -- past Error.stackTraceLimit's default 10
+  }
+  const entry = firstCallerEntry("k06", () => deepTop());
+  assert(
+    "caller depth reaches deep stacks",
+    entry.function === "deepTop",
+    JSON.stringify(entry),
+  );
+}
+
+{
+  function negativeDirect() {
+    Log.info("negative", undefined, -3);
+  }
+  function negativeOuter() {
+    negativeDirect();
+  }
+  const entry = firstCallerEntry("k07", () => negativeOuter());
+  assert(
+    "caller depth negative value clamps to zero",
+    entry.function === "negativeDirect", // -3 behaves as 0
+    JSON.stringify(entry),
+  );
+}
+
+{
+  function contextDirect() {
+    Log.info("payload", { levels_back: 7 });
+  }
+  function contextOuter() {
+    contextDirect();
+  }
+  const entry = firstCallerEntry("k08", () => contextOuter());
+  assert(
+    "caller depth context field named levels_back stays data",
+    entry.function === "contextDirect" && JSON.stringify(entry.context) === JSON.stringify({ levels_back: 7 }),
+    JSON.stringify(entry),
+  );
+}
+
+// Node-only: @tina4/core ships as ONE esbuild bundle, so the logger's own
+// frames are told apart by this module's line span, not by file. Drive the
+// BUILT dist in a real child process: the event bus logs a listener error
+// from core's own logListenerError(), a different module in the same file,
+// and that frame must still be stamped. (`npm test` builds dist first.)
+{
+  const dir = freshDir("bundle");
+  mkdirSync(dir, { recursive: true });
+  const script = join(dir, "bundle-probe.mjs");
+  const dist = pathToFileURL(join(ROOT, "packages", "core", "dist", "index.js")).href;
+  writeFileSync(script, [
+    `const { Log, Events } = await import(${JSON.stringify(dist)});`,
+    `Log.configure({ output: "file", logDir: ${JSON.stringify(dir)}, format: "json" });`,
+    `Events.on("boom", () => { throw new Error("listener failed"); });`,
+    `Events.emit("boom");`,
+    `class AppLog { static info(m) { Log.info(m, undefined, 1); } }`,
+    `function bundleHandler() { AppLog.info("facade over the bundle"); }`,
+    `bundleHandler();`,
+    `Log.reset();`,
+  ].join("\n"));
+  const r = spawnSync(process.execPath, [script], {
+    env: { ...process.env, TINA4_LOG_FUNC: "true", TINA4_LOG_LEVEL: "ALL" },
+    encoding: "utf-8",
+  });
+  const lines = existsSync(join(dir, "tina4.log"))
+    ? readFileSync(join(dir, "tina4.log"), "utf-8").trim().split("\n").map((l) => JSON.parse(l) as Record<string, unknown>)
+    : [];
+  const listener = lines.find((e) => String(e.message).startsWith("Event listener for 'boom'"));
+  const facade = lines.find((e) => e.message === "facade over the bundle");
+  assert(
+    "caller capture in the bundled dist stamps another core module's frame",
+    listener?.function === "logListenerError" && facade?.function === "bundleHandler",
+    `status=${r.status} stderr=${r.stderr} lines=${JSON.stringify(lines)}`,
+  );
+}
+
+for (const bad of ["1", 1.5, true, null, Number.NaN] as unknown[]) {
+  cleanEnv();
+  const dir = freshDir("k09");
+  process.env.TINA4_LOG_DIR = dir;
+  process.env.TINA4_LOG_OUTPUT = "file";
+  process.env.TINA4_LOG_FORMAT = "json";
+  process.env.TINA4_LOG_FUNC = "true";
+  Log.reset();
+  let caught: unknown;
+  try {
+    Log.info("never written", undefined, bad as number);
+  } catch (e) {
+    caught = e;
+  }
+  assert(
+    `caller depth non integer value raises an argument error (${String(bad)})`,
+    caught instanceof LogArgumentError
+      && (caught as { argument?: string }).argument === "levels_back"
+      && !existsSync(join(dir, "tina4.log")), // rejected before anything is written
+    String(caught),
+  );
+  Log.reset();
+}
+
+{
+  cleanEnv();
   const dir = freshDir("f04");
   process.env.TINA4_LOG_DIR = dir;
   process.env.TINA4_LOG_OUTPUT = "file";
