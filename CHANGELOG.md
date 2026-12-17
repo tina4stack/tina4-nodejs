@@ -8,6 +8,13 @@ https://tina4.com/nodejs/36-releases
 
 ## 3.13.171 - 2026-12-17
 
+### Security updates: driver ranges
+
+- **`mongodb` is now `^7.9.0`** (it was `^6.0.0`), as the optional peer and in `@tina4/orm`. Security update: GHSA-qmhq-mh7j-xr7c, GHSA-c5cf-gf4q-92vj, GHSA-77w5-j825-v4qm.
+  **Migrate:** an app on mongodb 6 runs `npm install mongodb@7`. Driver 7 needs Node 20.19 or later, and Tina4 already needs 22. Tina4's Mongo code (the ORM adapter, the queue backend, the session handler, the cache and DocStore) uses none of what driver 7 removed.
+- **`tedious` is now `^20.4.4`** (it was `^19.2.1 || ^20.4.4`). Security update: GHSA-2mw9-3rwf-qwcg.
+  **Migrate:** an app pinned to tedious 19 moves to 20 (`npm install tedious@20`). tedious 20 needs Node 22 or later, which Tina4 already requires.
+
 ### `.cache()` really caches
 
 - `.cache()` on a route set a flag nothing read, so the route was never cached unless `responseCache` was also listed as middleware. Now `.cache()` puts the route behind the response cache with no middleware listed, for every route the ref holds (`any()` and group routes included). `.cache(ttl)` takes an optional TTL in seconds; with none it is `TINA4_CACHE_TTL` (default 60). It is the same `responseCache` with the same rules (no-store, RFC 9111 freshness, per-credential entries, never a page with a cookie-bound form token). A route that also lists `responseCache` runs it once.
@@ -34,6 +41,11 @@ Node was the one port that limited every app by default. It no longer does: rate
   **Migrate:** an app that turns limiting on under `TINA4_PRODUCTION=true` on a multi-core host sets `TINA4_RATE_LIMIT_URL=redis://...`; before, each cluster worker counted on its own and the quota was multiplied by the worker count.
 - **One coordinator per process.** The dispatcher, `RateLimiterMiddleware`, `rateLimiter()` and `new RateLimiter()` without numbers share one set of buckets and never count one request twice; `rateLimiter({ limit, windowSeconds })` and `new RateLimiter({ limit, windowSeconds })` remain a route's own limit.
   **Migrate:** `RateLimiter.check()`, `RateLimiter.reset()` and `RateLimiterMiddleware.check()` return promises (`await` them), and `RateLimiterMiddleware.check()` now takes a token (it only looked before); `loadRateLimitPolicy()` returns a promise. `RateLimiter.resetWarnings()` is gone (use `resetRateLimitPolicy()`), as are the `slidingWindowHit`, `sweepExpired` and `sweepIntervalMs` helpers; the `cleanupIntervalMs` option is ignored, because refilled buckets are swept at most once a window.
+
+### A swallowed Redis/Valkey cache error is logged (ADR-0024 amendment)
+
+- **A Redis or Valkey cache operation that fails now logs a warning through `Log.warning`** naming the operation (`get`, `set`, `delete`, `clear` or `stats`) and the error, then serves the same fail-open value as before. At most one line per operation per 60 seconds; the next one says how many were held back. An error reply to the clear/stats key walk is now reported instead of ending the walk as if it were empty. A genuine miss logs nothing, and building a backend that cannot be reached still logs only the fallback line. Based on tina4-nodejs#298 by Schalk.
+- **The cache factory's fallback warning goes through `Log.warning` too** ("Cache backend '<name>' is unavailable ... falling back to 'file'", plus the install command when a driver is missing). It went to `console.warn`, so it skipped Tina4's log file, level and format; Python logs it through its Log. The `[tina4]` prefix is gone, as Log stamps its own.
 
 ### A public form page stores no session (ADR-0119)
 

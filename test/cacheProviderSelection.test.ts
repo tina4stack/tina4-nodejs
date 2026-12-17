@@ -35,9 +35,8 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  *
  * UNREACHABILITY IS REAL HERE. The tests point a backend at a genuinely closed
  * port on 127.0.0.1 - bound, read, released, so a connect() to it really fails
- * at the OS level - never a simulated outage. The warning assertion captures
- * the REAL console.warn the real code path emits; capturing output is
- * observation, not a stand-in for a dependency.
+ * at the OS level - never a simulated outage. The warning assertion reads the
+ * real log file Tina4's Log writes to; nothing replaces console.warn or Log.
  *
  * Run with: npx tsx test/cacheProviderSelection.test.ts
  */
@@ -49,6 +48,19 @@ import { createBackend, _getResponseBackend, _resetBackend } from "../packages/c
 import { REDIS_URL } from "./_cacheProviders.ts";
 import { requireServices } from "./_serviceGate.ts";
 import { exitOnceDrained } from "../packages/core/src/server.ts";
+import { Log } from "../packages/core/src/logger.ts";
+
+// ── The real log file ───────────────────────────────────────────────────
+const LOG_FILE = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "tina4-provider-")), "provider.log");
+let logMark = 0;
+
+/** Everything Log wrote to the file since the previous call. */
+function logged(): string {
+  const text = fs.existsSync(LOG_FILE) ? fs.readFileSync(LOG_FILE, "utf-8") : "";
+  const fresh = text.slice(logMark);
+  logMark = text.length;
+  return fresh;
+}
 
 let pass = 0;
 let fail = 0;
@@ -266,20 +278,15 @@ async function theFallbackBackendActuallyCaches(): Promise<void> {
 
 async function anUnreachableBackendLogsAWarning(): Promise<void> {
   cases++;
-  // Capturing the REAL console.warn the REAL code path emits against a REAL
-  // closed port. Observation of output, not a stand-in for a dependency.
+  // The REAL warning the REAL code path logs against a REAL closed port, read
+  // back from the real log file.
   const port = await closedPort();
   const dir = freshDir("warn");
-  const captured: string[] = [];
-  const originalWarn = console.warn;
-  console.warn = (...args: unknown[]) => { captured.push(args.map(String).join(" ")); };
-  try {
-    await withEnv({ TINA4_CACHE_DIR: dir }, async () => {
-      await createBackend({ backend: "redis", cacheUrl: `redis://127.0.0.1:${port}`, cacheDir: dir });
-    });
-  } finally {
-    console.warn = originalWarn;
-  }
+  logged();
+  await withEnv({ TINA4_CACHE_DIR: dir }, async () => {
+    await createBackend({ backend: "redis", cacheUrl: `redis://127.0.0.1:${port}`, cacheDir: dir });
+  });
+  const captured = logged().split("\n").filter((line) => line.includes("Cache backend"));
   const warning = captured.join("\n");
   assert(
     "an unreachable backend logs a warning",
@@ -317,6 +324,7 @@ async function aReachableBackendIsNotReplaced(): Promise<void> {
 
 async function main(): Promise<void> {
   console.log("\nCACHE CONTRACT: an-explicit-provider-is-honoured + an-unreachable-backend-degrades-visibly (ADR-0024)");
+  Log.configure({ logFile: LOG_FILE, output: "file", level: "debug", fileLevel: "debug", format: "json" });
 
   const suite: Array<[string, () => Promise<void>]> = [
     ["an explicitly named provider is used", anExplicitlyNamedProviderIsUsed],

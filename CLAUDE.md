@@ -1242,7 +1242,7 @@ await cacheStats();   // { hits, misses, size, backend } — reflects the real K
 
 **Async everywhere (full parity):** the KV API, the `responseCache` middleware, and the persistent DB query cache all route through the same unified async backend set with native async clients (no child processes). The `responseCache` middleware and persistent DB cache distribute cross-instance when a network backend (redis/valkey/memcached/mongodb/database) is selected — exactly like Python/PHP/Ruby. The default `memory` backend keeps both in-process (fastest), so default behaviour is unchanged. Because the KV/middleware API is async, **`await` it** (`await cacheGet`/`await cacheSet`/`await clearCache`; the middleware runner and `db.fetch` are async). Request-scoped DB caching (`TINA4_AUTO_CACHING`) always stays in-process.
 
-**Graceful fallback**: if a configured backend's driver is missing or the service/credentials are unreachable or wrong, the cache logs a warning and falls back to the **file** backend — a real persistent cache, never a silent no-op. When the cause is a driver the app has not installed (`mongodb`, or the SQL driver behind `database`), the warning ends with the install command.
+**Graceful fallback**: if a configured backend's driver is missing or the service/credentials are unreachable or wrong, the cache logs a warning and falls back to the **file** backend — a real persistent cache, never a silent no-op. When the cause is a driver the app has not installed (`mongodb`, or the SQL driver behind `database`), the warning ends with the install command. A Redis/Valkey backend that fails after it was built (a lost connection, a refused command, an error reply) keeps serving fail-open and logs `Cache <op> failed; serving fail-open (backend error swallowed)` through `Log.warning`, at most once per operation (get/set/delete/clear/stats) per 60 seconds, the next line counting the ones held back (ADR-0024 amendment).
 
 Environment:
 - `TINA4_CACHE_BACKEND` — `memory` (default) | `file` | `redis` | `valkey` | `memcached` | `mongodb` | `database`
@@ -1517,6 +1517,7 @@ npm test
 This executes `test/run-all.ts`, which ran **262 files** in the last lab verification:
 - `test/integration.ts` — Full integration test (creates a temp project, starts a real server, runs assertions)
 - `test/*.test.ts` — all test files are discovered automatically. Plain suites run under `tsx`; Vitest suites are detected from their imports and run through Vitest. The metrics handoff suite runs normally and requires the native `tina4` CLI on PATH.
+- `TINA4_RELOCATED_TESTS` (comma-separated `test/` file names) leaves those files out of `npm test` and lists them in the summary. CI's `test` job sets it to `graph.test.ts`, which runs in the `graph` job against Neo4j, Memgraph and ArangoDB. Unset, every file runs; a name that matches no file fails the run.
 - `test/_*.ts` are helpers, not suites, so the runner never collects them: `_serviceGate.ts` (the require-services gate), `_testSummary.ts`, and `_driverlessTree.ts` (builds a tree where a bare specifier genuinely cannot resolve).
 
 **Always run tests after making changes.** All tests must pass.

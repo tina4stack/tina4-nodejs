@@ -49,13 +49,15 @@ const OPTIONAL_PEERS = [
   "pg", "mongodb", "redis",
   "mysql2", "tedious", "node-firebird", "odbc",
 ];
-// The published manifest must DECLARE the SQL drivers too, as optional peers,
-// with the range the adapters are tested against (packages/orm's manifest), so
-// npm can warn an app that installs an incompatible major. Undeclared, npm
-// never checks the version at all.
+// The published manifest must DECLARE the drivers as optional peers, with the
+// range the adapters are tested against (packages/orm's manifest), so npm can
+// warn an app that installs an incompatible major. Undeclared, npm never checks
+// the version at all. The mongodb and tedious floors are security floors: a
+// range that still admits a release with a published advisory is a regression.
 const DECLARED_SQL_DRIVER_PEERS: Record<string, string> = {
+  mongodb: "^7.9.0",
   mysql2: "^3.22.5",
-  tedious: "^19.2.1 || ^20.4.4",
+  tedious: "^20.4.4",
   "node-firebird": "^2.14.3",
   odbc: "^2.4.9",
 };
@@ -105,12 +107,10 @@ const DRIVERLESS_CONSUMER = `
 import { writeSync, mkdirSync } from "node:fs";
 import net from "node:net";
 
-const report = { cases: {}, unhandled: [], warnings: [] };
+const report = { cases: {}, unhandled: [] };
 process.on("unhandledRejection", (reason) => {
   report.unhandled.push(String((reason && reason.message) || reason));
 });
-const originalWarn = console.warn;
-console.warn = (...args) => { report.warnings.push(args.join(" ")); };
 
 report.resolvable = ${JSON.stringify(OPTIONAL_PEERS)}.filter((name) => {
   try { import.meta.resolve(name); return true; } catch { return false; }
@@ -204,7 +204,6 @@ await capture("s3 storage selectStorage", async () => {
 
 // Let any deferred rejection (a backplane connect promise) surface before reporting.
 await new Promise((resolve) => setTimeout(resolve, 300));
-console.warn = originalWarn;
 writeSync(1, "\\n__REPORT__" + JSON.stringify(report) + "\\n");
 process.exit(0);
 `;
@@ -405,12 +404,14 @@ try {
 
     // The cache and storage selectors DEGRADE (parity with the Python master: a
     // real persistent fallback, never a silent no-op) - so the actionable text
-    // must be in the warning they log, not in a throw.
+    // must be in the warning they log, not in a throw. Read from what the real
+    // process wrote: Tina4's Log prints it, nothing replaces console.warn.
     const cache = report.cases["mongodb cache"];
     assert("mongodb cache without its package falls back to the file backend",
       cache?.threw === false && cache?.value === "FileBackend", JSON.stringify(cache));
     assert("mongodb cache fallback warning names `npm install mongodb`",
-      report.warnings.some((line: string) => line.includes("npm install mongodb")), JSON.stringify(report.warnings));
+      raw.split("\n").some((line: string) => line.includes("Cache backend 'mongodb'") && line.includes("npm install mongodb")),
+      raw.slice(-2000));
     // S3Storage is zero-dependency now (Tina4's own SigV4 client), so it
     // CONSTRUCTS and is SELECTED with zero extra packages — no throw, no
     // fallback, no missing-package warning.
