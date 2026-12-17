@@ -196,11 +196,18 @@ export class UltipaGraphAdapter implements GraphAdapter {
     const sets = keys.map((key) => `n.${key} = $p_${key}`).join(", ");
     const params: Record<string, unknown> = { id: nodeId };
     for (const key of keys) params[`p_${key}`] = props[key];
-    const gql =
-      `MATCH (n) WHERE id(n) = $id SET ${sets} `
-      + `RETURN id(n) AS id, labels(n) AS labels, properties(n) AS props`;
+    // RETURN n, not properties(n): Ultipa 6.3 refuses a SET of two or more keys
+    // the node lacks when the same statement returns properties(n) - a "write
+    // conflict" with no other writer.
+    const gql = `MATCH (n) WHERE id(n) = $id SET ${sets} RETURN n`;
     const rows = (await this.run(gql, params, false)).dicts() as DriverRow[];
-    return rows.length ? this.nodeFromRow(rows[0]) : null;
+    // The driver decodes a node value as {id, labels, properties}.
+    const n = rows[0]?.n as
+      | { id?: unknown; labels?: unknown; properties?: unknown }
+      | null
+      | undefined;
+    if (!n) return null;
+    return this.nodeFromRow({ id: n.id, labels: n.labels, props: n.properties });
   }
 
   async deleteNode(nodeId: string): Promise<boolean> {
