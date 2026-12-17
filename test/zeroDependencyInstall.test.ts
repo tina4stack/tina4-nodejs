@@ -49,13 +49,15 @@ const OPTIONAL_PEERS = [
   "pg", "mongodb", "redis",
   "mysql2", "tedious", "node-firebird", "odbc",
 ];
-// The published manifest must DECLARE the SQL drivers too, as optional peers,
-// with the range the adapters are tested against (packages/orm's manifest), so
-// npm can warn an app that installs an incompatible major. Undeclared, npm
-// never checks the version at all.
+// The published manifest must DECLARE the drivers as optional peers, with the
+// range the adapters are tested against (packages/orm's manifest), so npm can
+// warn an app that installs an incompatible major. Undeclared, npm never checks
+// the version at all. The mongodb and tedious floors are security floors: a
+// range that still admits a release with a published advisory is a regression.
 const DECLARED_SQL_DRIVER_PEERS: Record<string, string> = {
+  mongodb: "^7.9.0",
   mysql2: "^3.22.5",
-  tedious: "^19.2.1 || ^20.4.4",
+  tedious: "^20.4.4",
   "node-firebird": "^2.14.3",
   odbc: "^2.4.9",
 };
