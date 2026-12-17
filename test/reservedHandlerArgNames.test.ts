@@ -38,7 +38,6 @@ function assert(label: string, condition: boolean): void {
   else { failed++; console.log(`  \x1b[31mFAIL\x1b[0m ${label}`); }
 }
 
-process.env.TINA4_RATE_LIMIT = "100000";
 process.env.TINA4_NO_BROWSER = "true";
 
 const PORT = 3792;

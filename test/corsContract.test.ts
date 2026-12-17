@@ -111,7 +111,7 @@ const POLICY = FIXTURE.policy as {
 async function spawnServer(env: Record<string, string>): Promise<{ port: number; child: ChildProcess; output: () => string }> {
   const port = await freePort();
   const childEnv: Record<string, string | undefined> = {
-    ...process.env, PORT: String(port), TINA4_DEBUG: "false", TINA4_RATE_LIMIT: "100000",
+    ...process.env, PORT: String(port), TINA4_DEBUG: "false",
     TINA4_OVERRIDE_CLIENT: "true", TINA4_NO_AI_PORT: "true", TINA4_NO_BROWSER: "true",
   };
   if ((childEnv.TINA4_SECRET ?? "").length < 32) childEnv.TINA4_SECRET = "cors-contract-node-secret-0123456789abcdef";

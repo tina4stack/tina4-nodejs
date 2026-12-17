@@ -47,7 +47,6 @@ async function check(label: string, body: () => Promise<boolean | [boolean, stri
 
 const SECRET = "auth-token-contract-secret-0123456789abcdef";
 process.env.TINA4_SECRET = SECRET;
-process.env.TINA4_RATE_LIMIT = "100000";
 delete process.env.TINA4_API_KEY;
 delete process.env.TINA4_TOKEN_LIMIT;
 setFormTokenSessionId("");
@@ -330,7 +329,6 @@ try {
 } finally {
   server.close();
   rmSync(root, { recursive: true, force: true });
-  delete process.env.TINA4_RATE_LIMIT;
 }
 
 // ── a form token still passes csrf (its own server: CSRF is a global gate) ──

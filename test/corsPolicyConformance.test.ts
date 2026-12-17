@@ -87,7 +87,6 @@ writeFileSync(
   + "}\n"
 );
 
-process.env.TINA4_RATE_LIMIT = "100000";
 let port = 3411;
 
 interface Result { status: number; headers: http.IncomingHttpHeaders; }
@@ -289,7 +288,6 @@ console.log("\n--- one implementation ---");
 delete process.env.TINA4_CORS_METHODS;
 delete process.env.TINA4_CORS_ORIGINS;
 delete process.env.TINA4_CORS_CREDENTIALS;
-delete process.env.TINA4_RATE_LIMIT;
 rmSync(root, { recursive: true, force: true });
 
 console.log(`\n${"=".repeat(50)}`);

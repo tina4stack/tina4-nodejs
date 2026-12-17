@@ -24,6 +24,8 @@ export type {
 
 export { startServer, resolvePortAndHost, loopbackBindHosts, handle, start, stop, httpReason, resolveTemplate, resetTemplateCache, templateAutoRoutingEnabled, isBannerSuppressed } from "./server.js";
 export { background, stopAllBackgroundTasks, backgroundTaskCount } from "./background.js";
+export { onShutdown, isShuttingDown, resolveShutdownBudget, drainWholeSeconds, ShutdownCoordinator, ShutdownConfigError, shutdownCoordinator } from "./shutdown.js";
+export type { ShutdownBudget, ShutdownHandle, ShutdownState } from "./shutdown.js";
 export {
   tcpService,
   tcp,
@@ -46,7 +48,7 @@ export { Router, RouteGroup, RouteRef, WsRouteRef, defaultRouter, runRouteMiddle
 export { get, post, put, patch, del, any, websocket, del as delete } from "./router.js";
 export type { RouteInfo } from "./router.js";
 export { discoverRoutes, DiscoveryError } from "./routeDiscovery.js";
-export { MiddlewareChain, MiddlewareRunner, MiddlewareProtocolError, cors, requestLogger, CorsMiddleware, CorsConfigError, resolveCorsPolicy, RateLimiterMiddleware, RequestLogger, SecurityHeadersMiddleware, CsrfMiddleware, attachCsrfFromEnv } from "./middleware.js";
+export { MiddlewareChain, MiddlewareRunner, MiddlewareProtocolError, cors, requestLogger, CorsMiddleware, CorsConfigError, resolveCorsPolicy, RequestLogger, SecurityHeadersMiddleware, CsrfMiddleware, attachCsrfFromEnv } from "./middleware.js";
 export type { CorsConfig } from "./middleware.js";
 export { createRequest, makeCaseInsensitiveHeaders, parseMultipart, saveUpload } from "./request.js";
 export type { FormValue } from "./request.js";
@@ -61,9 +63,16 @@ export { loadEnv, getEnv, requireEnv, hasEnv, allEnv, resetEnv, isTruthy } from 
 export { Env } from "./env.js";
 export { Log, LogConfigurationError, LogArgumentError, LogWriteError } from "./logger.js";
 export { createHealthRoute, createHealthRoutes, healthPath } from "./health.js";
-export { rateLimiter, RateLimitConfigError } from "./rateLimiter.js";
-export { isTrustedProxy, trustedProxyNetworks, resolveClientIp, resetTrustedProxyCache } from "./trustedProxy.js";
-export type { RateLimiterConfig } from "./rateLimiter.js";
+export {
+  rateLimiter, RateLimiter, RateLimiterMiddleware, RateLimitConfigError, RateLimitProviderUnavailable, RateLimitCoordinator,
+  MemoryRateLimitStore, RedisRateLimitStore, rateLimitCoordinator, isRateLimitDegraded, loadRateLimitPolicy,
+  parseRateLimitPolicy, currentRateLimitPolicy,
+} from "./rateLimiter.js";
+export {
+  isTrustedProxy, trustedProxyNetworks, resolveClientIp, resetTrustedProxyCache, parseTrustedProxies,
+  TrustedProxyConfigError,
+} from "./trustedProxy.js";
+export type { RateLimiterConfig, RateLimitDecision, RateLimitPolicy, RateLimitStore } from "./rateLimiter.js";
 export {
   HTTP_OK, HTTP_CREATED, HTTP_ACCEPTED, HTTP_NO_CONTENT,
   HTTP_MOVED, HTTP_REDIRECT, HTTP_NOT_MODIFIED,
