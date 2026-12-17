@@ -462,7 +462,16 @@ jobs:
           done
           echo "MinIO never became healthy"; docker logs tina4-minio; exit 1
 
+      # graph.test.ts needs Neo4j, Memgraph and ArangoDB, which this job does not
+      # provision, so here its live cases would only skip. It runs in the `graph`
+      # job instead. TINA4_TEST_RELOCATED keeps it out of this run, and run-all.ts
+      # lists it in the summary; the notice puts it on the run page too.
+      - name: Graph suite runs in the graph job
+        run: echo "::notice title=Graph suite relocated::test/graph.test.ts is excluded here and runs in the graph job"
+
       - name: Run tests
+        env:
+          TINA4_TEST_RELOCATED: graph.test.ts
         run: npm test
 
       - name: Run the Mongo suites against the MongoDB 8 replica set
@@ -631,3 +640,99 @@ jobs:
           npx tsx test/firebirdCharset.test.ts
           npx tsx test/firebirdUrl.test.ts
           npx tsx test/firebirdMigrationLedger.test.ts
+
+  # The graph layer (@tina4/orm graph adapters) runs against REAL Neo4j, Memgraph
+  # and ArangoDB in its OWN job, the twin of tina4-php's `graph` job: the same
+  # images, ports, credentials and TINA4_TEST_*_URL values, which also match the
+  # tina4-documentation lab (lab/compose.yaml, lab/lab-env.sh). The drivers
+  # (neo4j-driver, arangojs) come with the workspace install. The `test` job
+  # leaves graph.test.ts out (TINA4_TEST_RELOCATED), so this is where it runs.
+  #
+  # graph.test.ts reports a live engine it cannot reach as one SKIP line, and a
+  # plain exit code cannot tell that from a pass, so the guard step counts: each
+  # of neo4j, memgraph and arango must pass at least one case and skip none, and
+  # every skip in the run must be a [needs:ultipa] one. The Ultipa community
+  # edition ships no image, so its cases run on the lab (TINA4_TEST_ULTIPA_URL).
+  graph:
+    runs-on: ubuntu-latest
+
+    services:
+      neo4j:
+        image: neo4j:5.26-community
+        ports:
+          - 24122:7687
+        env:
+          NEO4J_AUTH: neo4j/tina4-graph
+          NEO4J_server_memory_heap_max__size: 1G
+        options: >-
+          --health-cmd "cypher-shell -u neo4j -p tina4-graph 'RETURN 1'"
+          --health-interval 5s
+          --health-timeout 15s
+          --health-retries 40
+
+      memgraph:
+        image: memgraph/memgraph:2.21.0
+        ports:
+          - 24123:7687
+        options: >-
+          --health-cmd "echo 'RETURN 1;' | mgconsole"
+          --health-interval 5s
+          --health-timeout 10s
+          --health-retries 40
+
+      arangodb:
+        image: arangodb:3.12
+        ports:
+          - 24124:8529
+        env:
+          ARANGO_ROOT_PASSWORD: tina4
+        options: >-
+          --health-cmd "wget -q -O- http://root:tina4@127.0.0.1:8529/_api/version | grep -q version"
+          --health-interval 5s
+          --health-timeout 10s
+          --health-retries 40
+
+    env:
+      TINA4_REQUIRE_SERVICES: '1'
+      TINA4_NO_BROWSER: 'true'
+      TINA4_TEST_NEO4J_URL: neo4j://neo4j:tina4-graph@127.0.0.1:24122
+      TINA4_TEST_MEMGRAPH_URL: memgraph://127.0.0.1:24123
+      TINA4_TEST_ARANGO_URL: arango://root:tina4@127.0.0.1:24124
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies
+        run: npm install
+
+      # Fail before the suite if a driver is missing, so a broken install can
+      # never look like a server problem.
+      - name: Assert the graph drivers are installed
+        run: |
+          node -e "for (const p of ['neo4j-driver', 'arangojs']) { require.resolve(p, { paths: ['packages/orm'] }); console.log(p + ' ok'); }"
+
+      - name: Run the graph suite (no-silent-skip guard)
+        run: |
+          set -o pipefail
+          npx tsx test/graph.test.ts 2>&1 | tee "$RUNNER_TEMP/graph.log"
+          log=$(sed 's/\x1b\[[0-9;]*m//g' "$RUNNER_TEMP/graph.log")
+          bad=0
+          for e in neo4j memgraph arango; do
+            p=$(printf '%s\n' "$log" | grep -c "PASS \[$e\]" || true)
+            s=$(printf '%s\n' "$log" | grep -cE "SKIP .*\[$e\]" || true)
+            echo "$e: $p passed, $s skipped"
+            if [ "$p" -eq 0 ] || [ "$s" -ne 0 ]; then
+              echo "::error::$e did not run every graph case"; bad=1
+            fi
+          done
+          u=$(printf '%s\n' "$log" | grep -c "SKIP .*\[needs:ultipa\]" || true)
+          echo "ultipa: $u skipped, [needs:ultipa] (lab-only)"
+          stray=$(printf '%s\n' "$log" | grep -E "^[[:space:]]*SKIP " | grep -v "\[needs:ultipa\]" || true)
+          if [ -n "$stray" ]; then
+            echo "::error::untagged or non-Ultipa skip:"; printf '%s\n' "$stray"; bad=1
+          fi
+          exit $bad
