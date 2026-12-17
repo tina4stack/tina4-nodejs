@@ -1667,10 +1667,10 @@ export async function createBackend(config?: {
   // backend (persistent, zero-dep, always available) rather than silently
   // degrading to a no-op cache. Mirrors the Python master.
   if (typeof backend.isAvailable === "function" && !(await backend.isAvailable())) {
-    // eslint-disable-next-line no-console
+    // Through Tina4's Log, like Python and the swallowed-operation warning.
     const installHint = backend.missingDriver?.() ?? null;
-    console.warn(
-      `[tina4] Cache backend '${backendName}' is unavailable ` +
+    Log.warning(
+      `Cache backend '${backendName}' is unavailable ` +
       `(driver missing or service unreachable) — falling back to 'file'.` +
       (installHint ? ` ${installHint}` : ""),
     );
