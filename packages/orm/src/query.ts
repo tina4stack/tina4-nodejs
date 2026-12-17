@@ -226,7 +226,7 @@ export function buildQuery(
   // clamped instead of a 500. page is re-derived from the clamped offset.
   const limit = Math.max(1, Math.min(options.limit ?? DEFAULT_ROW_CAP, DEFAULT_ROW_CAP));
   const offset = Math.min((Math.max(options.page ?? 1, 1) - 1) * limit, MAX_OFFSET);
-  const page = Math.floor(offset / limit) + 1;
+  const page = Math.min(Math.floor(offset / limit) + 1, MAX_OFFSET);
 
   const pageSql = `SELECT * FROM ${quote(tableName)} ${whereClause} ${orderClause}`.trimEnd();
   const sql = `SELECT * FROM ${quote(tableName)} ${whereClause} ${orderClause} LIMIT ? OFFSET ?`;
