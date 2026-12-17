@@ -70,9 +70,8 @@ mkdirSync(join(TEST_DIR, "src/routes"), { recursive: true });
 writeFileSync(join(TEST_DIR, "package.json"), '{"type":"module"}');
 writeFileSync(join(PUBLIC_DIR, "app.css"), ASSET_BODY);
 
-// Keep the run production-clean: no dev toolbar / AI dual-port, generous rate limit.
+// Keep the run production-clean: no dev toolbar / AI dual-port.
 delete process.env.TINA4_DEBUG;
-process.env.TINA4_RATE_LIMIT = "10000";
 
 console.log("=== Static Cache Policy Tests ===\n");
 
@@ -136,7 +135,6 @@ try {
   exitCode = 1;
 } finally {
   server.close();
-  delete process.env.TINA4_RATE_LIMIT;
   try { rmSync(TEST_DIR, { recursive: true, force: true }); } catch {}
 }
 

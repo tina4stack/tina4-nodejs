@@ -75,7 +75,6 @@ function freshDir(tag: string): string {
 async function boot(dir: string, dev: boolean, port: number) {
   process.env.TINA4_DEBUG = dev ? "true" : "false";
   process.env.TINA4_OVERRIDE_CLIENT = "true";
-  process.env.TINA4_RATE_LIMIT = "10000";
   process.env.TINA4_NO_AI_PORT = "true";
   process.env.TINA4_NO_BROWSER = "true";
   delete process.env.TINA4_TEMPLATE_ROUTING;
@@ -153,7 +152,6 @@ async function main() {
   if (origDebug !== undefined) process.env.TINA4_DEBUG = origDebug;
   else delete process.env.TINA4_DEBUG;
   delete process.env.TINA4_OVERRIDE_CLIENT;
-  delete process.env.TINA4_RATE_LIMIT;
   delete process.env.TINA4_NO_AI_PORT;
   delete process.env.TINA4_NO_BROWSER;
 

@@ -36,7 +36,6 @@ const LOG_DIR = join(root, "logs");
 process.env.TINA4_LOG_OUTPUT = "file";
 process.env.TINA4_LOG_DIR = LOG_DIR;
 process.env.TINA4_DEBUG = "false";
-process.env.TINA4_RATE_LIMIT = "100000";
 process.env.TINA4_NO_BROWSER = "true";
 process.env.TINA4_SSE_HEARTBEAT = "0";
 

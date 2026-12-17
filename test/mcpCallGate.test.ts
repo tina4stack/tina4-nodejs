@@ -149,7 +149,7 @@ writeFileSync(
   "export default async function (_req: any, res: any) { return res.json({ ok: true }); }\n",
 );
 
-setEnv({ TINA4_RATE_LIMIT: "10000", TINA4_NO_AI_PORT: "true", TINA4_DEBUG: "true" });
+setEnv({ TINA4_RATE_LIMIT: undefined, TINA4_NO_AI_PORT: "true", TINA4_DEBUG: "true" });
 
 console.log("=== MCP /call REST shim gate — remote unauth tool-exec lock (MCP-02) ===\n");
 

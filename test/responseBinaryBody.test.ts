@@ -44,7 +44,6 @@ function assert(label: string, condition: boolean, detail = "") {
 }
 
 process.env.TINA4_NO_BROWSER = "true";
-process.env.TINA4_RATE_LIMIT = "100000";
 
 const ALL_BYTES = Buffer.from(Array.from({ length: 256 }, (_, i) => i));
 

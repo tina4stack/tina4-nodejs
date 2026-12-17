@@ -100,7 +100,6 @@ export default async function (req: any, res: any) {
 writeFileSync(join(TEST_DIR, "public/index.html"), "<!doctype html><title>spa</title><div id=app></div>");
 writeFileSync(join(TEST_DIR, "src/public/app.html"), "<!doctype html><title>src public</title><p>app</p>");
 
-process.env.TINA4_RATE_LIMIT = "100000";
 process.env.TINA4_DEBUG = "false";
 for (const key of ["TINA4_HSTS", "TINA4_CSP", "TINA4_FRAME_OPTIONS", "TINA4_CSRF", "TINA4_PUBLIC_DIR"]) delete process.env[key];
 
@@ -153,7 +152,6 @@ delete process.env.TINA4_HSTS;
 delete process.env.TINA4_TRUSTED_PROXIES;
 
 server.close();
-delete process.env.TINA4_RATE_LIMIT;
 try { rmSync(TEST_DIR, { recursive: true, force: true }); } catch { /* ignore */ }
 
 console.log(`\n${"=".repeat(50)}`);

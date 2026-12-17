@@ -50,7 +50,6 @@ process.env.TINA4_SWAGGER_ENABLED = "false";
 process.env.TINA4_DEBUG = "false";
 process.env.TINA4_NO_AI_PORT = "true";
 process.env.TINA4_NO_BROWSER = "true";
-process.env.TINA4_RATE_LIMIT = "100000";
 
 const BASE = mkdtempSync(join(tmpdir(), "tina4-static-decoding-"));
 const PUBLIC = join(BASE, "public");

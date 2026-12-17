@@ -13,6 +13,27 @@ https://tina4.com/nodejs/36-releases
 - `.cache()` on a route set a flag nothing read, so the route was never cached unless `responseCache` was also listed as middleware. Now `.cache()` puts the route behind the response cache with no middleware listed, for every route the ref holds (`any()` and group routes included). `.cache(ttl)` takes an optional TTL in seconds; with none it is `TINA4_CACHE_TTL` (default 60). It is the same `responseCache` with the same rules (no-store, RFC 9111 freshness, per-credential entries, never a page with a cookie-bound form token). A route that also lists `responseCache` runs it once.
 - Upgrading: a route marked `.cache()` that relied on the declaration doing nothing will now serve cached responses for its TTL. Remove `.cache()` from any route whose GET response must be fresh on every request.
 
+### Breaking: rate limiting settled (ADR-0049)
+
+Node was the one port that limited every app by default. It no longer does: rate limiting is off until `TINA4_RATE_LIMIT` turns it on, the same in all four frameworks. What it does once on, and what it accepts, changed too.
+
+- **Off by default.** `startServer()` no longer registers a limiter unless `TINA4_RATE_LIMIT` turns it on; with it unset nothing is refused with 429 and no response carries an `X-RateLimit-*` header. Before, every app was limited at 100 requests per 60 seconds per client address, health probes aside.
+  **Migrate:** Node no longer rate-limits unless you ask. To keep the old behaviour set TINA4_RATE_LIMIT=100 in .env (100 per 60 seconds, the old default), or TINA4_RATE_LIMIT=true for the new default of 240 per 60 seconds.
+- **A token bucket replaces the sliding window.** The limit is the burst and tokens come back at limit/window a second, so a client that used its quota gets one request back every window/limit seconds instead of all of them at the end of the window. A refused request takes no token.
+- **`TINA4_RATE_LIMIT=true` (or `on`, `yes`) turns it on at 240 per 60 seconds**; a positive whole number is still the limit. `TINA4_RATE_WINDOW` accepts decimals (`0.5`) and is checked even while the limiter is off.
+  **Migrate:** a window that is not a plain decimal (`1e2`, `.5`) now stops startup naming `TINA4_RATE_WINDOW`; write it out (`100`, `0.5`).
+- **`X-RateLimit-Reset` is the Unix time the bucket is full again** (it was the end of the oldest request's window), and `X-RateLimit-Remaining` is the whole tokens left. Both are written last, so a route that sets an `X-RateLimit-*` header no longer changes what goes on the wire.
+- **The 429 body is `{"error":"Too Many Requests","status":429,"retry_after":N}`** with `Retry-After: N`, `Cache-Control: no-store`, the security headers and CORS for an allowed origin, and no body for HEAD. `rateLimiter()` and `RateLimiterMiddleware` sent `{"error":"Too Many Requests","statusCode":429,"message":"Rate limit exceeded. Try again in N seconds."}`, and `RateLimiter.apply()` sent `{"error":"Too Many Requests","retryAfter":N}`.
+  **Migrate:** a client that read `statusCode`, `message` or `retryAfter` from the 429 reads `status` and `retry_after`, or the `Retry-After` header.
+- **`TINA4_TRUSTED_PROXIES` is validated at startup.** A malformed entry (an empty member, a port, brackets, a zone id, a hostname, a zero-padded octet, a bad prefix) stopped being skipped with a log line: `startServer()` now refuses to start, naming it. A JSON array (`["10.0.0.0/8", "fd00::/8"]`) is accepted too, and an entry with host bits set names its network (`10.0.0.5/8` is `10.0.0.0/8`). Changed to an invalid value after boot, it trusts no proxy and says so once.
+  **Migrate:** fix the entry the error names.
+- **A malformed `X-Forwarded-For` from a trusted proxy is ignored as a whole** and the proxy's own address is the client (`req.ip` and the limiter's key, one resolver); when every hop is a trusted proxy the leftmost one is the client (it was the proxy), a list in `X-Real-IP` is ignored, and every address is canonical (IPv6 compressed lower case, IPv4-mapped unmapped). Before, the malformed text itself could become the client address.
+  **Migrate:** code that compared `req.ip` with a hand-written IPv6 or `::ffff:` form compares with the canonical one (`2001:db8::1`, `203.0.113.9`).
+- **New `TINA4_RATE_LIMIT_URL`**: `memory://` (default) or `redis://` / `valkey://` (`[[user]:password@]host[:port][/db][?prefix=name]`) to share one quota between workers, through one atomic Lua script on Tina4's own RESP client (no driver). With limiting on, `memory://` and more than one worker (the production cluster, or `WEB_CONCURRENCY` above 1) stops startup, and so does a Redis that does not answer. An outage after startup lets requests through, logs one error a minute and sets `isRateLimitDegraded()` until Redis answers again; it never falls back to memory.
+  **Migrate:** an app that turns limiting on under `TINA4_PRODUCTION=true` on a multi-core host sets `TINA4_RATE_LIMIT_URL=redis://...`; before, each cluster worker counted on its own and the quota was multiplied by the worker count.
+- **One coordinator per process.** The dispatcher, `RateLimiterMiddleware`, `rateLimiter()` and `new RateLimiter()` without numbers share one set of buckets and never count one request twice; `rateLimiter({ limit, windowSeconds })` and `new RateLimiter({ limit, windowSeconds })` remain a route's own limit.
+  **Migrate:** `RateLimiter.check()`, `RateLimiter.reset()` and `RateLimiterMiddleware.check()` return promises (`await` them), and `RateLimiterMiddleware.check()` now takes a token (it only looked before); `loadRateLimitPolicy()` returns a promise. `RateLimiter.resetWarnings()` is gone (use `resetRateLimitPolicy()`), as are the `slidingWindowHit`, `sweepExpired` and `sweepIntervalMs` helpers; the `cleanupIntervalMs` option is ignored, because refilled buckets are swept at most once a window.
+
 ### A public form page stores no session (ADR-0119)
 
 - `{{ form_token() }}` rendered for a visitor without a session binds the token to a signed `tina4_csrf` cookie (HttpOnly, SameSite=Lax, Path=/, Secure on HTTPS, browser-session lifetime) instead of storing a session. A visitor with a session keeps the session binding. `CsrfMiddleware` refuses a cookie-bound token without its cookie, with a cookie whose signature does not verify, or with another visitor's cookie (403 `CSRF_INVALID`).
@@ -29,6 +50,22 @@ https://tina4.com/nodejs/36-releases
 - **`addHeader()` appends** a value (a second field line) and returns the builder; `header()` still replaces.
 - `status()` and the status arguments accept only a whole number from 200 to 599 (`TypeError`/`RangeError`); `redirect()` only 301, 302, 303, 307 and 308. `html()`, `text()` and `xml()` take a string only (`TypeError` otherwise).
 - New exports: `ResponseSerializationError`, `ResponseAlreadyCommitted`, `toResponseData`, `toResponseJson`, `isoInstant`, `MIME_TABLE`, `isAnswered`, `commitResponse`. New readers on the builder: `getStatus()`, `getHeader()`, `getHeaders()`, `getBody()`.
+
+### Breaking: a bad shutdown timeout stops the start (ADR-0047)
+
+- **`TINA4_SHUTDOWN_TIMEOUT` must be a positive number of seconds.** `0`, a negative number, or anything that is not a plain decimal (`abc`, `30s`, `1e3`, `Infinity`) now makes `startServer()` throw a `ShutdownConfigError` naming the variable, before anything listens. It used to log a warning and drain for 30 seconds. Migrate: set a positive number (fractions are fine, `7.5`), or remove the variable for the 30-second default.
+- **`TINA4_SHUTDOWN_TIMEOUT=0` no longer means close immediately.** Use a small positive budget such as `0.5`.
+- **The timeout is the whole shutdown budget, split in two.** In-flight requests drain for `timeout - reserve`; the hooks, the database close and the final log flush then get a guaranteed reserve of `min(5s, timeout / 4)`. With the default 30s, requests drain for 25s.
+- **The production cluster drains and exits 0.** SIGTERM or SIGINT to the cluster primary (process 1 in a container) used to kill it with 143 and cut off every worker's in-flight request. The primary now stops respawning, tells every worker to drain, waits for them inside the budget, kills only workers still running at the deadline, and exits 0.
+
+### Added
+
+- **`onShutdown(fn)`** runs a function, sync or async, when the process shuts down gracefully. Hooks run once, newest first, before Tina4 closes its own resources, so the database is still open; one that throws is logged and the next still runs. It returns a handle whose `remove()` takes it back, and registering once shutdown has started throws. `isShuttingDown()` says whether it has started. Also exported: `resolveShutdownBudget`, `drainWholeSeconds`, `ShutdownCoordinator`, `ShutdownConfigError`, `shutdownCoordinator`.
+- Shutdown logs the same events in all four frameworks: `shutdown_started`, `shutdown_timeout`, `shutdown_resource_error` and `shutdown_completed outcome=drained|forced`.
+
+### Fixed
+
+- A SIGTERM that arrived while the server was still starting (after the port first answered, before the handlers were set up) killed the process with 143 instead of draining. The signal handlers are now set up first thing in `startServer()`, and a signal that arrives early is run as soon as the server can drain. This was the intermittent `gracefulShutdown.test` "a teardown throw during shutdown still exits 0" failure on CI.
 
 ### Added
 
@@ -51,6 +88,10 @@ https://tina4.com/nodejs/36-releases
 - The request path is the path as sent: dot segments are no longer resolved, so `/x/../users` gets 404 (it reached `/users`).
 - Passwords hashed by tina4-nodejs 3.0.0 to 3.10.67 (`pbkdf2_sha256:iterations:salt:hash`) still verify. New `needsRehash(hash)` is true for them (and for hashes with fewer iterations), so after `checkPassword` passes the app stores `hashPassword(password)` in the `$` form; the generated `/api/auth/login` route now does this. `hashPassword` only ever writes the `$` form.
 - **The gallery has moved to [tina4stack/tina4-demos](https://github.com/tina4stack/tina4-demos)** (ADR-0120) (the `nodejs/` folder). If you deployed a gallery demo into `src/`, delete it; [`demos/README.md`](demos/README.md) lists the files. The package no longer ships `packages/core/gallery/`, the dev admin no longer serves `/__dev/api/gallery` or `/__dev/api/gallery/deploy`, and the welcome page shows a short Demos section with links to the demos repository instead of the gallery cards and **Deploy** buttons. The welcome page makes no request of its own.
+
+### Fixes
+
+- The Redis/Valkey cache client reconnects after its server restarts. It kept its first connection for life, so once Redis went away every later cache read and write failed until the process restarted.
 
 ## 3.13.170 - 2026-12-05
 

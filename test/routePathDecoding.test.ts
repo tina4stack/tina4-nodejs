@@ -34,7 +34,6 @@ import { freePort } from "./freePort.ts";
 import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 delete process.env.TINA4_DEBUG;
-process.env.TINA4_RATE_LIMIT = "100000";
 process.env.TINA4_SECRET = "route-path-decoding-secret-0123456789";
 
 const SCRATCH_DIR = mkdtempSync(join(tmpdir(), "tina4-route-decoding-"));
@@ -171,7 +170,6 @@ try {
 } finally {
   server.close();
   try { rmSync(SCRATCH_DIR, { recursive: true, force: true }); } catch {}
-  delete process.env.TINA4_RATE_LIMIT;
 }
 
 console.log(`\n${"=".repeat(50)}`);

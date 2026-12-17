@@ -114,7 +114,6 @@ writeFileSync(
   "export default async function (_req: any, res: any) { return res.json({ ok: true }); }\n",
 );
 
-process.env.TINA4_RATE_LIMIT = "10000";
 process.env.TINA4_NO_AI_PORT = "true"; // single port — don't spin up the +1000 AI port
 
 console.log("=== MCP Endpoint Tests ===\n");
@@ -398,7 +397,6 @@ serverOff.close();
 // Cleanup
 closeDatabase();
 delete (globalThis as any).__tina4_db;
-delete process.env.TINA4_RATE_LIMIT;
 delete process.env.TINA4_NO_AI_PORT;
 delete process.env.TINA4_DEBUG;
 // Restore cwd BEFORE removing TEST_DIR (it is the current working directory).

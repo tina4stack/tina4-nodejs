@@ -69,7 +69,6 @@ process.env.TINA4_LOG_LEVEL = "DEBUG";
 process.env.TINA4_LOG_FORMAT = "json";
 process.env.TINA4_SUPPRESS = "true";
 process.env.TINA4_NO_BROWSER = "true";
-process.env.TINA4_RATE_LIMIT = "10000";
 process.env.TINA4_OVERRIDE_CLIENT = "true";
 
 const { startServer } = await import("../packages/core/src/index.ts");
@@ -315,7 +314,6 @@ console.log("=== Dual development/test port (feature 128) ===\n");
 delete process.env.TINA4_DEBUG;
 delete process.env.TINA4_NO_AI_PORT;
 delete process.env.TINA4_OVERRIDE_CLIENT;
-delete process.env.TINA4_RATE_LIMIT;
 delete process.env.TINA4_NO_BROWSER;
 delete process.env.TINA4_SUPPRESS;
 rmSync(LOG_DIR, { recursive: true, force: true });

@@ -101,7 +101,6 @@ export default async function(req: any, res: any) {
 `);
 
 // Keep the run single-process and quiet.
-process.env.TINA4_RATE_LIMIT = "100000";
 
 const { startServer } = await import("../packages/core/src/index.ts");
 
@@ -147,7 +146,6 @@ try {
 } finally {
   server.close();
   try { rmSync(TEST_DIR, { recursive: true, force: true }); } catch {}
-  delete process.env.TINA4_RATE_LIMIT;
 }
 
 console.log(`\n${"=".repeat(50)}`);
