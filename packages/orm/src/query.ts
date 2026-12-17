@@ -8,6 +8,14 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import type { FieldDefinition, QueryOptions } from "./types.js";
 import { DEFAULT_ROW_CAP } from "./database.js";
+
+/**
+ * The offset ceiling, 2^53-1 (Number.MAX_SAFE_INTEGER): the largest integer
+ * every runtime in the family holds exactly, inside PostgreSQL's bigint. A
+ * bigger offset - sent directly or derived from a huge ?page= - is clamped to
+ * it rather than reaching the driver, where it was a 500.
+ */
+export const MAX_OFFSET = Number.MAX_SAFE_INTEGER;
 import { quoteIdentifierAnsi } from "./adapters/sqlDialect.js";
 
 export interface ParsedQuery {
@@ -212,9 +220,13 @@ export function buildQuery(
   // limit/offset/page (not just using them locally) lets the caller build the
   // REST envelope from the values the SQL actually used, instead of recomputing
   // the same arithmetic a second time from the raw, unclamped query params.
-  const limit = Math.min(options.limit ?? DEFAULT_ROW_CAP, DEFAULT_ROW_CAP);
-  const page = Math.max(options.page ?? 1, 1);
-  const offset = (page - 1) * limit;
+  // PAGE-DEC-01 completed (3.13.171): the same clamp at the other end. The
+  // per-page size is floored at 1, so ?limit=0 can no longer bypass the cap,
+  // and the offset is clamped to MAX_OFFSET, so a huge ?offset= or ?page= is
+  // clamped instead of a 500. page is re-derived from the clamped offset.
+  const limit = Math.max(1, Math.min(options.limit ?? DEFAULT_ROW_CAP, DEFAULT_ROW_CAP));
+  const offset = Math.min((Math.max(options.page ?? 1, 1) - 1) * limit, MAX_OFFSET);
+  const page = Math.floor(offset / limit) + 1;
 
   const pageSql = `SELECT * FROM ${quote(tableName)} ${whereClause} ${orderClause}`.trimEnd();
   const sql = `SELECT * FROM ${quote(tableName)} ${whereClause} ${orderClause} LIMIT ? OFFSET ?`;
@@ -272,6 +284,12 @@ function addFilterKey(filter: Record<string, unknown>, key: string, value: strin
   (filter[field] as Record<string, string>)[operator] = value;
 }
 
+/** A query-string value as a whole number (optional sign, surrounding spaces), else undefined. */
+function queryInt(value: string | undefined): number | undefined {
+  if (value === undefined || !/^\s*[+-]?\d+\s*$/.test(value)) return undefined;
+  return Number(value.trim());
+}
+
 export function parseQueryString(query: Record<string, string>): QueryOptions {
   const options: QueryOptions = {};
 
@@ -284,14 +302,21 @@ export function parseQueryString(query: Record<string, string>): QueryOptions {
   // ADR-0094: the CRUD grid's search + single-column sort direction.
   if (query.search !== undefined) options.search = query.search;
   if (query.sort_dir !== undefined) options.sortDir = query.sort_dir;
-  if (query.page) options.page = parseInt(query.page, 10);
-  if (query.limit) options.limit = parseInt(query.limit, 10);
+  // A non-numeric ?page= / ?limit= / ?offset= falls back to its default, as in
+  // Python: parseInt("abc") is NaN, and Math.max(1, NaN) is NaN, which reached
+  // the SQL as a 500.
+  const page = queryInt(query.page);
+  if (page !== undefined) options.page = page;
+  const limit = queryInt(query.limit);
+  if (limit !== undefined) options.limit = limit;
   // Allow ?offset= as an alternative to ?page= (offset-based pagination)
-  if (query.offset !== undefined) {
-    const offset = parseInt(query.offset, 10);
-    const limit = options.limit ?? 100;
+  const offset = queryInt(query.offset);
+  if (offset !== undefined) {
+    // Floor the divisor at 1 so ?limit=0 cannot divide by zero (NaN page); a
+    // negative ?offset= floors to page <= 0, which buildQuery clamps to page 1.
+    const divisor = Math.max(1, options.limit ?? DEFAULT_ROW_CAP);
     // Convert offset → page so the rest of the pipeline stays unchanged
-    options.page = Math.floor(offset / limit) + 1;
+    options.page = Math.floor(offset / divisor) + 1;
   }
 
   return options;
