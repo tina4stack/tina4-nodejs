@@ -62,7 +62,29 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  * DISABLED (<= 0) MEANS THE OLD BEHAVIOUR, exactly. Neither layer is applied,
  * so each driver keeps whatever it did before this existed.
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import { Log } from "../../core/src/index.js";
+
+/**
+ * The readiness deadline a database probe runs under (ADR-0046 decision B),
+ * as a performance.now() instant. Inside withReadinessDeadline() every connect
+ * budget below is cut to the time left, so a probe that has to reconnect to a
+ * blackholed server gives up AT the readiness deadline - through the same two
+ * layers (the driver's knob, then the outer bound) - instead of holding a
+ * socket for the full TINA4_DATABASE_CONNECT_TIMEOUT after the probe answered.
+ */
+const readinessDeadline = new AsyncLocalStorage<number>();
+
+/** Run `fn` with every database connect it makes bounded by `deadline` (a performance.now() instant). */
+export function withReadinessDeadline<T>(deadline: number, fn: () => Promise<T>): Promise<T> {
+  return readinessDeadline.run(deadline, fn);
+}
+
+/** Milliseconds left before the readiness deadline of this async context, or null outside a probe. */
+export function readinessRemainingMillis(): number | null {
+  const deadline = readinessDeadline.getStore();
+  return deadline === undefined ? null : Math.max(1, Math.ceil(deadline - performance.now()));
+}
 
 /** Seconds. Long enough for a cold cross-region connect, short enough to page. */
 export const DEFAULT_DATABASE_CONNECT_TIMEOUT_SECONDS = 10;
@@ -79,6 +101,14 @@ export const DEFAULT_DATABASE_CONNECT_TIMEOUT_SECONDS = 10;
  * so calling it twice would warn twice about one typo.
  */
 export function connectTimeoutMillis(): number | null {
+  const configured = configuredConnectTimeoutMillis();
+  const remaining = readinessRemainingMillis();
+  if (remaining === null) return configured;
+  return configured === null ? remaining : Math.min(configured, remaining);
+}
+
+/** TINA4_DATABASE_CONNECT_TIMEOUT in milliseconds, or null when disabled. */
+function configuredConnectTimeoutMillis(): number | null {
   const raw = process.env.TINA4_DATABASE_CONNECT_TIMEOUT;
   if (raw === undefined || raw.trim() === "") {
     return DEFAULT_DATABASE_CONNECT_TIMEOUT_SECONDS * 1000;

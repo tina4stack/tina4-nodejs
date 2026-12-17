@@ -153,8 +153,12 @@ console.log("\n--- TINA4_HEALTH_PATH ---");
 assert("TINA4_HEALTH_PATH default is /__health", healthPath() === "/__health");
 process.env.TINA4_HEALTH_PATH = "/api/healthz";
 assert("TINA4_HEALTH_PATH override honoured", healthPath() === "/api/healthz");
+// Strict since ADR-0046: a value that needs repair is refused, never repaired.
 process.env.TINA4_HEALTH_PATH = "alive";
-assert("TINA4_HEALTH_PATH adds leading slash", healthPath() === "/alive");
+let refused = "";
+try { healthPath(); } catch (err) { refused = (err as Error).message; }
+assert("TINA4_HEALTH_PATH without a leading slash is refused, not repaired",
+  refused.includes("TINA4_HEALTH_PATH"), refused);
 delete process.env.TINA4_HEALTH_PATH;
 
 // ── router.ts: TINA4_TRAILING_SLASH_REDIRECT ───────────────────────

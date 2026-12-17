@@ -212,5 +212,12 @@ ENV NODE_ENV=production \
     TINA4_OVERRIDE_CLIENT=true \
     TINA4_DEBUG=false
 
+# Liveness for Docker and Swarm (ADR-0046): GET /health, the permanent alias,
+# with the node already in this image - no curl, no wget. The client gives up
+# after 2.5s, inside Docker's 3s timeout, and only a 2xx exits 0; a 404, a 503,
+# a refused connection or a hang all exit 1. Kubernetes ignores HEALTHCHECK
+# and uses its own probes: /health for liveness, /ready for readiness.
+HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 CMD ["node", "-e", "setTimeout(()=>process.exit(1),2500).unref();require('http').get({host:'127.0.0.1',port:process.env.PORT||7148,path:'/health',timeout:2000},r=>process.exit(r.statusCode>=200&&r.statusCode<300?0:1)).on('error',()=>process.exit(1)).on('timeout',()=>process.exit(1))"]
+
 # Plain node on compiled JS. One process.
 CMD ["node", "app.js"]

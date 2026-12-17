@@ -257,6 +257,7 @@ get("/s02", (_req: any, res: any) => {
 });
 get("/s03", (_req: any, res: any) => res.json({ csv: typeof res.csv, addCorsHeaders: typeof res.addCorsHeaders }));
 
-get("/ready", () => ({ ready: true }));
+// No route of its own on /ready: that path is the framework's readiness probe
+// (ADR-0046), which the suite polls to know this server is up.
 
 await startServer({ port: PORT, host: "127.0.0.1", routesDir: join(ROOT, "src", "routes") } as never);
