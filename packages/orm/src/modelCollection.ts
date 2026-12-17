@@ -135,7 +135,9 @@ export class ModelCollection<T = unknown> extends Array<T> {
    */
   toPaginate(): PaginateEnvelope {
     const perPage = this._limit > 0 ? this._limit : this.length;
-    const page = perPage > 0 ? Math.floor(this._offset / perPage) + 1 : 1;
+    // Capped at 2^53-1 so the envelope always serialises: an offset at that
+    // ceiling with a one-row page would derive 2^53 (PAGE-DEC-01).
+    const page = Math.min(perPage > 0 ? Math.floor(this._offset / perPage) + 1 : 1, Number.MAX_SAFE_INTEGER);
     const totalPages = perPage > 0 ? Math.max(1, Math.ceil(this._total / perPage)) : 1;
     // `.map` returns a plain Array here (see [Symbol.species]). Each model is
     // serialised via toDict() — the same shape the framework emits for a model

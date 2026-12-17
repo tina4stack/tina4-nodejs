@@ -50,6 +50,9 @@ import {
   bindDatabase,
   createAdapterFromUrl,
   closeDatabase,
+  BaseModel,
+  Database,
+  buildQuery,
 } from "../packages/orm/src/index.ts";
 import type { DiscoveredModel } from "../packages/orm/src/index.ts";
 import { TestClient, defaultRouter } from "../packages/core/src/index.ts";
@@ -131,7 +134,16 @@ async function list(query: string): Promise<{ statusCode: number; body: any }> {
 
 const names = (body: any): string[] => (Array.isArray(body?.records) ? body.records.map((r: any) => r.name) : []);
 
-async function runCases(engine: "sqlite" | "postgres"): Promise<void> {
+/** A real ORM model over the same table, for the ModelCollection producer. */
+class PageClampWidgetModel extends BaseModel {
+  static tableName = "page_clamp_widget";
+  static fields = {
+    id: { type: "integer" as const, primaryKey: true, autoIncrement: true },
+    name: { type: "string" as const, required: true },
+  };
+}
+
+async function runCases(engine: "sqlite" | "postgres", db: Database): Promise<void> {
   await seed(engine);
   defaultRouter.clear();
   for (const route of generateCrudRoutes([model])) defaultRouter.addRoute(route);
@@ -258,6 +270,36 @@ async function runCases(engine: "sqlite" | "postgres"): Promise<void> {
       names(body).length === 0 && body?.total === 5, `got ${JSON.stringify(body?.records)} total=${body?.total}`);
   }
 
+  // huge_offset_with_limit_one_reports_a_representable_page: with the offset at
+  // 2^53-1 and a one-row page, floor(offset / limit) + 1 is 2^53, which the
+  // strict JSON encoder refuses. PAGE-DEC-01 (clamp, never refuse): the
+  // reported page is capped at 2^53-1 too.
+  for (const query of ["offset=99999999999999999999&limit=1", "page=99999999999999999999&limit=1"]) {
+    const { statusCode, body } = await list(query);
+    assert(`[${engine}] huge_offset_with_limit_one_reports_a_representable_page: ${query} must not error`,
+      statusCode === 200, `got ${statusCode}: ${JSON.stringify(body).slice(0, 200)}`);
+    assert(`[${engine}] huge_offset_with_limit_one_reports_a_representable_page: ${query} -> offset, limit, page`,
+      body?.offset === MAX_OFFSET && body?.limit === 1 && body?.page === MAX_OFFSET,
+      `got offset=${body?.offset} limit=${body?.limit} page=${body?.page}`);
+    assert(`[${engine}] huge_offset_with_limit_one_reports_a_representable_page: ${query} -> no rows, true total`,
+      names(body).length === 0 && body?.total === 5, `got ${JSON.stringify(body?.records)} total=${body?.total}`);
+  }
+
+  // to_paginate_caps_a_huge_page: both envelope producers - DatabaseResult
+  // (db.fetch) and ModelCollection (the ORM reads) - and buildQuery()'s
+  // returned page cap at 2^53-1 for a direct caller too.
+  {
+    const fetched = (await db.fetch(`SELECT * FROM "page_clamp_widget"`, [], 1, MAX_OFFSET)).toPaginate();
+    assert(`[${engine}] to_paginate_caps_a_huge_page: DatabaseResult page`,
+      fetched.page === MAX_OFFSET && fetched.offset === MAX_OFFSET, `got page=${fetched.page} offset=${fetched.offset}`);
+    const collected = (await PageClampWidgetModel.all(1, MAX_OFFSET)).toPaginate();
+    assert(`[${engine}] to_paginate_caps_a_huge_page: ModelCollection page`,
+      collected.page === MAX_OFFSET && collected.offset === MAX_OFFSET, `got page=${collected.page} offset=${collected.offset}`);
+    const built = buildQuery("page_clamp_widget", { page: 1e20, limit: 1 });
+    assert(`[${engine}] to_paginate_caps_a_huge_page: buildQuery page`,
+      built.page === MAX_OFFSET && built.offset === MAX_OFFSET, `got page=${built.page} offset=${built.offset}`);
+  }
+
   // offset_with_zero_limit_is_not_an_error: ten rows; ?offset=7&limit=0 is a
   // one-row page at offset 7 (w7). The offset->page conversion divides by the
   // limit, so an unfloored zero divisor gave a NaN page.
@@ -294,9 +336,9 @@ async function runCases(engine: "sqlite" | "postgres"): Promise<void> {
 async function main(): Promise<void> {
   // --- sqlite (always) ---
   const tmpDir = mkdtempSync(join(tmpdir(), "tina4-pageclamp-"));
-  await initDatabase({ url: `sqlite:///${join(tmpDir, "pageclamp.db")}` });
+  const sqliteDb = await initDatabase({ url: `sqlite:///${join(tmpDir, "pageclamp.db")}` });
   try {
-    await runCases("sqlite");
+    await runCases("sqlite", sqliteDb);
   } finally {
     closeDatabase();
     rmSync(tmpDir, { recursive: true, force: true });
@@ -314,7 +356,7 @@ async function main(): Promise<void> {
     const adapter = await createAdapterFromUrl(pgUrl());
     bindDatabase(adapter);
     try {
-      await runCases("postgres");
+      await runCases("postgres", new Database(adapter));
     } finally {
       try {
         await adapterExecute(getAdapter(), `DROP TABLE IF EXISTS "page_clamp_widget"`);

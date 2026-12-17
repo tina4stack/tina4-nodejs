@@ -177,7 +177,9 @@ export class DatabaseResult implements Iterable<Record<string, unknown>> {
     }
 
     const perPage = this.limit > 0 ? this.limit : this.records.length;
-    const page = perPage > 0 ? Math.floor(this.offset / perPage) + 1 : 1;
+    // Capped at 2^53-1 so the envelope always serialises: an offset at that
+    // ceiling with a one-row page would derive 2^53 (PAGE-DEC-01).
+    const page = Math.min(perPage > 0 ? Math.floor(this.offset / perPage) + 1 : 1, Number.MAX_SAFE_INTEGER);
     const totalPages = perPage > 0 ? Math.max(1, Math.ceil(this.count / perPage)) : 1;
 
     return {
