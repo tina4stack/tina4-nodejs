@@ -464,14 +464,14 @@ jobs:
 
       # graph.test.ts needs Neo4j, Memgraph and ArangoDB, which this job does not
       # provision, so here its live cases would only skip. It runs in the `graph`
-      # job instead. TINA4_TEST_RELOCATED keeps it out of this run, and run-all.ts
+      # job instead. TINA4_RELOCATED_TESTS keeps it out of this run, and run-all.ts
       # lists it in the summary; the notice puts it on the run page too.
       - name: Graph suite runs in the graph job
         run: echo "::notice title=Graph suite relocated::test/graph.test.ts is excluded here and runs in the graph job"
 
       - name: Run tests
         env:
-          TINA4_TEST_RELOCATED: graph.test.ts
+          TINA4_RELOCATED_TESTS: graph.test.ts
         run: npm test
 
       - name: Run the Mongo suites against the MongoDB 8 replica set
@@ -646,7 +646,7 @@ jobs:
   # images, ports, credentials and TINA4_TEST_*_URL values, which also match the
   # tina4-documentation lab (lab/compose.yaml, lab/lab-env.sh). The drivers
   # (neo4j-driver, arangojs) come with the workspace install. The `test` job
-  # leaves graph.test.ts out (TINA4_TEST_RELOCATED), so this is where it runs.
+  # leaves graph.test.ts out (TINA4_RELOCATED_TESTS), so this is where it runs.
   #
   # graph.test.ts reports a live engine it cannot reach as one SKIP line, and a
   # plain exit code cannot tell that from a pass, so the guard step counts: each
