@@ -139,9 +139,14 @@ class to `.middleware(...)`). What each hook returns decides what happens next (
   to refuse with a 403, or nothing to continue. `[req, res]` also continues; it does not swap
   objects. A response left at 400 or more, or one already written, stops the chain. Anything else
   is a logged 500.
-- `afterX`: change the response in place and return nothing (or return the response). Returning
-  `[req, res]`, `false` or anything else is a logged 500. Every `afterX` runs, whatever an earlier
+- `afterX`: change the response in place and return nothing (or return the response). The
+  `[req, res]` pair also keeps it, with a logged warning (it was a 500 in 3.13.171 only). `false` or
+  anything else is a logged 500. Every `afterX` runs, whatever an earlier
   one returned.
+
+A hook is a `static` method whose name starts with `before` or `after`. A middleware class with none would never
+run, so the app refuses to start and names the class and its route (`MiddlewareConfigError`,
+ADR-0123, 3.13.172).
 
 ```typescript
 import { Router } from "tina4-nodejs";
