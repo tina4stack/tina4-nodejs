@@ -454,15 +454,6 @@
     },
     {
       "ecosystem": "npm",
-      "name": "@isaacs/fs-minipass",
-      "version": "4.0.1",
-      "platform": "",
-      "lock_license": "ISC",
-      "upstream_declaration": "ISC",
-      "evidence": "package-lock.json"
-    },
-    {
-      "ecosystem": "npm",
       "name": "@jridgewell/sourcemap-codec",
       "version": "1.6.0",
       "platform": "",
@@ -482,11 +473,11 @@
     {
       "ecosystem": "npm",
       "name": "@mapbox/node-pre-gyp",
-      "version": "2.0.3",
+      "version": "3.0.0",
       "platform": "",
       "lock_license": "BSD-3-Clause",
       "upstream_declaration": "BSD-3-Clause",
-      "evidence": "package-lock.json"
+      "evidence": "github mapbox/node-pre-gyp@785b0bd79e216ac13b9895f7f44c0203dae11008 (v3.0.0, pinned via package.json overrides): LICENSE + package.json"
     },
     {
       "ecosystem": "npm",
@@ -1147,15 +1138,6 @@
     },
     {
       "ecosystem": "npm",
-      "name": "chownr",
-      "version": "3.0.0",
-      "platform": "",
-      "lock_license": "BlueOak-1.0.0",
-      "upstream_declaration": "BlueOak-1.0.0",
-      "evidence": "package-lock.json"
-    },
-    {
-      "ecosystem": "npm",
       "name": "cliui",
       "version": "8.0.1",
       "platform": "",
@@ -1768,24 +1750,6 @@
     },
     {
       "ecosystem": "npm",
-      "name": "minipass",
-      "version": "7.1.3",
-      "platform": "",
-      "lock_license": "BlueOak-1.0.0",
-      "upstream_declaration": "BlueOak-1.0.0",
-      "evidence": "package-lock.json"
-    },
-    {
-      "ecosystem": "npm",
-      "name": "minizlib",
-      "version": "3.1.0",
-      "platform": "",
-      "lock_license": "MIT",
-      "upstream_declaration": "MIT",
-      "evidence": "package-lock.json"
-    },
-    {
-      "ecosystem": "npm",
       "name": "mongodb",
       "version": "7.10.1",
       "platform": "",
@@ -2318,11 +2282,11 @@
     {
       "ecosystem": "npm",
       "name": "tar",
-      "version": "7.5.24",
+      "version": "8.1.9",
       "platform": "",
       "lock_license": "BlueOak-1.0.0",
       "upstream_declaration": "BlueOak-1.0.0",
-      "evidence": "npm registry tarball tar@7.5.24: LICENSE.md + package.json; sha512 matches package-lock.json"
+      "evidence": "npm registry tarball tar@8.1.9: LICENSE.md + package.json; sha512 matches package-lock.json"
     },
     {
       "ecosystem": "npm",
@@ -2538,15 +2502,6 @@
       "platform": "",
       "lock_license": "ISC",
       "upstream_declaration": "ISC",
-      "evidence": "package-lock.json"
-    },
-    {
-      "ecosystem": "npm",
-      "name": "yallist",
-      "version": "5.0.0",
-      "platform": "",
-      "lock_license": "BlueOak-1.0.0",
-      "upstream_declaration": "BlueOak-1.0.0",
       "evidence": "package-lock.json"
     },
     {

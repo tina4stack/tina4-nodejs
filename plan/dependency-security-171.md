@@ -9,7 +9,9 @@ is green against the real lab. Node-only: the alerts are on this repo's manifest
 - [x] `mongodb` floor `^6.0.0` -> `^7.9.0` (root optional peer, root devDependency, `@tina4/orm`)
 - [x] `tedious` `^19.2.1 || ^20.4.4` -> `^20.4.4` (root optional peer, `@tina4/orm`)
 - [x] `tar` (via `odbc` -> `@mapbox/node-pre-gyp@2.0.3`): lockfile 7.5.22 -> 7.5.24, in range
-- [ ] `tar` 8: blocked on `@mapbox/node-pre-gyp` 3.0.0 reaching npm (see Bugs)
+- [x] `tar` 8: `@mapbox/node-pre-gyp` pinned to upstream's 3.0.0 commit through `overrides` (see Bugs);
+  lockfile tar 7.5.24 -> 8.1.9, `npm audit` 0 vulnerabilities
+- [ ] Swap the git pin for `"@mapbox/node-pre-gyp": "^3.0.0"` once 3.0.0 is on npm
 - [x] Driver 7 breaking changes checked against the Mongo code (adapter, queue, session, cache, DocStore)
 - [x] Licence inventory: 8 version moves, each reviewed from its registry tarball
 - [x] CHANGELOG security lines with the migration notes
@@ -27,14 +29,21 @@ is green against the real lab. Node-only: the alerts are on this repo's manifest
 - [x] Full suite native on the lab (Windows 11, Node 25.2.1): 25396 passed; ssoContract failed only because the lab Keycloak was down, green once it was recreated; 47 host-tagged skips
 
 ## Bugs
-- [ ] tar 8 cannot be used yet. Forcing it with an `overrides` entry breaks `@mapbox/node-pre-gyp@2.0.3`:
-  its install calls `tar.extract()` as a stream ("extract needs input or file"), the `odbc` install
-  fails, and npm drops the optional `odbc` package, so the ODBC suites would lose their driver.
-  Upstream tagged v3.0.0 (tar ^8.1.2) on 2026-12-16 but has not published it to npm. When it lands:
-  add `"@mapbox/node-pre-gyp": "^3.0.0"` to `overrides`, prove `odbc` installs its prebuilt binary,
-  and the remaining 22 tar alerts close.
+- [x] tar 8 cannot be forced alone. An `overrides` entry for tar breaks `@mapbox/node-pre-gyp@2.0.3`:
+  its install calls `tar.extract()` as a stream ("extract needs input or file", reproduced on
+  odbc 2.6.0 on 2026-12-18), the `odbc` install fails, and npm drops the optional `odbc` package, so
+  the ODBC suites would lose their driver. Upstream ported every tar call site
+  (mapbox/node-pre-gyp#1032) and tagged v3.0.0, but its npm publish fails with E404 on the PUT (a
+  credential problem on their side), so 3.0.0 is not on the registry. Fixed by overriding
+  `@mapbox/node-pre-gyp` to `git+https://github.com/mapbox/node-pre-gyp.git#785b0bd`, the exact
+  commit upstream's release job tried to publish as 3.0.0 (`lib/` identical to the v3.0.0 tag, no
+  `prepare` or `install` script). Proven on Windows with SSH disabled: npm fetches it over HTTPS,
+  node-pre-gyp 3.0.0 unpacks odbc's prebuilt `napi-v8/odbc.node` through tar 8.1.9, and the module
+  loads. Licence inventory: tar 8.1.9 and node-pre-gyp 3.0.0 reviewed, tar 7's five dependencies
+  removed.
 
 ## Commits
 - 8b09d53d  deps: raise the mongodb and tedious floors and lift tar (security update) (#312)
+- 3c9454fa  deps: pin node-pre-gyp 3.0.0 so odbc installs through tar 8
 
-## Status: Complete for this PR; the tar 8 item stays open until node-pre-gyp 3.0.0 is on npm
+## Status: Complete; one follow-up stays open: swap the git pin for ^3.0.0 once it is on npm
