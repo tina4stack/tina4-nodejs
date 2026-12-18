@@ -51,7 +51,7 @@ interface Case {
   then: {
     status: number; body?: string; json_body?: unknown; json_code?: string; location?: string;
     header_values?: Record<string, string>; headers_present?: string[]; headers_absent?: string[];
-    logged?: boolean; cookies_present?: string[];
+    logged?: boolean; log_contains?: string; cookies_present?: string[];
   };
 }
 
@@ -239,7 +239,7 @@ async function runCase(id: string): Promise<string[]> {
     if (then.logged) {
       await new Promise((settle) => setTimeout(settle, 100));
       const hook = kase.given.phase === "before" ? "beforeProbe" : "afterProbe";
-      const wanted = `${PROBE_CLASS[scope]}.${hook}`;
+      const wanted = `${PROBE_CLASS[scope]}.${hook}${then.log_contains ? ` ${then.log_contains}` : ""}`;
       if (!server.output().includes(wanted)) problems.push(`${where}: the log does not name ${wanted}`);
     }
   }
@@ -258,7 +258,7 @@ try {
     const source = readFileSync(import.meta.filename, "utf8").toLowerCase();
     const missing = [...CASES.keys()].filter((id) => !source.includes(id.toLowerCase()));
     assert("the fixture copy is the shared contract",
-      missing.length === 0 && CASES.size === 23 && JSON.stringify(SCOPES) === '["route","global","pre_match"]'
+      missing.length === 0 && CASES.size === 24 && JSON.stringify(SCOPES) === '["route","global","pre_match"]'
         && FIXTURE._comment.join("\n").includes("tina4-nodejs/test/fixtures/middleware_contract.json"),
       `missing=${JSON.stringify(missing)}`);
   }
@@ -283,12 +283,13 @@ try {
   await check("MW-A01", "an after hook that returns a response replaces it and the after chain continues");
   await check("MW-A02", "an after hook that returns nothing keeps the response and the after chain continues");
   await check("MW-A03", "an after hook that returns false is a protocol error, a clean 500, and the after chain continues");
-  await check("MW-A04", "an after hook that returns the request and response pair is a protocol error, a clean 500, and the after chain continues");
+  await check("MW-A04", "an after hook that returns the request and response pair keeps the response, logs a warning, and the after chain continues");
   await check("MW-A05", "an after hook that returns true is a protocol error, a clean 500, and the after chain continues");
   await check("MW-A06", "an after hook that leaves a 401 does not stop the after chain");
   await check("MW-A07", "an after hook that returns the response it was given keeps the after chain going");
   await check("MW-A08", "an after hook replaces the response after its own before hook refused");
   await check("MW-A09", "a clean 500 from an after hook keeps the fields the request set and drops the failed body's");
+  await check("MW-A10", "an after hook that returns a pair with another response is a protocol error, a clean 500, and the after chain continues");
 } finally {
   server.child.kill("SIGKILL");
   try { rmSync(TEST_DIR, { recursive: true, force: true }); } catch { /* ignore */ }

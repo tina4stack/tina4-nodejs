@@ -239,8 +239,10 @@ async function applyBeforeResult(
  *
  *   a Response object   replaces the current response
  *   undefined / null    keeps it
- *   anything else       protocol error: logged, clean 500 (false and the
- *                       [req, res] pair included)
+ *   [req, res]          keeps it, and logs a warning once per hook. It is what
+ *   (the framework's    every after hook was told to return before 3.13.171 and
+ *   own)                says the same as undefined (amended 2026-12-18)
+ *   anything else       protocol error: logged, clean 500 (false included)
  *
  * Never stops the after pass: an after hook cannot cancel cleanup owed to the
  * other layers, and there is no status rule.
@@ -254,7 +256,49 @@ async function applyAfterResult(
 ): Promise<Tina4Response> {
   if (isResponse(result)) return result;
   if (result === undefined || result === null) return res;
+  if (isOwnPair(result, req, res)) {
+    warnPair(mwClass, methodName);
+    return res;
+  }
   return protocolError(res, mwClass, methodName, result, req);
+}
+
+const pairWarned = new WeakMap<object, Set<string>>();
+
+/** Log the older after-hook return form, once per hook per process. */
+function warnPair(mwClass: any, methodName: string): void {
+  const seen = pairWarned.get(mwClass) ?? new Set<string>();
+  if (seen.has(methodName)) return;
+  pairWarned.set(mwClass, seen.add(methodName));
+  Log.warning(
+    `Middleware ${middlewareName(mwClass)}.${methodName} returned the request/response pair; the response was kept. `
+    + "An after hook returns undefined, or a Response to replace it (ADR-0045).",
+  );
+}
+
+/** The name a middleware goes by in a log line or an error. */
+function middlewareName(mwClass: any): string {
+  return mwClass?.name || mwClass?.constructor?.name || "Middleware";
+}
+
+/** A registered middleware has no hook, so it would never run (ADR-0123). Stops the start. */
+export class MiddlewareConfigError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "MiddlewareConfigError";
+  }
+}
+
+/** The error for a class nothing would ever call, naming what it does have. */
+function hooklessError(mwClass: any, where = ""): MiddlewareConfigError {
+  const found = Object.getOwnPropertyNames(mwClass)
+    .filter((name) => name !== "prototype" && typeof mwClass[name] === "function")
+    .slice(0, 5);
+  return new MiddlewareConfigError(
+    `Middleware ${middlewareName(mwClass)}${where ? ` (${where})` : ""} has no static before* or after* hook, so it `
+    + "would never run and would guard nothing. Name a hook such as beforeCheck"
+    + (found.length > 0 ? `; its static methods are: ${found.join(", ")}.` : "."),
+  );
 }
 
 /**
@@ -322,7 +366,35 @@ export class MiddlewareRunner {
     }
   }
 
-  /** Return the list of globally registered middleware classes. */
+  /** Whether the runner finds any beforeX / afterX hook on the class. */
+  static hasHooks(cls: any): boolean {
+    return MiddlewareRunner.methodNames(cls, "before").length > 0
+      || MiddlewareRunner.methodNames(cls, "after").length > 0;
+  }
+
+  /**
+   * Refuse a middleware class that would never run, at start (ADR-0123).
+   *
+   * A guard whose hook is misnamed, or not `static`, is never called, so the
+   * route it was attached to was served to everybody. Covers the global
+   * middleware and every route's own classes. Throws MiddlewareConfigError.
+   */
+  static assertHooks(
+    globals: any[],
+    routes: Array<{ method: string; pattern: string; middlewares?: unknown[] }>,
+  ): void {
+    for (const cls of globals) {
+      if (!MiddlewareRunner.hasHooks(cls)) throw hooklessError(cls, "global");
+    }
+    for (const route of routes) {
+      for (const spec of route.middlewares ?? []) {
+        if (isMiddlewareClass(spec) && !MiddlewareRunner.hasHooks(spec)) {
+          throw hooklessError(spec, `${route.method} ${route.pattern}`);
+        }
+      }
+    }
+  }
+
   /**
    * Global middleware that runs BEFORE route matching.
    *
@@ -350,6 +422,7 @@ export class MiddlewareRunner {
     return { pre, post };
   }
 
+  /** Return the list of globally registered middleware classes. */
   static getGlobal(): any[] {
     return [...MiddlewareRunner.globalMiddleware];
   }
@@ -448,6 +521,12 @@ export class MiddlewareRunner {
     res: Tina4Response,
   ): Promise<[Tina4Request, Tina4Response, boolean]> {
     for (const cls of classes) {
+      if (!MiddlewareRunner.hasHooks(cls)) {
+        // The start refuses one of these (ADR-0123). One that arrived later, or
+        // through an entry point without a start, must not open the route.
+        res = await middleware500(res, cls, "before*", hooklessError(cls), req);
+        return [req, res, false];
+      }
       for (const method of MiddlewareRunner.methodNames(cls, "before")) {
         let result: unknown;
         try {
@@ -485,8 +564,9 @@ export class MiddlewareRunner {
    * after-hooks keep working unchanged.
    *
    * RETURN VALUE — the AFTER table in `applyAfterResult` (ADR-0045): a
-   * Response replaces the current one, undefined keeps it, anything else is a
-   * logged clean 500. No return value ends the after pass, and neither does a
+   * Response replaces the current one, undefined keeps it, so does the
+   * framework's own pair (with a logged warning), anything else is a logged
+   * clean 500. No return value ends the after pass, and neither does a
    * THROW: it is logged, becomes a clean 500, and the remaining hooks run.
    */
   static async runAfter(
