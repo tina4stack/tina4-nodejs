@@ -8,6 +8,12 @@ https://tina4.com/nodejs/36-releases
 
 ## 3.13.171 - 2026-12-17
 
+### Breaking: middleware hooks answer from one table (ADR-0045)
+
+- **An `after*` hook that returns the `[req, res]` pair now answers 500.** It returns `undefined` to keep the response, or a Response to replace it. Anything else, the pair and `false` included, is logged as `middleware protocol error` and the request gets a 500. When the hook is global that is every routed page, health checks you route yourself included. Up to 3.13.170 the pair was accepted.
+- **Upgrading:** in every `after*` hook, change `return [req, res];` to `return;`. Changes the hook made to the response are kept.
+- `before*` hooks still accept the pair. Returning something outside their table (`true`, a string, a pair carrying a different response) is now a logged 500 as well, instead of carrying on.
+
 ### Security updates: driver ranges
 
 - **`mongodb` is now `^7.9.0`** (it was `^6.0.0`), as the optional peer and in `@tina4/orm`. Security update: GHSA-qmhq-mh7j-xr7c, GHSA-c5cf-gf4q-92vj, GHSA-77w5-j825-v4qm.
