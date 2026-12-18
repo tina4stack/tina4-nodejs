@@ -2654,6 +2654,10 @@ export async function startServer(config?: Tina4Config): Promise<{
     );
   }
 
+  // A middleware class without a hook would never run: a guard that guards
+  // nothing. Refuse it at start instead (ADR-0123).
+  MiddlewareRunner.assertHooks([...MiddlewareRunner.getGlobal(), ...Router.getClassMiddlewares()], router.getRoutes());
+
   const dispatchCtx: DispatchContext = {
     router, middleware, port, staticDir, srcPublicDir, templatesDir, frondEngine, swaggerAssetsEnabled, system,
   };
