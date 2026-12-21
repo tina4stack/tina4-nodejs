@@ -461,31 +461,44 @@ export class DatabaseSessionHandler implements SessionHandler {
   write(sessionId: string, data: SessionData, ttl: number): void {
     this.ensureTable();
 
-    const json = JSON.stringify(data);
-    // A ttl of 0 (or less) means NEVER EXPIRES and is stored as the 0 that read()
-    // and gc() both guard out. It used to silently substitute 3600, so asking for
-    // a non-expiring session quietly got a one-hour one.
-    const expiresAt = ttl > 0 ? (Date.now() / 1000) + ttl : 0;
-
     // SELECT-then-UPDATE-or-INSERT, matching the Python master. Deliberately NOT
     // an upsert: ON CONFLICT / ON DUPLICATE KEY / MERGE are spelled differently
     // on all five engines, and this shape needs no dialect at all.
-    const existing = this.query(
-      "SELECT session_id FROM tina4_session WHERE session_id = ?",
-      [sessionId],
-    );
-
-    if (existing.length > 0) {
-      this.exec(
-        "UPDATE tina4_session SET data = ?, expires_at = ? WHERE session_id = ?",
-        [json, expiresAt, sessionId],
-      );
-    } else {
-      this.exec(
-        "INSERT INTO tina4_session (session_id, data, expires_at) VALUES (?, ?, ?)",
-        [sessionId, json, expiresAt],
-      );
+    if (this.exists(sessionId)) {
+      this.update(sessionId, data, ttl);
+      return;
     }
+    this.exec(
+      "INSERT INTO tina4_session (session_id, data, expires_at) VALUES (?, ?, ?)",
+      [sessionId, JSON.stringify(data), this.deadline(ttl)],
+    );
+  }
+
+  /**
+   * An UPDATE never creates a row, so a session deleted meanwhile stays deleted.
+   * Whether it was there is read back: the drivers do not all report how many
+   * rows a statement touched.
+   */
+  update(sessionId: string, data: SessionData, ttl: number): boolean {
+    this.ensureTable();
+    this.exec(
+      "UPDATE tina4_session SET data = ?, expires_at = ? WHERE session_id = ?",
+      [JSON.stringify(data), this.deadline(ttl), sessionId],
+    );
+    return this.exists(sessionId);
+  }
+
+  /**
+   * A ttl of 0 (or less) means NEVER EXPIRES and is stored as the 0 that read()
+   * and gc() both guard out. It used to silently substitute 3600, so asking for a
+   * non-expiring session quietly got a one-hour one.
+   */
+  private deadline(ttl: number): number {
+    return ttl > 0 ? (Date.now() / 1000) + ttl : 0;
+  }
+
+  private exists(sessionId: string): boolean {
+    return this.query("SELECT session_id FROM tina4_session WHERE session_id = ?", [sessionId]).length > 0;
   }
 
   destroy(sessionId: string): void {

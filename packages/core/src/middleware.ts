@@ -994,7 +994,10 @@ export class RequestLogger {
     const duration = Date.now() - ((req as any).startTime ?? Date.now());
     const status = res.raw.statusCode;
     const method = req.method ?? "?";
-    const path = logPath(req);
+    // The path is percent-decoded, so %0A in a URL arrives as a line break: written
+    // as it is, a request could add a line of its own to the log. Log escapes it.
+    const path = logPath(req).replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g,
+      (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
     const color = status >= 400 ? "\x1b[31m" : status >= 300 ? "\x1b[33m" : "\x1b[32m";
     console.log(`  ${color}${status}\x1b[0m ${method} ${path} \x1b[90m${duration}ms\x1b[0m`);
   }
