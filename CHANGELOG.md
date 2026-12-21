@@ -13,6 +13,14 @@ https://tina4.com/nodejs/36-releases
 - **`limit` and `offset` take only whole numbers.** `Model.cached`, `hasMany` and the PostgreSQL, MySQL, SQL Server and Firebird adapters wrote them into the SQL text as given, so an app that passed a query-string value on could be made to run SQL. A string of digits still works; anything else throws a `TypeError` before any SQL is built. GraphQL already refused such values.
 - **Mail refuses a line break in an address, a header name or value, the reply-to, the subject, the from name or an attachment name.** These values were written into the message and the SMTP conversation as given, so one taken from a contact form could add headers or recipients, or send a message of its own. The send returns a failure naming the field, before it connects. A header value may still be folded: a line break, then a space or tab, then more text.
 - `RequestLogger` escapes control characters in the path. A URL holding `%0A` could add a line of its own to the log.
+- **SQL Server connections are encrypted by default.** The adapter told the server it could not encrypt, so the login and its password crossed the network in clear text. The server's certificate is accepted without being checked, and the log says so once per host.
+- **Login guards you copied from our docs need one more check.** The guards in the documentation accepted any valid token, and the form token a public page carries is one, so a visitor could pass them. The docs and the skills now check `isIdentityPayload(payload)`. The built-in guards always refused it.
+
+### Upgrading
+
+- `mssql://...?encrypt=false`, or `options: { encrypt: false }`, turns encryption off again, for a server too old for TLS 1.2.
+- `?trustServerCertificate=false` also checks the certificate. `=true` accepts it without the warning.
+- If you wrote your own login guard with `validToken()`, add the `isIdentityPayload` check.
 
 ## 3.13.172 - 2026-12-18
 

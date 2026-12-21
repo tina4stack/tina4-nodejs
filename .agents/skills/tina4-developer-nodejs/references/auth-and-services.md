@@ -101,6 +101,9 @@ export default async function (request: Tina4Request, response: Tina4Response) {
 `validToken(token)` returns the decoded payload (truthy) or `null`. `getPayload(token)` only decodes the
 claims — it does NOT check the signature or expiry, so never use it to authorise a request.
 
+A guard of your own lets a request in only when `isIdentityPayload(validToken(token))` is true. The
+token `form_token()` puts in a page is valid too, and any visitor can read it.
+
 ### Password hashing
 
 ```typescript
