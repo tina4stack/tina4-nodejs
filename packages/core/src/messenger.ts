@@ -687,24 +687,27 @@ export class Messenger {
    * `options.headers` already carries X-Tina4-Original-To when redirecting.
    */
   private findLineBreak(options: SendOptions, recipients: unknown[]): string | null {
-    const breaks = (value: unknown): boolean => value !== undefined && value !== null && /[\r\n]/.test(String(value));
-    const breaksUnfolded = (value: unknown): boolean =>
-      value !== undefined && value !== null && breaks(String(value).replace(/\r?\n[ \t]+(?=\S)/g, " "));
-
-    if (breaks(options.fromAddress)) return "the from address";
-    if (breaksUnfolded(options.fromName)) return "the from name";
-    if (breaksUnfolded(options.subject)) return "the subject";
-    if (recipients.some(breaks)) return "a recipient address";
-    if (breaksUnfolded(options.replyTo)) return "the reply-to address";
-    for (const [name, value] of Object.entries(options.headers ?? {})) {
-      if (breaks(name)) return "a header name";
-      if (breaksUnfolded(value)) return `the ${name} header`;
-    }
-    // send() has already copied the attachments into a plain Array.
-    for (const filePath of Array.isArray(options.attachments) ? options.attachments : []) {
-      if (breaks(basename(String(filePath)))) return "an attachment file name";
+    for (const [label, value, mayFold] of this.mailFields(options, recipients)) {
+      if (value === undefined || value === null) continue;
+      const text = mayFold ? String(value).replace(/\r?\n[ \t]+(?=\S)/g, " ") : String(value);
+      if (/[\r\n]/.test(text)) return label;
     }
     return null;
+  }
+
+  /** Every value send() writes into a header or an SMTP command: its name in a refusal, and whether it may be folded. */
+  private *mailFields(options: SendOptions, recipients: unknown[]): Generator<[string, unknown, boolean]> {
+    yield ["the from address", options.fromAddress, false];
+    yield ["the from name", options.fromName, true];
+    yield ["the subject", options.subject, true];
+    for (const recipient of recipients) yield ["a recipient address", recipient, false];
+    yield ["the reply-to address", options.replyTo, true];
+    for (const [name, value] of Object.entries(options.headers ?? {})) {
+      yield ["a header name", name, false];
+      yield [`the ${name} header`, value, true];
+    }
+    // send() has already copied the attachments into a plain Array.
+    for (const path of options.attachments ?? []) yield ["an attachment file name", basename(String(path)), false];
   }
 
   private prepareRecipients(options: SendOptions, redirect = false): MailRecipients {
