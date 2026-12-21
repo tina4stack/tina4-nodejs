@@ -804,6 +804,21 @@ export class SQLTranslator {
   }
 
   /**
+   * A LIMIT / OFFSET value as a whole number, or undefined when there is none.
+   *
+   * The adapters write both into the SQL text, so whatever reaches them becomes
+   * SQL, and the `number` type is gone at run time: a query-string value is a
+   * string. Only a whole number gets through (a number, or a string of digits);
+   * anything else throws before any SQL is built.
+   */
+  static paginationInteger(value: unknown, name: string): number | undefined {
+    if (value === undefined || value === null) return undefined;
+    const whole = typeof value === "string" && /^\s*[-+]?\d+\s*$/.test(value) ? Number(value) : value;
+    if (typeof whole === "number" && Number.isSafeInteger(whole)) return whole;
+    throw new TypeError(`${name} must be an integer, got ${typeof value}: ${String(value).slice(0, 40)}`);
+  }
+
+  /**
    * Append `LIMIT`/`OFFSET` to a statement unless it already carries its own.
    *
    * The clause goes on a NEW LINE. Appending it inline is the second half of the
@@ -818,6 +833,8 @@ export class SQLTranslator {
    * @param offset Rows to skip; omitted or 0 emits no OFFSET.
    */
   static appendLimit(sql: string, limit?: number, offset?: number): string {
+    limit = SQLTranslator.paginationInteger(limit, "limit");
+    offset = SQLTranslator.paginationInteger(offset, "offset");
     if (limit === undefined || limit === null || limit <= 0) return sql;
     if (SQLTranslator.hasTrailingLimit(sql)) return sql;
 

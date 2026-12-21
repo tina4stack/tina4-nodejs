@@ -1111,7 +1111,7 @@ export class BaseModel {
     const db = ModelClass.getDb();
 
     const runQuery = async (): Promise<T[]> => {
-      const querySql = `${sql} LIMIT ${limit} OFFSET ${offset}`;
+      const querySql = `${sql} LIMIT ${SQLTranslator.paginationInteger(limit, "limit") ?? DEFAULT_ROW_CAP} OFFSET ${SQLTranslator.paginationInteger(offset, "offset") ?? 0}`;
       const rows = await adapterQuery(db, querySql, params);
       const results = rows.map((row) => new ModelClass(row as Record<string, unknown>) as T);
       if (include && results.length > 0) {
@@ -1409,7 +1409,7 @@ export class BaseModel {
     // the lazy accessor, which is uncapped) instead of a silent 100-row cap. An
     // explicit limit still pages (explicit, never silent).
     if (limit !== undefined) {
-      sql += ` LIMIT ${limit} OFFSET ${offset}`;
+      sql += ` LIMIT ${SQLTranslator.paginationInteger(limit, "limit")} OFFSET ${SQLTranslator.paginationInteger(offset, "offset") ?? 0}`;
     }
 
     const rows = await adapterQuery(db, sql, [pkValue]);

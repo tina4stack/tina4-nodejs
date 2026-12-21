@@ -614,6 +614,8 @@ export class FirebirdAdapter implements DatabaseAdapter {
     // A write that returns rows (INSERT/UPDATE/DELETE ... RETURNING) runs exactly
     // as written: a LIMIT/OFFSET appended to DML is a syntax error (#133 contract).
     if (SQLTranslator.isWriteStatement(sql)) return this.queryAsync<T>(sql, params);
+    limit = SQLTranslator.paginationInteger(limit, "limit");
+    skip = SQLTranslator.paginationInteger(skip, "offset");
     let effectiveSql = sql;
     if (limit !== undefined) {
       const offset = skip ?? 0;
