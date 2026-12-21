@@ -290,6 +290,8 @@ async function run(): Promise<void> {
     const encryptSql = "SELECT encrypt_option AS v FROM sys.dm_exec_connections WHERE session_id = @@SPID";
     const off = await scalar(mssqlUrl("encrypt=false"), encryptSql);
     check("encrypt=false: the session is not encrypted", off === "FALSE");
+    const byDefault = await scalar(mssqlUrl(""), encryptSql);
+    check("no option at all: the session is encrypted", byDefault === "TRUE", byDefault);
     // tedious (19.2.2) hands the server's address to tls.connect() as the TLS
     // servername. For an IP host Node 25 refuses that outright ("Setting the
     // TLS ServerName to an IP address is not permitted"), so with an IP
