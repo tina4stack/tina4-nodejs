@@ -190,7 +190,7 @@ request.session.regenerate();                    // at sign-in, before storing t
 request.session.set("userId", user.id);
 const userId = request.session.get("userId");   // undefined if unset
 request.session.delete("userId");
-request.session.clear();                         // logout
+request.session.destroy();                       // logout
 ```
 
 ## Queue System
