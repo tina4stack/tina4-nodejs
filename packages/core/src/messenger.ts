@@ -163,6 +163,45 @@ function offersStarttls(ehloReply: string): boolean {
 }
 
 /**
+ * Copy what send() will write into plain local data, each value turned into its
+ * text once, so the line-break check and the SMTP writes read the same thing
+ * whatever shape the caller passed (a Proxy, a getter, a String object, a Set).
+ * null and undefined are kept as they are (the writers treat them specially),
+ * and so is a Symbol, which the writers reject exactly as before. Attachments
+ * keep the writer's old gate (a length above 0) and become a plain Array copied
+ * once with Array.from (a string is still walked per character); a value with a
+ * length but no iterator is refused, as the writer could not walk it either.
+ */
+function snapshotSendOptions(options: SendOptions): SendOptions {
+  const text = (value: unknown): unknown =>
+    value === undefined || value === null || typeof value === "symbol" ? value : `${value as string}`;
+  const list = (value: unknown): unknown => (Array.isArray(value) ? value.map(text) : text(value));
+  return {
+    ...options,
+    to: list(options.to) as string | string[],
+    cc: list(options.cc) as string | string[] | undefined,
+    bcc: list(options.bcc) as string | string[] | undefined,
+    subject: text(options.subject) as string,
+    fromAddress: text(options.fromAddress) as string | undefined,
+    fromName: text(options.fromName) as string | undefined,
+    replyTo: text(options.replyTo) as string | undefined,
+    attachments: attachmentList(options.attachments, text),
+    headers: options.headers
+      ? Object.fromEntries(Object.entries(options.headers).map(([name, value]) => [name, text(value)])) as Record<string, string>
+      : options.headers,
+  };
+}
+
+function attachmentList(value: unknown, text: (value: unknown) => unknown): string[] | undefined {
+  if (value === undefined || value === null) return undefined;
+  const boxed = Object(value) as { [Symbol.iterator]?: unknown; length?: unknown };
+  // The same gate the writer always used: a length above 0 means attachments.
+  if (!((boxed.length as number) > 0)) return undefined;
+  if (typeof boxed[Symbol.iterator] !== "function") throw new Error("attachments must be a list of file paths");
+  return Array.from(value as Iterable<unknown>, text) as string[];
+}
+
+/**
  * Parse TINA4_MAIL_REDIRECT_TO (MAIL-DEC-01): comma-separated addresses, each
  * trimmed, blanks dropped. Unset/empty -> [] (redirect off, no behaviour
  * change). Read fresh on every send() call — same style as shouldCapture()'s
@@ -296,6 +335,9 @@ interface SendOptions {
   replyTo?: string;
   attachments?: string[];
   headers?: Record<string, string>;
+  /** send()'s own copy of the configured from address and name; never caller input. */
+  fromAddress?: string;
+  fromName?: string;
 }
 
 type SmtpSocket = net.Socket | tls.TLSSocket;
@@ -624,6 +666,47 @@ export class Messenger {
     return this.devMailbox;
   }
 
+  /**
+   * Name the first value that would break out of its header line or SMTP
+   * command, or return null when there is none.
+   *
+   * sendSmtpEnvelope() writes the from and recipient addresses into
+   * `MAIL FROM:<...>` / `RCPT TO:<...>`, and buildMimeMessage() writes the from
+   * name and address, subject, recipients, reply-to, every custom header and each
+   * attachment's file name into the message as `Name: value` lines, none of them
+   * encoded. A CR or LF in any of them starts a new SMTP command or header line
+   * (or, after a blank line, a new body), so a Reply-To or Subject taken from a
+   * contact form could add headers or recipients. Refused rather than stripped,
+   * as the Python master does (its email and smtplib modules raise). The from
+   * name, subject, reply-to and custom header values only ever reach a header,
+   * so they may still be folded, as the Python master accepts: CRLF or LF, then
+   * spaces or tabs, then more text continues the same header. Addresses also
+   * reach SMTP commands and are never folded.
+   *
+   * `recipients` holds To, Cc and Bcc as given, then the redirect list if any;
+   * `options.headers` already carries X-Tina4-Original-To when redirecting.
+   */
+  private findLineBreak(options: SendOptions, recipients: unknown[]): string | null {
+    const breaks = (value: unknown): boolean => value !== undefined && value !== null && /[\r\n]/.test(String(value));
+    const breaksUnfolded = (value: unknown): boolean =>
+      value !== undefined && value !== null && breaks(String(value).replace(/\r?\n[ \t]+(?=\S)/g, " "));
+
+    if (breaks(options.fromAddress)) return "the from address";
+    if (breaksUnfolded(options.fromName)) return "the from name";
+    if (breaksUnfolded(options.subject)) return "the subject";
+    if (recipients.some(breaks)) return "a recipient address";
+    if (breaksUnfolded(options.replyTo)) return "the reply-to address";
+    for (const [name, value] of Object.entries(options.headers ?? {})) {
+      if (breaks(name)) return "a header name";
+      if (breaksUnfolded(value)) return `the ${name} header`;
+    }
+    // send() has already copied the attachments into a plain Array.
+    for (const filePath of Array.isArray(options.attachments) ? options.attachments : []) {
+      if (breaks(basename(String(filePath)))) return "an attachment file name";
+    }
+    return null;
+  }
+
   private prepareRecipients(options: SendOptions, redirect = false): MailRecipients {
     let toList = Array.isArray(options.to) ? options.to : [options.to];
     let ccList = Array.isArray(options.cc) ? options.cc : (options.cc ? [options.cc] : []);
@@ -688,8 +771,8 @@ export class Messenger {
     await this.requireSmtpResponse(socket, Buffer.from(this.password).toString("base64"), 235, "AUTH password failed");
   }
 
-  private async sendSmtpEnvelope(socket: SmtpSocket, recipients: string[]): Promise<void> {
-    await this.requireSmtpResponse(socket, `MAIL FROM:<${this.fromAddress}>`, 250, "MAIL FROM failed");
+  private async sendSmtpEnvelope(socket: SmtpSocket, fromAddress: string | undefined, recipients: string[]): Promise<void> {
+    await this.requireSmtpResponse(socket, `MAIL FROM:<${fromAddress}>`, 250, "MAIL FROM failed");
     for (const recipient of recipients) {
       const response = await sendCommand(socket, `RCPT TO:<${recipient}>`);
       if (response.code !== 250 && response.code !== 251) throw new SmtpCommandError(`RCPT TO <${recipient}> failed: ${response.text}`);
@@ -699,8 +782,8 @@ export class Messenger {
   private async sendSmtpMessage(socket: SmtpSocket, options: SendOptions, recipients: MailRecipients, messageId: string): Promise<void> {
     await this.requireSmtpResponse(socket, "DATA", 354, "DATA failed");
     const mimeMessage = buildMimeMessage({
-      from: this.fromAddress,
-      fromName: this.fromName,
+      from: options.fromAddress ?? "",
+      fromName: options.fromName,
       to: recipients.toList,
       cc: recipients.ccList,
       subject: options.subject,
@@ -721,7 +804,7 @@ export class Messenger {
     try {
       socket = await this.openSmtpSession(this.timeoutMs);
       await this.authenticateSmtp(socket);
-      await this.sendSmtpEnvelope(socket, recipients.allRecipients);
+      await this.sendSmtpEnvelope(socket, options.fromAddress, recipients.allRecipients);
       await this.sendSmtpMessage(socket, options, recipients, messageId);
       socket.destroy();
       return { success: true, message: "Email sent successfully", id: messageId };
@@ -757,7 +840,18 @@ export class Messenger {
         attachments, this.fromAddress || undefined,
       );
     }
-    const recipients = this.prepareRecipients(options, true);
+    // Read every caller value once. The line-break check runs now, but the SMTP
+    // writes happen after several awaits; a caller that reuses its headers
+    // object or recipient array for the next send() before this one settles
+    // must not swap an unchecked value in between.
+    let sent: SendOptions;
+    try {
+      sent = snapshotSendOptions({ ...options, fromAddress: this.fromAddress, fromName: this.fromName });
+    } catch (err) {
+      return { success: false, message: `SMTP error: ${err instanceof Error ? err.message : String(err)}`, id: null };
+    }
+    const originalRecipients = this.prepareRecipients(sent).allRecipients;
+    const recipients = this.prepareRecipients(sent, true);
 
     const messageId = `${randomUUID()}@${this.host}`;
 
@@ -765,11 +859,20 @@ export class Messenger {
       return { success: false, message: "No recipients specified", id: null };
     }
 
-    if (!this.fromAddress) {
+    if (!sent.fromAddress) {
       return { success: false, message: "No from address configured", id: null };
     }
 
-    return this.sendSmtp(options, recipients, messageId);
+    const lineBreak = this.findLineBreak(sent, [...originalRecipients, ...recipients.allRecipients]);
+    if (lineBreak !== null) {
+      return {
+        success: false,
+        message: `Refusing to send: ${lineBreak} contains a line break (CR or LF), which would add mail headers or SMTP commands`,
+        id: null,
+      };
+    }
+
+    return this.sendSmtp(sent, recipients, messageId);
   }
 
   /**
