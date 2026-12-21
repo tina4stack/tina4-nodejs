@@ -14,10 +14,13 @@ https://tina4.com/nodejs/36-releases
 - **Mail refuses a line break in an address, a header name or value, the reply-to, the subject, the from name or an attachment name.** These values were written into the message and the SMTP conversation as given, so one taken from a contact form could add headers or recipients, or send a message of its own. The send returns a failure naming the field, before it connects. A header value may still be folded: a line break, then a space or tab, then more text.
 - `RequestLogger` escapes control characters in the path. A URL holding `%0A` could add a line of its own to the log.
 - **SQL Server connections are encrypted by default.** The adapter told the server it could not encrypt, so the login and its password crossed the network in clear text. The server's certificate is accepted without being checked, and the log says so once per host.
+- **A logout can no longer be undone.** A request that was saving the session when another one logged out wrote the deleted session back, so a copied cookie stayed signed in. A save now writes a stored session only while the store still holds it, on every store.
 - **Login guards you copied from our docs need one more check.** The guards in the documentation accepted any valid token, and the form token a public page carries is one, so a visitor could pass them. The docs and the skills now check `isIdentityPayload(payload)`. The built-in guards always refused it.
 
 ### Upgrading
 
+- Log out with `destroy()`. Our examples used `clear`, which empties the session and leaves it alive.
+- A session handler of your own works as before. Give it `update(id, data, ttl)`, which writes only a session that is still stored and answers whether it did, and a logout holds there too.
 - `mssql://...?encrypt=false`, or `options: { encrypt: false }`, turns encryption off again, for a server too old for TLS 1.2.
 - `?trustServerCertificate=false` also checks the certificate. `=true` accepts it without the warning.
 - If you wrote your own login guard with `validToken()`, add the `isIdentityPayload` check.

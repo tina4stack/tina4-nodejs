@@ -224,12 +224,23 @@ export class MongoSessionHandler implements SessionHandler {
    * @param ttl - lifetime in seconds; 0 or less means never expires
    */
   write(sessionId: string, data: SessionData, ttl: number = 0): void {
-    mongoCommandSync(this.target(), "update", {
+    this.store(sessionId, data, ttl, true);
+  }
+
+  /** The same write without the upsert: only a document that is still there. */
+  update(sessionId: string, data: SessionData, ttl: number = 0): boolean {
+    return this.store(sessionId, data, ttl, false) > 0;
+  }
+
+  /** How many documents the server matched. */
+  private store(sessionId: string, data: SessionData, ttl: number, upsert: boolean): number {
+    return Number(mongoCommandSync(this.target(), "update", {
+      upsert,
       filter: { _id: sessionId },
       data,
       expires_at: ttl > 0 ? Math.floor(Date.now() / 1000) + ttl : 0,
       last_accessed: Date.now() / 1000,
-    });
+    })) || 0;
   }
 
   destroy(sessionId: string): void {

@@ -161,19 +161,30 @@ export class MemcachedSessionHandler implements SessionHandler {
   }
 
   write(sessionId: string, data: SessionData, ttl: number): void {
+    this.store("set", sessionId, data, ttl);
+  }
+
+  /** `replace`: the server writes only a key that is still there. */
+  update(sessionId: string, data: SessionData, ttl: number): boolean {
+    return this.store("replace", sessionId, data, ttl);
+  }
+
+  private store(verb: "set" | "replace", sessionId: string, data: SessionData, ttl: number): boolean {
     const effectiveTtl = this.expTime(ttl > 0 ? ttl : this.ttl);
     const json = JSON.stringify(data);
     const bytes = Buffer.byteLength(json);
-    const cmd = `set ${this.key(sessionId)} 0 ${effectiveTtl} ${bytes}\r\n`;
+    const cmd = `${verb} ${this.key(sessionId)} 0 ${effectiveTtl} ${bytes}\r\n`;
     const resp = this.command(`${cmd}${json}\r\n`, [
       "STORED\r\n",
       "ERROR\r\n",
       "SERVER_ERROR",
       "CLIENT_ERROR",
     ]);
+    if (verb === "replace" && resp.startsWith("NOT_STORED")) return false;
     if (!resp.startsWith("STORED")) {
       throw new Error(`Memcached did not store the session: ${resp.slice(0, 80)}`);
     }
+    return true;
   }
 
   destroy(sessionId: string): void {

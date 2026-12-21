@@ -76,6 +76,8 @@ export interface MongoCommandArgs {
   data?: unknown;
   expires_at?: number;
   last_accessed?: number;
+  /** "update" only: whether a missing document is created. */
+  upsert?: boolean;
 }
 
 /**
@@ -128,11 +130,13 @@ async function driverCall(command, args) {
       return;
     }
     if (command === "update") {
-      await coll.updateOne(
+      const saved = await coll.updateOne(
         args.filter,
         { $set: { data: args.data, expires_at: args.expires_at, last_accessed: args.last_accessed } },
-        { upsert: true },
+        { upsert: args.upsert },
       );
+      __reply(${STATUS_OK}, String(saved.matchedCount || 0));
+      return;
     } else if (command === "gc") {
       const removed = await coll.deleteMany(args.filter);
       __reply(${STATUS_OK}, String(removed.deletedCount || 0));
@@ -265,7 +269,7 @@ function onData(chunk) {
     settle(${STATUS_OK}, JSON.stringify(batch[0]));
     return;
   }
-  if (pending.command === "gc") { settle(${STATUS_OK}, String(doc.n || 0)); return; }
+  if (pending.command === "gc" || pending.command === "update") { settle(${STATUS_OK}, String(doc.n || 0)); return; }
   settle(${STATUS_OK}, "__OK__");
 }
 
@@ -277,7 +281,7 @@ function buildMessage(command, args) {
     cmdDoc = { find: collection, filter: args.filter, limit: 1, "$db": database };
   } else if (command === "update") {
     const u = { _id: args.filter._id, data: args.data, expires_at: args.expires_at, last_accessed: args.last_accessed };
-    cmdDoc = { update: collection, updates: [{ q: args.filter, u: u, upsert: true }], "$db": database };
+    cmdDoc = { update: collection, updates: [{ q: args.filter, u: u, upsert: args.upsert }], "$db": database };
   } else if (command === "gc") {
     cmdDoc = { delete: collection, deletes: [{ q: args.filter, limit: 0 }], "$db": database };
   } else {
@@ -332,7 +336,7 @@ parentPort.on("message", (msg) => {
  * Run a session Mongo command synchronously.
  *
  * - command "find"   -> the matched document as a JSON string, or "__EMPTY__".
- * - command "update" -> "__OK__" (upsert of `{_id, data, last_accessed}`).
+ * - command "update" -> how many documents matched; `upsert` creates a missing one.
  * - command "delete" -> "__OK__".
  *
  * THROWS `<label> command failed: ...` on a transport failure (server

@@ -34,7 +34,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync, unlinkSync, readdirSync, renameSync, openSync, closeSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync, unlinkSync, readdirSync, renameSync, openSync, closeSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { Log } from "./logger.js";
 import { isTruthy } from "./dotenv.js";
@@ -214,6 +214,14 @@ function resolveBackend(name: string): string {
 export interface SessionHandler {
   read(sessionId: string): SessionData | null;
   write(sessionId: string, data: SessionData, ttl?: number): void;
+  /**
+   * Write a record only if the store still holds it, in one step the store
+   * makes atomic. False when it is gone: another request logged out or
+   * regenerated, and this write must not bring the session back. Optional: a
+   * handler without it is written to with write(), so a logout that lands in the
+   * middle of a save can still be undone.
+   */
+  update?(sessionId: string, data: SessionData, ttl?: number): boolean;
   destroy(sessionId: string): void;
   /** Garbage-collect expired sessions. Optional — Redis/Valkey/Mongo handle TTL natively. */
   gc?(maxLifetime: number): void;
@@ -244,6 +252,32 @@ function retryingOnWindows<T>(action: () => T): T {
       while (Date.now() < until) { /* synchronous store: wait in place */ }
     }
   }
+}
+
+/** Remove a file; one that is already gone is not an error. */
+function removeFile(path: string): void {
+  try {
+    retryingOnWindows(() => unlinkSync(path));
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+  }
+}
+
+/**
+ * The marker destroy() leaves beside a record. A save that was already renaming
+ * its file into place finds it and takes the record away again.
+ */
+function endedMarker(recordPath: string): string {
+  return `${recordPath}.ended`;
+}
+
+/** How long gc() leaves that marker: it only has to outlast a save that was already writing. */
+const ENDED_MARKER_SECONDS = 3600;
+
+function sweepEndedMarker(path: string): void {
+  try {
+    if (Date.now() - statSync(path).mtimeMs > ENDED_MARKER_SECONDS * 1000) unlinkSync(path);
+  } catch { /* removed meanwhile */ }
 }
 
 export class FileSessionHandler implements SessionHandler {
@@ -297,7 +331,7 @@ export class FileSessionHandler implements SessionHandler {
 
   read(sessionId: string): SessionData | null {
     const filePath = this.filePath(sessionId);
-    if (!existsSync(filePath)) return null;
+    if (!existsSync(filePath) || existsSync(endedMarker(filePath))) return null;
     let raw: string;
     try {
       raw = retryingOnWindows(() => readFileSync(filePath, "utf-8"));
@@ -332,9 +366,29 @@ export class FileSessionHandler implements SessionHandler {
    */
   write(sessionId: string, data: SessionData, ttl: number = 0): void {
     this.ensureDir();
+    const target = this.filePath(sessionId);
+    removeFile(endedMarker(target));
+    this.store(target, data, ttl);
+  }
+
+  /**
+   * destroy() leaves its marker BEFORE it removes the record. So a rename that
+   * landed after the removal always finds the marker here, and one that landed
+   * before it was removed with the record.
+   */
+  update(sessionId: string, data: SessionData, ttl: number = 0): boolean {
+    const target = this.filePath(sessionId);
+    const marker = endedMarker(target);
+    if (existsSync(marker) || !existsSync(target)) return false;
+    this.store(target, data, ttl);
+    if (!existsSync(marker)) return true;
+    removeFile(target);
+    return false;
+  }
+
+  private store(target: string, data: SessionData, ttl: number): void {
     const expires = ttl > 0 ? Math.floor(Date.now() / 1000) + ttl : 0;
     const wrapper = { _data: data, _expires: expires };
-    const target = this.filePath(sessionId);
     if (existsSync(target)) closeSync(retryingOnWindows(() => openSync(target, "r+")));
     const tmp = `${target}.${randomBytes(6).toString("hex")}.tmp`;
     writeFileSync(tmp, JSON.stringify(wrapper), "utf-8");
@@ -347,9 +401,12 @@ export class FileSessionHandler implements SessionHandler {
 
   destroy(sessionId: string): void {
     const filePath = this.filePath(sessionId);
+    if (!existsSync(filePath)) return;
     try {
-      if (existsSync(filePath)) unlinkSync(filePath);
-    } catch { /* ignore */ }
+      writeFileSync(endedMarker(filePath), "");
+    } finally {
+      removeFile(filePath);
+    }
   }
 
   gc(maxLifetime: number = 0): void {
@@ -358,12 +415,13 @@ export class FileSessionHandler implements SessionHandler {
     try {
       const files = readdirSync(this.storagePath);
       for (const file of files) {
-        if (!file.endsWith(".json")) continue;
         const fullPath = join(this.storagePath, file);
+        if (file.endsWith(".json.ended")) sweepEndedMarker(fullPath);
+        if (!file.endsWith(".json")) continue;
         try {
           const raw = readFileSync(fullPath, "utf-8");
           const wrapper = JSON.parse(raw);
-          if (wrapper._expires && wrapper._expires > 0 && now > wrapper._expires) {
+          if (wrapper._expires > 0 && now > wrapper._expires) {
             unlinkSync(fullPath);
           }
         } catch {
@@ -613,6 +671,21 @@ export class Session {
     try {
       this.handler.write(sessionId, data, ttl);
       return true;
+    } catch (err) {
+      this.logBackendError("write", err);
+      if (this.strict) throw err;
+      return false;
+    }
+  }
+
+  /**
+   * Write this session: "gone" when the store held it and another request ended
+   * it, false when the backend failed.
+   */
+  private safeUpdate(sessionId: string, data: SessionData, ttl: number): boolean | "gone" {
+    if (!this.stored || !this.handler.update) return this.safeWrite(sessionId, data, ttl);
+    try {
+      return this.handler.update(sessionId, data, ttl) ? true : "gone";
     } catch (err) {
       this.logBackendError("write", err);
       if (this.strict) throw err;
@@ -999,25 +1072,41 @@ export class Session {
     // The id came from the cookie through a failed read (start()): the store
     // has not confirmed it, so nothing is written under it (dirty is kept).
     if (this.unconfirmed) return false;
-    let record: SessionData = this.data;
-    if (this.stored) {
-      const current = this.safeRead(this.sessionId);
-      if (this.lastReadFailed) return false;  // nothing written; dirty RETAINED for retry
-      if (!current) {
-        this.forget();
-        this.ended = true;
-        return true;
-      }
-      if (!this.cleared) record = this.merged(current);
-    }
-    if (this.safeWrite(this.sessionId, record, this.ttl)) {
-      this.dirty = false;
-      this.stored = true;
-      this.cleared = false;
-      this.loaded = fingerprints(this.data);
-      return true;
-    }
-    return false;  // write failed (logged); dirty RETAINED for retry
+    const record = this.recordToSave();
+    if (record === null) return false;      // nothing written; dirty RETAINED for retry
+    // A stored session is written only while the store still holds it, so a
+    // logout that landed after the read above is not undone.
+    const written = record === "gone" ? record : this.safeUpdate(this.sessionId, record, this.ttl);
+    if (written === "gone") return this.endedElsewhere();
+    if (written) this.markSaved();
+    return written;  // false: the write failed (logged) and dirty is RETAINED for retry
+  }
+
+  /**
+   * What save() stores: null when the stored record could not be read, "gone"
+   * when another request ended the session.
+   */
+  private recordToSave(): SessionData | "gone" | null {
+    const data = this.data as SessionData;
+    if (!this.stored) return data;
+    const current = this.safeRead(this.sessionId as string);
+    if (this.lastReadFailed) return null;
+    if (!current) return "gone";
+    return this.cleared ? data : this.merged(current);
+  }
+
+  private markSaved(): void {
+    this.dirty = false;
+    this.stored = true;
+    this.cleared = false;
+    this.loaded = fingerprints(this.data as SessionData);
+  }
+
+  /** Another request ended this session: forget it and write nothing. */
+  private endedElsewhere(): boolean {
+    this.forget();
+    this.ended = true;
+    return true;
   }
 
   /**

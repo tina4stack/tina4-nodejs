@@ -88,6 +88,12 @@ export abstract class RespSessionHandler implements SessionHandler {
     }
   }
 
+  /** SET ... XX: the server writes only a key that is still there. */
+  update(sessionId: string, data: SessionData, ttl: number = 0): boolean {
+    const expiry = ttl > 0 ? ["EX", String(ttl)] : [];
+    return this.execSync(["SET", this.key(sessionId), JSON.stringify(data), ...expiry, "XX"]) === "OK";
+  }
+
   destroy(sessionId: string): void {
     this.execSync(["DEL", this.key(sessionId)]);
   }
