@@ -2848,7 +2848,9 @@ export class Frond {
       // placeholder so the enclosing pass never re-parses it.
       const output = engine.renderSpliced(resolvedSource, table, blockCtx);
       const key = `\x00FROND_BLOCK_${table.nonce}_${table.out.size}\x00`;
-      const ownSource = withBlockSources(resolvedSource, table).replace(PARENT_CALL, () => parentContent);
+      // The layout's own content has no parent: a parent() in it prints nothing.
+      const inherited = parentContent.replace(PARENT_CALL, "");
+      const ownSource = withBlockSources(resolvedSource, table).replace(PARENT_CALL, () => inherited);
       table.out.set(key, { output, source: ownSource });
       pieces.push(key);
       pos = closeMatch.index + closeMatch[0].length;
