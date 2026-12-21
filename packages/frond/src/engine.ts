@@ -1692,9 +1692,71 @@ function toOutputString(value: unknown): string {
 }
 
 /**
+ * Per-render table of rendered block bodies, keyed by placeholder. The
+ * placeholder carries a fresh random nonce, so neither template text nor data
+ * can name an entry.
+ */
+interface SpliceTable {
+  nonce: string;
+  re: RegExp;
+  /** The block's rendered output, and its own template source. */
+  out: Map<string, { output: string; source: string }>;
+}
+
+/** `{{ parent() }}` / `{{ super() }}` on its own, and any use of either in a tag. */
+const PARENT_CALL = /\{\{-?\s*(?:parent|super)\(\s*\)\s*-?\}\}/g;
+const PARENT_USE = /(?<![\w.])(?:parent|super)\s*\(/;
+
+/** Text with every placeholder replaced by its block's template source. */
+function withBlockSources(text: string, table: SpliceTable): string {
+  return text.replace(table.re, (key) => table.out.get(key)!.source);
+}
+
+/**
+ * The template source of a token list. A TEXT token holding a tag opener came out
+ * of `{% raw %}`, so it goes back into one: joined as it stands, its text would
+ * become template code when the source is tokenized again.
+ */
+function tokenSource(tokens: Token[]): string {
+  return tokens
+    .map(([ttype, val]) => (ttype === "TEXT" && /\{[{%#]/.test(val) ? `{% raw %}${val}{% endraw %}` : val))
+    .join("");
+}
+
+/** Whether a live region is open after this tag. */
+function insideLive(rawTag: string, open: boolean): boolean {
+  const tag = stripTag(rawTag)[0].split(/\s+/)[0];
+  return tag === "live" || (open && tag !== "endlive");
+}
+
+/** The tokens of a live region's text, its blocks as template source. */
+function liveTokens(text: string, table: SpliceTable): Token[] {
+  const tokens = text
+    .split(new RegExp(`(${table.re.source})`))
+    .flatMap((part): Token[] => {
+      const block = table.out.get(part);
+      return block ? tokenize(block.source) : [["TEXT", part]];
+    })
+    .filter(([ttype, val]) => ttype !== "TEXT" || val !== "");
+  if (tokens.some(([ttype, val]) => (ttype === "VAR" || ttype === "BLOCK") && PARENT_USE.test(val))) {
+    throw new FrondSyntaxError(
+      "in a block inside a {% live %} region, use parent() / super() on its own, as {{ parent() }}",
+    );
+  }
+  return tokens;
+}
+
+function newSpliceTable(): SpliceTable {
+  const nonce = randomBytes(8).toString("hex");
+  return { nonce, re: new RegExp(`\x00FROND_BLOCK_${nonce}_\\d+\x00`, "g"), out: new Map() };
+}
+
+/**
  * Thrown when a Frond template is malformed and cannot be rendered safely
  * (ADR-0104) — an unclosed `{% block %}` or a cut-short `{% endblock %` whose
- * closing `%}` is missing. Failing loud surfaces the real cause to a developer
+ * closing `%}` is missing, or a `{% block %}` whose rendered output would land
+ * inside a `{{ }}` / `{% %}` tag of the layout.
+ * Failing loud surfaces the real cause to a developer
  * (or an AI agent) instead of a page served 200 with its body quietly dropped.
  */
 export class FrondSyntaxError extends Error {
@@ -2593,7 +2655,7 @@ export class Frond {
         const [content] = stripTag(raw);
         if (content.startsWith("extends ")) {
           // Extends requires source-based execution for block extraction
-          const source = tokens.map(([, v]) => v).join("");
+          const source = tokenSource(tokens);
           return this.execute(source, context);
         }
       }
@@ -2714,6 +2776,7 @@ export class Frond {
     source: string,
     blocks: Record<string, string>,
     context: Record<string, unknown>,
+    table: SpliceTable = newSpliceTable(),
   ): string {
     const blockOpen = /\{%[-\s]*block\s+(\w+)\s*[-]?%\}/g;
     const blockClose = /\{%[-\s]*endblock\s*[-]?%\}/g;
@@ -2768,7 +2831,7 @@ export class Frond {
 
       const parentContent = source.slice(contentStart, closeMatch.index);
       const blockSource = blocks[name] ?? parentContent;
-      const resolvedSource = engine.substituteBlocks(blockSource, blocks, context);
+      const resolvedSource = engine.substituteBlocks(blockSource, blocks, context, table);
 
       let renderedParent: SafeString | null = null;
       const getParent = (): SafeString => {
@@ -2781,11 +2844,65 @@ export class Frond {
       };
 
       const blockCtx = { ...context, parent: getParent, super: getParent };
-      pieces.push(engine.renderTokens(tokenize(resolvedSource), blockCtx));
+      // The body is rendered here, once; its output goes back in as a
+      // placeholder so the enclosing pass never re-parses it.
+      const output = engine.renderSpliced(resolvedSource, table, blockCtx);
+      const key = `\x00FROND_BLOCK_${table.nonce}_${table.out.size}\x00`;
+      const ownSource = withBlockSources(resolvedSource, table).replace(PARENT_CALL, () => parentContent);
+      table.out.set(key, { output, source: ownSource });
+      pieces.push(key);
       pos = closeMatch.index + closeMatch[0].length;
     }
 
     return pieces.join("");
+  }
+
+  /**
+   * Render `source` whose block bodies were replaced by placeholders.
+   *
+   * substituteBlocks renders every block body ONCE and leaves a placeholder in
+   * its place; the rendered text is put back here at TOKEN level, as literal
+   * TEXT, after the surrounding template source has been tokenized, so block
+   * output is never parsed again: a context value such as `{{7*7}}` printed
+   * inside a block stays literal, exactly as it does in a template without
+   * extends (no template injection through inheritance).
+   *
+   * A `{% live %}` region is the exception: its SOURCE is rendered again on every
+   * refresh, so a block in one goes in as template source (its own, not its
+   * output). Data still never becomes template code, and the refresh shows the
+   * block with fresh data.
+   *
+   * A block tag inside a `{{ }}` / `{% %}` tag would put the output into
+   * expression source, so it is refused.
+   */
+  private renderSpliced(source: string, table: SpliceTable, context: Record<string, unknown>): string {
+    const tokens: Token[] = [];
+    // Same region handleLive gives a live body: from {% live %} to the FIRST
+    // {% endlive %}.
+    let inLive = false;
+    for (const [ttype, val] of tokenize(source)) {
+      if (ttype === "BLOCK") inLive = insideLive(val, inLive);
+      table.re.lastIndex = 0;
+      if (ttype === "COMMENT" || !table.re.test(val)) {
+        tokens.push([ttype, val]);
+        continue;
+      }
+      if (ttype !== "TEXT") {
+        throw new FrondSyntaxError("a {% block %} cannot be placed inside a {{ }} or {% %} tag");
+      }
+      if (inLive) {
+        tokens.push(...liveTokens(val, table));
+        continue;
+      }
+      // One TEXT token per source TEXT token, exactly as tokenize would have
+      // produced from the substituted text, so {%- -%} trims the same text it
+      // always did. A run that was only placeholders for empty output produced
+      // no token before, so it produces none.
+      table.re.lastIndex = 0;
+      const text = val.replace(table.re, (key) => table.out.get(key)!.output);
+      if (text !== "") tokens.push(["TEXT", text]);
+    }
+    return this.renderTokens(tokens, context);
   }
 
   private renderWithBlocks(
@@ -2829,8 +2946,12 @@ export class Frond {
     // First pass: depth-aware block substitution (handles a block nested
     // inside another block at ANY level of the chain, including the root
     // itself — see substituteBlocks).
-    const result = this.substituteBlocks(parentSource, childBlocks, context);
-    return this.renderTokens(tokenize(result), context);
+    const table = newSpliceTable();
+    const result = this.substituteBlocks(parentSource, childBlocks, context, table);
+    // Render the root's own tokens (text, vars outside blocks); the
+    // already-rendered block output is spliced back in as literal text and is
+    // NOT rendered a second time.
+    return this.renderSpliced(result, table, context);
   }
 
   private dispatchBlock(
@@ -3715,7 +3836,7 @@ export class Frond {
     const [bodyTokens, i] = this.collectLiveBody(tokens, start);
 
     // Register the raw body source so the auto endpoint can re-render it.
-    Frond.liveFragments.set(name, bodyTokens.map((t) => t[1]).join(""));
+    Frond.liveFragments.set(name, tokenSource(bodyTokens));
 
     const attrs = this.liveAttributes(name, options);
 
