@@ -147,13 +147,7 @@ export async function discoverRoutes(routesDir: string, options: DiscoverOptions
 
       const handler: RouteHandler = mod.default ?? mod.handler;
       if (typeof handler !== "function") {
-        if (registered.length > 0) {
-          _seenFiles.add(filePath);
-          _seenMtimes.set(filePath, currentMtime);
-          registeredFromThisScan += registered.length;
-        } else {
-          console.warn(`  Warning: ${relativePath} does not export a handler function, skipping`);
-        }
+        registeredFromThisScan += acceptRegistrationsOnly(filePath, relativePath, currentMtime, registered.length);
         continue;
       }
 
@@ -198,6 +192,21 @@ export async function discoverRoutes(routesDir: string, options: DiscoverOptions
   }
 
   return definitions;
+}
+
+/**
+ * A discovered file with no handler export: fine when it registered routes as
+ * it loaded (`Router.get()` and friends), which counts it as seen; a warning
+ * when it did neither. Returns the routes it contributed.
+ */
+function acceptRegistrationsOnly(filePath: string, relativePath: string, mtime: number, registered: number): number {
+  if (registered === 0) {
+    console.warn(`  Warning: ${relativePath} does not export a handler function, skipping`);
+    return 0;
+  }
+  _seenFiles.add(filePath);
+  _seenMtimes.set(filePath, mtime);
+  return registered;
 }
 
 /**
