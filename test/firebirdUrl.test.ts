@@ -23,8 +23,6 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  * Run with: npx tsx test/firebirdUrl.test.ts
  */
 import { normalizeFirebirdDbIdentifier, FirebirdAdapter } from "../packages/orm/src/index.ts";
-import { createConnection } from "node:net";
-import { createRequire } from "node:module";
 import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 let pass = 0;
@@ -103,116 +101,38 @@ assert(
   normalizeFirebirdDbIdentifier("/c:/data/app.fdb") === "c:/data/app.fdb",
 );
 
-// ── End-to-end against a live Firebird container ──────────────────────────
+// ── End-to-end against a live Firebird ─────────────────────────────────────
 
 console.log("\n--- Live Firebird connectivity ---");
 
-// Where the live Firebird actually is: TINA4_TEST_FIREBIRD_URL when set -- the
-// SAME variable the Python and PHP suites already read, so one export points
-// every framework at the same container.
+// Where the live Firebird is: TINA4_TEST_FIREBIRD_URL, the variable every other
+// Firebird suite here (and the Python, PHP and Ruby suites) reads, so one export
+// points them all at the same server.
 //
-// These three were hard-coded to localhost:53050 and /firebird/data/tina4.fdb,
-// one particular container layout. Nothing publishes 53050 on the lab (Firebird
-// is on 3050), so the reachability gate below could NEVER open: the live tests
-// skipped on every machine, which looks exactly like "the environment is not set
-// up" and is how a permanently dead test stays invisible. The literals remain
-// the fallback, so a host that really does publish 53050 with that database path
-// behaves precisely as before.
-function liveFirebirdTarget(): [string, number, string] {
-  const raw = (process.env.TINA4_TEST_FIREBIRD_URL ?? "").trim();
-  if (!raw) return ["localhost", 53050, "/firebird/data/tina4.fdb"];
+// This block used to fall back to localhost:53050 when the variable was unset,
+// and then gate itself on a TCP probe of that port and a driver probe that
+// turned any wire error into a skip. Nothing publishes 53050 (Firebird listens
+// on 3050; the lab maps it to 24105), so the gate never opened and the three
+// cases skipped on every machine, including the CI job that HAD a Firebird. Now
+// there is one condition: unset is a tagged skip naming the variable, and set
+// means the cases run. A server that does not answer, or a driver that is
+// missing, fails them, because the run promised a Firebird.
+interface LiveTarget { host: string; port: number; path: string; user: string; password: string }
 
+function liveFirebirdTarget(raw: string): LiveTarget {
   const parsed = new URL(raw);
-  let path = parsed.pathname ?? "";
+  let path = decodeURIComponent(parsed.pathname ?? "");
   // `@host:port//abs/path` is the absolute-path spelling; collapse the doubled
-  // leading slash so this is a plain absolute path again. The tests below re-add
-  // it for the double-slash form and strip it for the single-slash one.
+  // leading slash so this is a plain absolute path again. The cases below re-add
+  // it for the double-slash form and keep one slash for the single-slash form.
   if (path.startsWith("//")) path = path.slice(1);
-  return [
-    parsed.hostname || "localhost",
-    parsed.port ? Number(parsed.port) : 3050,
-    path || "/firebird/data/tina4.fdb",
-  ];
-}
-
-const [FIREBIRD_HOST, FIREBIRD_PORT, LIVE_DB_PATH] = liveFirebirdTarget();
-
-async function firebirdReachable(): Promise<boolean> {
-  return new Promise((resolve) => {
-    const socket = createConnection({ host: FIREBIRD_HOST, port: FIREBIRD_PORT, timeout: 1000 });
-    const cleanup = (ok: boolean) => {
-      socket.removeAllListeners();
-      socket.destroy();
-      resolve(ok);
-    };
-    socket.once("connect", () => cleanup(true));
-    socket.once("timeout", () => cleanup(false));
-    socket.once("error", () => cleanup(false));
-  });
-}
-
-function nodeFirebirdInstalled(): boolean {
-  try {
-    const req = createRequire(import.meta.url);
-    req.resolve("node-firebird");
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/** Probe node-firebird against the live container with the known-good path.
- *  Some node-firebird/server combos throw uncaught wire errors that escape
- *  promise wrappers; if that's the case here, we skip the live tests rather
- *  than tearing down the whole process. */
-async function probeNodeFirebirdWorks(): Promise<{ ok: boolean; reason?: string }> {
-  return new Promise((resolve) => {
-    let settled = false;
-    const settle = (result: { ok: boolean; reason?: string }) => {
-      if (settled) return;
-      settled = true;
-      process.removeListener("uncaughtException", onUncaught);
-      resolve(result);
-    };
-    const onUncaught = (err: Error) => {
-      settle({ ok: false, reason: `node-firebird wire error: ${err.message}` });
-    };
-    process.on("uncaughtException", onUncaught);
-    try {
-      const req = createRequire(import.meta.url);
-      const fb = req("node-firebird");
-      fb.attach(
-        {
-          host: FIREBIRD_HOST,
-          port: FIREBIRD_PORT,
-          database: LIVE_DB_PATH,
-          user: "SYSDBA",
-          password: "masterkey",
-          pageSize: 4096,
-        },
-        (err: Error | null, db: any) => {
-          if (err) return settle({ ok: false, reason: err.message });
-          try { db.detach(); } catch { /* ignore */ }
-          settle({ ok: true });
-        },
-      );
-      // Hard timeout — if the wire never finishes, treat as broken.
-      setTimeout(() => settle({ ok: false, reason: "node-firebird probe timeout" }), 3000);
-    } catch (e) {
-      settle({ ok: false, reason: (e as Error).message });
-    }
-  });
-}
-
-const reachable = await firebirdReachable();
-const driverInstalled = nodeFirebirdInstalled();
-const probe = reachable && driverInstalled
-  ? await probeNodeFirebirdWorks()
-  : { ok: false, reason: "skipped probe" };
-
-async function runQueryOne<T = unknown>(adapter: FirebirdAdapter, sql: string): Promise<T | null> {
-  const rows = await adapter.fetchOneAsync<T>(sql);
-  return rows;
+  return {
+    host: parsed.hostname || "localhost",
+    port: parsed.port ? Number(parsed.port) : 3050,
+    path,
+    user: decodeURIComponent(parsed.username || "SYSDBA"),
+    password: decodeURIComponent(parsed.password || "masterkey"),
+  };
 }
 
 async function attemptConnect(
@@ -228,10 +148,7 @@ async function attemptConnect(
   const adapter = new FirebirdAdapter(url);
   try {
     await adapter.connect();
-    const row = await runQueryOne<Record<string, unknown>>(
-      adapter,
-      "SELECT 1 AS X FROM rdb$database",
-    );
+    const row = await adapter.fetchOneAsync<Record<string, unknown>>("SELECT 1 AS X FROM rdb$database");
     const value = row ? row["X"] ?? row["x"] : undefined;
     adapter.close();
     return { ok: true, value };
@@ -247,52 +164,46 @@ async function attemptConnect(
   }
 }
 
-if (!reachable) {
-  skip("connect via single-slash URL form", `[needs:firebird] Firebird not reachable at ${FIREBIRD_HOST}:${FIREBIRD_PORT}`);
-  skip("connect via double-slash URL form", `[needs:firebird] Firebird not reachable at ${FIREBIRD_HOST}:${FIREBIRD_PORT}`);
-  skip("env override wins over wrong URL path", `[needs:firebird] Firebird not reachable at ${FIREBIRD_HOST}:${FIREBIRD_PORT}`);
-} else if (!driverInstalled) {
-  skip("connect via single-slash URL form", "node-firebird package not installed");
-  skip("connect via double-slash URL form", "node-firebird package not installed");
-  skip("env override wins over wrong URL path", "node-firebird package not installed");
-} else if (!probe.ok) {
-  skip("connect via single-slash URL form", probe.reason ?? "node-firebird probe failed");
-  skip("connect via double-slash URL form", probe.reason ?? "node-firebird probe failed");
-  skip("env override wins over wrong URL path", probe.reason ?? "node-firebird probe failed");
+const LIVE_CASES = [
+  "connect via single-slash URL form",
+  "connect via double-slash URL form",
+  "env override wins over wrong URL path",
+];
+
+const rawFirebirdUrl = (process.env.TINA4_TEST_FIREBIRD_URL ?? "").trim();
+if (!rawFirebirdUrl) {
+  for (const name of LIVE_CASES) {
+    skip(name, "[needs:firebird] TINA4_TEST_FIREBIRD_URL not set (needs a live Firebird)");
+  }
 } else {
-  // Single-slash form: written as "firebird://host:port/firebird/data/tina4.fdb"
+  const t = liveFirebirdTarget(rawFirebirdUrl);
+  const auth = `${encodeURIComponent(t.user)}:${encodeURIComponent(t.password)}`;
+
+  // Single-slash form: "firebird://user:pass@host:port/var/lib/.../test.fdb".
   // The normalizer promotes the relative-looking path to absolute.
-  const singleSlashUrl =
-    `firebird://SYSDBA:masterkey@${FIREBIRD_HOST}:${FIREBIRD_PORT}${LIVE_DB_PATH}`;
-  const single = await attemptConnect(singleSlashUrl, undefined);
-  assert(
-    "connect via single-slash URL form",
-    single.ok && Number(single.value) === 1,
-    single.err ?? `value=${String(single.value)}`,
-  );
+  const single = await attemptConnect(`firebird://${auth}@${t.host}:${t.port}${t.path}`, undefined);
+  assert(LIVE_CASES[0], single.ok && Number(single.value) === 1,
+    single.err ?? `value=${String(single.value)}`);
 
-  // Double-slash form: written as "firebird://host:port//firebird/data/tina4.fdb".
-  // After parseDatabaseUrl-style splitting the database path is "//firebird/data/tina4.fdb",
-  // and the normalizer collapses it back to "/firebird/data/tina4.fdb".
-  const doubleSlashUrl =
-    `firebird://SYSDBA:masterkey@${FIREBIRD_HOST}:${FIREBIRD_PORT}/${LIVE_DB_PATH}`;
-  const dbl = await attemptConnect(doubleSlashUrl, undefined);
-  assert(
-    "connect via double-slash URL form",
-    dbl.ok && Number(dbl.value) === 1,
-    dbl.err ?? `value=${String(dbl.value)}`,
-  );
+  // Double-slash form: "firebird://user:pass@host:port//var/lib/.../test.fdb".
+  // URL splitting leaves "//var/lib/...", which the normalizer collapses back.
+  const dbl = await attemptConnect(`firebird://${auth}@${t.host}:${t.port}/${t.path}`, undefined);
+  assert(LIVE_CASES[1], dbl.ok && Number(dbl.value) === 1,
+    dbl.err ?? `value=${String(dbl.value)}`);
 
-  // env override: provide a deliberately wrong URL path; the env override
-  // points at the real DB. The framework should connect to the real one.
-  const wrongUrl =
-    `firebird://SYSDBA:masterkey@${FIREBIRD_HOST}:${FIREBIRD_PORT}/this/path/does/not/exist.fdb`;
-  const overridden = await attemptConnect(wrongUrl, LIVE_DB_PATH);
-  assert(
-    "env override wins over wrong URL path",
-    overridden.ok && Number(overridden.value) === 1,
-    overridden.err ?? `value=${String(overridden.value)}`,
-  );
+  // A deliberately wrong URL path with TINA4_DATABASE_FIREBIRD_PATH pointing
+  // at the real database: the override must win.
+  const overridden = await attemptConnect(
+    `firebird://${auth}@${t.host}:${t.port}/this/path/does/not/exist.fdb`, t.path);
+  assert(LIVE_CASES[2], overridden.ok && Number(overridden.value) === 1,
+    overridden.err ?? `value=${String(overridden.value)}`);
+
+  // The negative: the same wrong path WITHOUT the override must not connect,
+  // or the override case above would pass even if the override were ignored.
+  const wrong = await attemptConnect(
+    `firebird://${auth}@${t.host}:${t.port}/this/path/does/not/exist.fdb`, undefined);
+  assert("a wrong URL path without the override does not connect", !wrong.ok,
+    `(connected with value=${String(wrong.value)})`);
 }
 
 // Summary
