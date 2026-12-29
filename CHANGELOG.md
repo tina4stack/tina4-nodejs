@@ -6,6 +6,12 @@ number means the same thing everywhere.
 **The authoritative release notes for every shipped version live in the documentation:**
 https://tina4.com/nodejs/36-releases
 
+## Unreleased
+
+### Fixed
+
+- The consumer `tina4nodejs generate queue` writes stops when its service stops. It looped over `queue.consume()`, which never ends and never looks at the context, so after `ServiceRunner.stop()` it went on taking jobs. It now takes one job at a time with `pop()` and returns once `context.running` is false, within about 100 ms when the queue is idle. Existing consumer files are not rewritten: generate a new one or copy the loop across.
+
 ## 3.13.173 - 2026-12-21
 
 ### Security
