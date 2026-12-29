@@ -6,6 +6,12 @@ number means the same thing everywhere.
 **The authoritative release notes for every shipped version live in the documentation:**
 https://tina4.com/nodejs/36-releases
 
+## Unreleased
+
+### Fixed
+
+- **A route a discovered file registers is served.** `Router.get()`, `get()`, `Router.post(...).noAuth()` or `Router.group()` inside a file Tina4 discovers, such as `src/routes/hello/get.ts`, added the route after `startServer()` had already copied the router it serves from, so the route answered 404. Discovery now picks up every route a file registers as it loads, the way a decorator in a discovered Python file is served, and `tina4nodejs routes` and the dev reload list it too. A discovered file may now hold only `Router` calls, with no default export, and no longer warns. Discovery still loads only files named after a method (`get.ts`, `post.ts`, ...). A file like `src/routes/hello.ts` still has to be imported before `startServer()`.
+
 ## 3.13.173 - 2026-12-21
 
 ### Security

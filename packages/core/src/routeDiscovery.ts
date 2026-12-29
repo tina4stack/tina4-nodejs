@@ -12,7 +12,7 @@ import { pathToFileURL } from "node:url";
 import type { RouteDefinition, RouteHandler, RouteMeta } from "./types.js";
 import { isTruthy } from "./dotenv.js";
 import { isDebugMode } from "./errorOverlay.js";
-import { validMaxBodySize } from "./router.js";
+import { defaultRouter, validMaxBodySize } from "./router.js";
 
 const VALID_METHODS = new Set(["get", "post", "put", "delete", "patch"]);
 
@@ -134,11 +134,26 @@ export async function discoverRoutes(routesDir: string, options: DiscoverOptions
       // pathToFileURL, not a hand-built file:// string: it percent-encodes #, ? and %, which
       // would otherwise end the path early, and writes a drive letter correctly.
       const moduleUrl = `${pathToFileURL(filePath).href}?t=${currentMtime}`;
+      // Routes the file registers on the default router AS IT LOADS
+      // (`Router.get()`, `get()`, `Router.group()`) are part of this scan's
+      // result, exactly as a decorator in a file Python discovers registers on
+      // import and is served. startServer copied the default router before
+      // this ran, so without this they landed in a table nobody served from.
+      const mark = defaultRouter.registrationMark();
       const mod = await import(moduleUrl);
+      const registered = defaultRouter.routesRegisteredSince(mark)
+        .map((definition) => ({ ...definition, filePath: definition.filePath ?? filePath }));
+      definitions.push(...registered);
 
       const handler: RouteHandler = mod.default ?? mod.handler;
       if (typeof handler !== "function") {
-        console.warn(`  Warning: ${relativePath} does not export a handler function, skipping`);
+        if (registered.length > 0) {
+          _seenFiles.add(filePath);
+          _seenMtimes.set(filePath, currentMtime);
+          registeredFromThisScan += registered.length;
+        } else {
+          console.warn(`  Warning: ${relativePath} does not export a handler function, skipping`);
+        }
         continue;
       }
 
