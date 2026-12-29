@@ -239,36 +239,17 @@ function startHeartbeat(raw: ServerResponse, contentType: string): () => void {
 /** What the race below resolves to once the client has gone. */
 const CLIENT_GONE = Symbol("client gone");
 
-/**
- * Let go of a source the client left behind, without waiting for it. A
- * generator parked at a yield runs its finally now; one parked on its own
- * await takes the return the moment that await settles (JavaScript cannot
- * interrupt an await), so it is never pulled again.
- */
-function releaseSource(iterator: AsyncIterator<unknown>, source: AsyncIterable<unknown>): void {
-  try {
-    const done = typeof iterator.return === "function" ? iterator.return() : closeSource(source);
-    Promise.resolve(done).catch(ignore);
-  } catch {
-    /* cleanup is best-effort */
-  }
-}
-
 /** Resolves to CLIENT_GONE once the response closes - at once if it already has. */
-function clientClosed(raw: ServerResponse, signal: AbortSignal): Promise<typeof CLIENT_GONE> {
-  if (gone(raw)) return Promise.resolve(CLIENT_GONE);
-  return once(raw, "close", { signal }).then(() => CLIENT_GONE, () => CLIENT_GONE);
+async function clientClosed(raw: ServerResponse, signal: AbortSignal): Promise<typeof CLIENT_GONE> {
+  if (!gone(raw)) await once(raw, "close", { signal }).catch(ignore);
+  return CLIENT_GONE;
 }
 
-/** Write one chunk; on a full buffer wait for drain or the client leaving. True when the client has gone. */
-async function writeChunk(raw: ServerResponse, chunk: string | Uint8Array, closed: Promise<typeof CLIENT_GONE>, signal: AbortSignal): Promise<boolean> {
-  if (!raw.write(chunk) && !gone(raw)) {
-    await Promise.race([once(raw, "drain", { signal }).catch(ignore), closed]);
-  }
-  return gone(raw);
-}
-
-/** Pump every chunk. True when the client left first, false when the source ran out. */
+/**
+ * Pump every chunk: wait for the next one, write it, and on a full buffer wait
+ * for drain - each wait raced against the client leaving. True when the client
+ * left first, false when the source ran out.
+ */
 async function pumpChunks(raw: ServerResponse, iterator: AsyncIterator<string | Uint8Array>, closed: Promise<typeof CLIENT_GONE>, signal: AbortSignal): Promise<boolean> {
   while (true) {
     const next = iterator.next();
@@ -276,7 +257,10 @@ async function pumpChunks(raw: ServerResponse, iterator: AsyncIterator<string | 
     const step = await Promise.race([next, closed]);
     if (step === CLIENT_GONE || gone(raw)) return true;
     if (step.done) return false;
-    if (await writeChunk(raw, step.value, closed, signal)) return true;
+    if (!raw.write(step.value) && !gone(raw)) {
+      await Promise.race([once(raw, "drain", { signal }).catch(ignore), closed]);
+    }
+    if (gone(raw)) return true;
   }
 }
 
@@ -311,7 +295,16 @@ export async function pumpStream(raw: ServerResponse, source: AsyncIterable<stri
     stopHeartbeat();
   }
   if (clientLeft) {
-    releaseSource(iterator, source);
+    // Let go of the source without waiting for it. A generator parked at a
+    // yield runs its finally now; one parked on its own await takes the return
+    // the moment that await settles (JavaScript cannot interrupt an await), so
+    // it is never pulled again.
+    try {
+      const done = typeof iterator.return === "function" ? iterator.return() : closeSource(source);
+      Promise.resolve(done).catch(ignore);
+    } catch {
+      /* cleanup is best-effort */
+    }
     const { Log } = await import("./logger.js");
     Log.debug("SSE/stream client disconnected");
   }
