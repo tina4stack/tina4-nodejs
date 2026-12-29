@@ -12,6 +12,7 @@ https://tina4.com/nodejs/36-releases
 
 - **MySQL needs mysql2 3.26 or later.** mysql2 3.24.6 and earlier escaped a quote as `\'` whatever the server's SQL mode was (GHSA-f763-mv98-7rv9). On a server with `NO_BACKSLASH_ESCAPES` in its `sql_mode`, a value bound to an ordinary `?` could end the string and run as SQL. The adapter's peer range is now `^3.26.0`.
 - **MySQL connects over TLS when the server offers it**, and in plaintext only when it doesn't, as Python does. The certificate isn't checked. mysql2 3.26 won't fetch the server's RSA key over plaintext, so a MySQL 8 `caching_sha2_password` login needs TLS; Tina4 never turns that fetch back on.
+- **The database session store on SQL Server encrypts its connection.** It opened its own connection with `encrypt: false`, so its login and the session rows crossed the network in clear text, even after the MSSQL adapter was fixed in 3.13.173. It now follows the adapter's rule: encrypted unless the URL says `?encrypt=false`, and `?trustServerCertificate=` is honoured.
 
 ### Upgrading
 
