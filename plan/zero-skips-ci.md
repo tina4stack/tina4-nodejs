@@ -20,7 +20,9 @@ Baseline: PR #319 `test` job 162595849654, `Grand Total: 25510 passed, 0 failed,
 - [x] `windows` job (windows-2025) runs `WINDOWS_ONLY_TESTS` with a
       no-silent-skip guard; the `test` job relocates the same list
 - [x] `test` job fails when Grand Total reports any skip
-- [ ] CI green with 0 skipped in `test` and `windows`
+- [x] CI green with 0 skipped in `test` and `windows` (run 52617988783 at
+      c31b2aaa: test 25666 passed / 0 failed / 0 skipped; windows 12 / 0 / 0;
+      graph still 1 `[needs:ultipa]`, see below)
 - [x] Declared-vs-run audit (files on disk vs the runner's list; per-file counts):
       531 files on disk = 513 run-all lines + 17 vitest suites + graph.test.ts
       (graph job). None never runs. Five all-Firebird files reported
@@ -54,8 +56,10 @@ untouched). Siblings keep their dedicated Firebird jobs.
 - [x] The same in CI: run 52613483212, `test` job 162809438385 Grand Total
       25666 passed, 0 failed, 0 skipped across 531 files; Firebird files all
       ran (firebirdUrl 12, firebirdRollback 8, firebirdProviderContract 10 ...)
-- [ ] Windows-only files green on the windows runner (first run: 3 + 9 passed,
-      0 failed, but the guard's `tee /dev/stderr` failed on Git Bash; fixed)
+- [x] Windows-only files green on the windows runner: run 52617988783, job
+      162824935380, batchSpawnWindows 3 passed + gracefulShutdownWindows 9
+      passed, 0 failed, 0 skipped (the first run's guard failed on Git Bash's
+      missing /dev/stderr; fixed in c31b2aaa)
 
 ## Bugs
 - [x] CI guard bug (mine, not the framework): the windows job piped through
@@ -66,5 +70,6 @@ untouched). Siblings keep their dedicated Firebird jobs.
 
 ## Commits
 - a1eb2a78  ci: run every test with zero skips (PR #322)
+- c31b2aaa  ci: read the windows suites' output from a file
 
-## Status: In Progress
+## Status: Complete (the Ultipa skip and the Windows-branch coverage above are open, with reasons)
