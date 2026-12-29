@@ -6,6 +6,13 @@ number means the same thing everywhere.
 **The authoritative release notes for every shipped version live in the documentation:**
 https://tina4.com/nodejs/36-releases
 
+## Unreleased
+
+### Fixed
+
+- **A streamed (SSE) response lets go of a client that has left.** A source that produced faster than the client read was waiting for the socket to drain when the client went, and a closed socket never drains: the stream, its source and its heartbeat timer hung on for the life of the process. A source idle on its own wait was pulled again after its client had gone. Every wait in the stream is now raced against the response closing, so the stream ends at once and the source is closed. A source parked on its own `await` is closed the moment that await settles: JavaScript cannot interrupt an await.
+- A client leaving a stream is logged at DEBUG as `SSE/stream client disconnected`, the level and message tina4-python uses. A reset connection (ECONNRESET, WinError 10054) is the same leave. A source that raises is still an ERROR `SSE/stream source error`.
+
 ## 3.13.173 - 2026-12-21
 
 ### Security

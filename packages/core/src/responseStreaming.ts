@@ -236,30 +236,76 @@ function startHeartbeat(raw: ServerResponse, contentType: string): () => void {
   return () => clearInterval(timer);
 }
 
+/** What the race below resolves to once the client has gone. */
+const CLIENT_GONE = Symbol("client gone");
+
+/**
+ * Let go of a source the client left behind, without waiting for it. A
+ * generator parked at a yield runs its finally now; one parked on its own
+ * await takes the return the moment that await settles (JavaScript cannot
+ * interrupt an await), so it is never pulled again.
+ */
+function releaseSource(iterator: AsyncIterator<unknown>, source: AsyncIterable<unknown>): void {
+  try {
+    const done = typeof iterator.return === "function" ? iterator.return() : closeSource(source);
+    Promise.resolve(done).catch(ignore);
+  } catch {
+    /* cleanup is best-effort */
+  }
+}
+
 /**
  * Pump a stream source to a response whose head has gone out: a string as
  * UTF-8, bytes as they are (decoding bytes to text turned every non-UTF-8 byte
- * into U+FFFD, #228). When the client disconnects mid-stream the source is
- * closed and the pump stops; when write() reports a full buffer it waits for
- * drain instead of buffering ahead of a slow client; a source that raises is
- * logged and the stream ended cleanly, never crashing the worker.
+ * into U+FFFD, #228). When write() reports a full buffer it waits for drain
+ * instead of buffering ahead of a slow client; a source that raises is logged
+ * and the stream ended cleanly, never crashing the worker.
+ *
+ * The client can leave at any moment. Every wait - for the source's next
+ * chunk, for the socket to drain - is raced against the response closing, so
+ * a client that leaves ends the stream at once, the source is closed, and the
+ * leave is logged at DEBUG (tina4-python parity). Before, a source faster than
+ * the client waited for a drain that never came, and an idle source was
+ * pulled again after its client had gone.
  */
 export async function pumpStream(raw: ServerResponse, source: AsyncIterable<string | Uint8Array>, contentType: string): Promise<void> {
   const stopHeartbeat = startHeartbeat(raw, contentType);
+  const listening = new AbortController();
+  const closed: Promise<typeof CLIENT_GONE> = gone(raw)
+    ? Promise.resolve(CLIENT_GONE)
+    : once(raw, "close", { signal: listening.signal }).then(() => CLIENT_GONE, () => CLIENT_GONE);
+  const iterator = source[Symbol.asyncIterator]();
+  let clientLeft = false;
   try {
-    for await (const chunk of source) {
-      if (gone(raw)) {
-        await closeSource(source);
+    while (true) {
+      const next = iterator.next();
+      next.catch(ignore); // still pending when the client leaves first
+      const step = await Promise.race([next, closed]);
+      if (step === CLIENT_GONE || gone(raw)) {
+        clientLeft = true;
         break;
       }
-      if (!raw.write(chunk) && !gone(raw)) await once(raw, "drain").catch(ignore);
+      if (step.done) break;
+      if (!raw.write(step.value) && !gone(raw)) {
+        await Promise.race([once(raw, "drain", { signal: listening.signal }).catch(ignore), closed]);
+      }
+      if (gone(raw)) {
+        clientLeft = true;
+        break;
+      }
     }
   } catch (err) {
     const { Log } = await import("./logger.js");
     Log.error(`SSE/stream source error: ${err instanceof Error ? err.message : String(err)}`);
     await closeSource(source);
   } finally {
+    listening.abort();
     stopHeartbeat();
+  }
+  if (clientLeft) {
+    releaseSource(iterator, source);
+    const { Log } = await import("./logger.js");
+    Log.debug("SSE/stream client disconnected");
   }
   if (!raw.writableEnded) raw.end();
 }
