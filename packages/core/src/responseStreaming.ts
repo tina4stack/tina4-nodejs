@@ -254,6 +254,32 @@ function releaseSource(iterator: AsyncIterator<unknown>, source: AsyncIterable<u
   }
 }
 
+/** Resolves to CLIENT_GONE once the response closes - at once if it already has. */
+function clientClosed(raw: ServerResponse, signal: AbortSignal): Promise<typeof CLIENT_GONE> {
+  if (gone(raw)) return Promise.resolve(CLIENT_GONE);
+  return once(raw, "close", { signal }).then(() => CLIENT_GONE, () => CLIENT_GONE);
+}
+
+/** Write one chunk; on a full buffer wait for drain or the client leaving. True when the client has gone. */
+async function writeChunk(raw: ServerResponse, chunk: string | Uint8Array, closed: Promise<typeof CLIENT_GONE>, signal: AbortSignal): Promise<boolean> {
+  if (!raw.write(chunk) && !gone(raw)) {
+    await Promise.race([once(raw, "drain", { signal }).catch(ignore), closed]);
+  }
+  return gone(raw);
+}
+
+/** Pump every chunk. True when the client left first, false when the source ran out. */
+async function pumpChunks(raw: ServerResponse, iterator: AsyncIterator<string | Uint8Array>, closed: Promise<typeof CLIENT_GONE>, signal: AbortSignal): Promise<boolean> {
+  while (true) {
+    const next = iterator.next();
+    next.catch(ignore); // still pending when the client leaves first
+    const step = await Promise.race([next, closed]);
+    if (step === CLIENT_GONE || gone(raw)) return true;
+    if (step.done) return false;
+    if (await writeChunk(raw, step.value, closed, signal)) return true;
+  }
+}
+
 /**
  * Pump a stream source to a response whose head has gone out: a string as
  * UTF-8, bytes as they are (decoding bytes to text turned every non-UTF-8 byte
@@ -271,29 +297,11 @@ function releaseSource(iterator: AsyncIterator<unknown>, source: AsyncIterable<u
 export async function pumpStream(raw: ServerResponse, source: AsyncIterable<string | Uint8Array>, contentType: string): Promise<void> {
   const stopHeartbeat = startHeartbeat(raw, contentType);
   const listening = new AbortController();
-  const closed: Promise<typeof CLIENT_GONE> = gone(raw)
-    ? Promise.resolve(CLIENT_GONE)
-    : once(raw, "close", { signal: listening.signal }).then(() => CLIENT_GONE, () => CLIENT_GONE);
+  const closed = clientClosed(raw, listening.signal);
   const iterator = source[Symbol.asyncIterator]();
   let clientLeft = false;
   try {
-    while (true) {
-      const next = iterator.next();
-      next.catch(ignore); // still pending when the client leaves first
-      const step = await Promise.race([next, closed]);
-      if (step === CLIENT_GONE || gone(raw)) {
-        clientLeft = true;
-        break;
-      }
-      if (step.done) break;
-      if (!raw.write(step.value) && !gone(raw)) {
-        await Promise.race([once(raw, "drain", { signal: listening.signal }).catch(ignore), closed]);
-      }
-      if (gone(raw)) {
-        clientLeft = true;
-        break;
-      }
-    }
+    clientLeft = await pumpChunks(raw, iterator, closed, listening.signal);
   } catch (err) {
     const { Log } = await import("./logger.js");
     Log.error(`SSE/stream source error: ${err instanceof Error ? err.message : String(err)}`);
