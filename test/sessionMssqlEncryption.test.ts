@@ -28,6 +28,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 import { DatabaseSessionHandler } from "../packages/core/src/sessionHandlers/databaseHandler.js";
 import { createAdapterFromUrl } from "../packages/orm/src/index.ts";
+import { mssqlTlsDefaults, mssqlTlsFromOptions } from "../packages/orm/src/adapters/mssqlTls.ts";
 import { exitOnceDrained } from "../packages/core/src/server.ts";
 
 const HOST = process.env.TINA4_TEST_MSSQL_HOST ?? "127.0.0.1";
@@ -96,6 +97,12 @@ async function sessionStoreEncryption(query: string): Promise<{ roundTrip: boole
 }
 
 console.log("=== Session store on SQL Server: encrypted connection ===\n");
+
+// The rule the session store now shares with the adapter (no server needed).
+const shared = mssqlTlsDefaults("db.example", mssqlTlsFromOptions({}));
+check("the shared rule encrypts by default", shared.encrypt === true, JSON.stringify(shared));
+check("the shared rule honours ?encrypt=false",
+  mssqlTlsDefaults("db.example", mssqlTlsFromOptions({ encrypt: "false" })).encrypt === false);
 
 if (!process.env.TINA4_TEST_MSSQL_URL) {
   skipped++;
