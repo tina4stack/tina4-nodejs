@@ -6,6 +6,18 @@ number means the same thing everywhere.
 **The authoritative release notes for every shipped version live in the documentation:**
 https://tina4.com/nodejs/36-releases
 
+## Unreleased
+
+### Security
+
+- **MySQL needs mysql2 3.26 or later.** mysql2 3.24.6 and earlier escaped a quote as `\'` whatever the server's SQL mode was (GHSA-f763-mv98-7rv9). On a server with `NO_BACKSLASH_ESCAPES` in its `sql_mode`, a value bound to an ordinary `?` could end the string and run as SQL. The adapter's peer range is now `^3.26.0`.
+- **MySQL connects over TLS when the server offers it**, and in plaintext only when it doesn't, as Python does. The certificate isn't checked. mysql2 3.26 won't fetch the server's RSA key over plaintext, so a MySQL 8 `caching_sha2_password` login needs TLS; Tina4 never turns that fetch back on.
+
+### Upgrading
+
+- Run `npm install mysql2@latest`. npm reports a conflict while an older mysql2 is pinned.
+- A MySQL server without TLS still works with `mysql_native_password`. A `caching_sha2_password` account on it is refused, unless the server has already cached that login, until the server has TLS. Python does the same.
+
 ## 3.13.173 - 2026-12-21
 
 ### Security

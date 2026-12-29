@@ -91,7 +91,7 @@
   },
   "peerDependencies": {
     "mongodb": "^7.9.0",
-    "mysql2": "^3.22.5",
+    "mysql2": "^3.26.0",
     "node-firebird": "^2.14.3",
     "odbc": "^2.4.9",
     "pg": "^8.20.0",

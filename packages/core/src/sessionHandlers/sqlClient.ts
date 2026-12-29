@@ -153,16 +153,34 @@ async function connect() {
     return c;
   }
   if (engine === "mysql") {
-    const c = driver.createConnection({
-      host: target.host,
-      port: target.port,
-      user: target.username === null ? undefined : target.username,
-      password: target.password === null ? undefined : target.password,
-      database: target.database,
-      connectTimeout: ${CONNECT_TIMEOUT_MS},
-    });
-    await new Promise((resolve, reject) => c.connect((err) => (err ? reject(err) : resolve())));
-    return c;
+    // TLS when the server offers it, plaintext only when it does not, like the
+    // MySQL adapter (packages/orm/src/adapters/mysql.ts) and the Python master.
+    // mysql2 >= 3.26 will not fetch the RSA key a caching_sha2_password login
+    // needs over plaintext, and this never asks it to.
+    const open = async (tls) => {
+      const c = driver.createConnection({
+        host: target.host,
+        port: target.port,
+        user: target.username === null ? undefined : target.username,
+        password: target.password === null ? undefined : target.password,
+        database: target.database,
+        connectTimeout: ${CONNECT_TIMEOUT_MS},
+        ...(tls ? { ssl: { rejectUnauthorized: false } } : {}),
+      });
+      try {
+        await new Promise((resolve, reject) => c.connect((err) => (err ? reject(err) : resolve())));
+      } catch (err) {
+        try { c.destroy(); } catch { /* already gone */ }
+        throw err;
+      }
+      return c;
+    };
+    try {
+      return await open(true);
+    } catch (err) {
+      if (!err || err.code !== "HANDSHAKE_NO_SSL_SUPPORT") throw err;
+      return await open(false);
+    }
   }
   if (engine === "mssql") {
     const c = new driver.Connection({
