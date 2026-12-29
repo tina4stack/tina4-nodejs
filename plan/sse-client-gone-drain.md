@@ -30,6 +30,8 @@ logged at DEBUG `SSE/stream client disconnected` (tina4-python parity).
 - [x] an idle source after a hang-up: the pump waited on its `next()` until the source produced again, then wrote into a dead socket
 
 ## Commits
-- (filled in at commit)
+- 6930913e  streaming: let go of an SSE client that has left (tina4-nodejs#320)
+- 6715b59e  streaming: split pumpStream so no function is a metrics offender
+- c27c36b1  streaming: keep responseStreaming.ts within the metrics function budget
 
 ## Status: Complete
