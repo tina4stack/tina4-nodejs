@@ -21,7 +21,19 @@ Baseline: PR #319 `test` job 162595849654, `Grand Total: 25510 passed, 0 failed,
       no-silent-skip guard; the `test` job relocates the same list
 - [x] `test` job fails when Grand Total reports any skip
 - [ ] CI green with 0 skipped in `test` and `windows`
-- [ ] Declared-vs-run audit (files on disk vs the runner's list; per-file counts)
+- [x] Declared-vs-run audit (files on disk vs the runner's list; per-file counts):
+      531 files on disk = 513 run-all lines + 17 vitest suites + graph.test.ts
+      (graph job). None never runs. Five all-Firebird files reported
+      "0 passed" in the baseline (firebirdColumnCase, firebirdMigrationLedger,
+      firebirdPrimaryKey, firebirdProviderContract, firebirdRollback). No
+      `.skip`/`.todo`/`.only` in any vitest suite. test/freePort.ts is a helper
+      without the `_` prefix (not collected, imported by suites).
+- [ ] Found, not fixed: the graph job's `[needs:ultipa]` skip (no public
+      Ultipa image; provisioning needs a download/licence decision). Windows
+      halves of platform-branched suites (healthContract and
+      rawTcpServiceContract Ctrl+Break drains, cliDelegatedCommands `.cmd`
+      client, initCdHint cmd.exe, browserOpenGate rundll32, responseTypesContract
+      junction) run in no CI job; the windows job is where they would go.
 
 ## Parity
 | Item | Python | PHP | Ruby | Node |
@@ -36,13 +48,23 @@ untouched). Siblings keep their dedicated Firebird jobs.
       new negative: a wrong path without the override does not connect
 - [x] Mutation: ignore `TINA4_DATABASE_FIREBIRD_PATH` in the adapter -> the
       override case goes red; restored -> green
-- [ ] Every Firebird-reading file green against a live Firebird (WSL + lab, then CI)
-- [ ] Windows-only files green on the windows runner
+- [x] Every Firebird-reading file green against a live Firebird (WSL + lab
+      Firebird 5.0.2): 0 Firebird skips, 0 failures; Linux counts unchanged by
+      the split (gracefulShutdown 31, batchSpawn 16)
+- [x] The same in CI: run 52613483212, `test` job 162809438385 Grand Total
+      25666 passed, 0 failed, 0 skipped across 531 files; Firebird files all
+      ran (firebirdUrl 12, firebirdRollback 8, firebirdProviderContract 10 ...)
+- [ ] Windows-only files green on the windows runner (first run: 3 + 9 passed,
+      0 failed, but the guard's `tee /dev/stderr` failed on Git Bash; fixed)
 
 ## Bugs
-- (log here)
+- [x] CI guard bug (mine, not the framework): the windows job piped through
+      `tee /dev/stderr`, which Git Bash on the Windows runner does not have;
+      output now goes to a log file and the exit code comes from node.
+- No framework bug found: every newly enabled Firebird case and the Windows
+  cases passed on their first real run.
 
 ## Commits
-- (hash  description)
+- a1eb2a78  ci: run every test with zero skips (PR #322)
 
 ## Status: In Progress

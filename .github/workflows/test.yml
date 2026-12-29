@@ -677,16 +677,21 @@ jobs:
 
       - name: Run the Windows-only suites (no-silent-skip guard)
         shell: bash
+        # Output goes to a file and is printed from there: Git Bash on the
+        # Windows runner has no /dev/stderr, so `tee /dev/stderr` fails there.
         run: |
-          set -o pipefail
           bad=0
           IFS=',' read -ra files <<< "$WINDOWS_ONLY_TESTS"
           for f in "${files[@]}"; do
             echo "── $f"
-            if ! out=$(node node_modules/tsx/dist/cli.mjs "test/$f" 2>&1 | tee /dev/stderr); then
-              echo "::error::$f exited non-zero"; bad=1
+            log="$RUNNER_TEMP/$f.log"
+            rc=0
+            node node_modules/tsx/dist/cli.mjs "test/$f" > "$log" 2>&1 || rc=$?
+            cat "$log"
+            if [ "$rc" -ne 0 ]; then
+              echo "::error::$f exited $rc"; bad=1
             fi
-            clean=$(printf '%s\n' "$out" | sed -E 's/\x1b\[[0-9;]*m//g')
+            clean=$(sed -E 's/\x1b\[[0-9;]*m//g' "$log")
             if printf '%s\n' "$clean" | grep -qw SKIP; then
               echo "::error::$f skipped on Windows, where it must run"; bad=1
             fi
