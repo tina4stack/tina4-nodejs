@@ -177,12 +177,15 @@ export class Validator {
     return this;
   }
 
-  /** Check that a field matches a regular expression. */
+  /**
+   * Check that the whole of a field matches a regular expression. The pattern
+   * must match from the first character to the last, so "abc" refuses "xabc"
+   * and "abcx". To allow a match anywhere in the value, write ".*abc.*".
+   */
   regex(field: string, pattern: RegExp | string): this {
     const value = this.data[field];
     if (value === undefined || value === null) return this;
-    const re = pattern instanceof RegExp ? pattern : new RegExp(pattern);
-    if (typeof value !== "string" || !re.test(value)) {
+    if (typeof value !== "string" || !matchesWhole(pattern, value)) {
       this.validationErrors.push({ field, message: `${field} does not match the required format` });
     }
     return this;
@@ -197,4 +200,30 @@ export class Validator {
   isValid(): boolean {
     return this.validationErrors.length === 0;
   }
+}
+
+// Whole-value matching for a field's pattern (owner ruling, 2026-12-30). It
+// lives here, not in a module of its own, so the core barrel loads nothing new;
+// the ORM's field validation and the shapes reader import it from here.
+
+/**
+ * A pattern rewritten to match only the whole value, from the first character
+ * to the last, as Python's re.fullmatch does: "abc" refuses "xabc" and "abcx",
+ * and "a|b" takes only "a" or "b". RegExp.test alone finds a match anywhere.
+ *
+ * The source is wrapped as (?<![\s\S])(?:source)(?![\s\S]): "nothing before"
+ * and "nothing after" are the ends of the text whatever the flags say, where
+ * ^ and $ would be line ends under the m flag. The pattern keeps its flags
+ * (i, m, s, u, v), less g and y, whose lastIndex would make a reused RegExp
+ * answer differently on every call.
+ */
+export function wholeRegExp(pattern: RegExp | string): RegExp {
+  const re = pattern instanceof RegExp ? pattern : new RegExp(pattern);
+  const flags = re.flags.replace(/[gy]/g, "");
+  return new RegExp(`(?<![\\s\\S])(?:${re.source})(?![\\s\\S])`, flags);
+}
+
+/** True when `pattern` matches the whole of `value`. */
+export function matchesWhole(pattern: RegExp | string, value: string): boolean {
+  return wholeRegExp(pattern).test(value);
 }
