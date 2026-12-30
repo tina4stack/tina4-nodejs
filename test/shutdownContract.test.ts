@@ -84,6 +84,38 @@ function portAccepts(port: number, timeoutMs = 500): Promise<boolean> {
   });
 }
 
+/** How one connect ended: accepted, or the error code it failed with. */
+function connectOutcome(port: number, timeoutMs = 3000): Promise<string> {
+  return new Promise((res) => {
+    const sock = createConnection({ port, host: "127.0.0.1" });
+    const done = (v: string) => { sock.destroy(); res(v); };
+    sock.setTimeout(timeoutMs, () => done("timeout"));
+    sock.once("connect", () => done("accepted"));
+    sock.once("error", (e: NodeJS.ErrnoException) => done(e.code ?? String(e)));
+  });
+}
+
+/**
+ * Connect until a connect is refused or budgetMs runs out (the Python master's
+ * _connect_refused). Refusal needs the primary to run its handler, every worker
+ * to close its listener and the primary to see them go, so WHEN it begins is up
+ * to the scheduler: one probe after a fixed sleep guessed that moment and could
+ * lose on a loaded runner. An accepted connection is closed unused and the port
+ * tried again; a handshake reset is tried again up to three times.
+ */
+async function awaitRefusal(port: number, budgetMs: number): Promise<{ outcome: string; waitedMs: number }> {
+  const started = mono();
+  let resets = 0;
+  for (;;) {
+    const outcome = await connectOutcome(port);
+    const waitedMs = Math.round(mono() - started);
+    if (outcome === "ECONNRESET" && ++resets <= 3) continue;
+    if (outcome !== "accepted") return { outcome, waitedMs };
+    if (waitedMs >= budgetMs) return { outcome: "still-accepting", waitedMs };
+    await sleep(20);
+  }
+}
+
 interface HttpOutcome { status?: number; body?: string; error?: string; elapsedMs: number }
 
 /** One request on its own TCP connection (cluster schedules connections). */
@@ -565,8 +597,10 @@ if (!POSIX) {
       await sleep(800);
       const signalledAt = mono();
       process.kill(s.child.pid!, "SIGTERM"); // the exact primary pid, as a container runtime does
-      await sleep(400);
-      const lateRefused = !(await portAccepts(s.port));
+      // Knock until the door is shut. Half the ~2200ms the request has left is
+      // the budget: closing first is refused within a few connects, closing last
+      // only when the drain ends, so the two can never be confused.
+      const late = await awaitRefusal(s.port, 1100);
       const slow = await inFlight;
       const exit = await waitForExit(s.child, 40_000);
       await sleep(300);
@@ -584,8 +618,8 @@ if (!POSIX) {
         !/restarting/.test(s.log()), s.log().split("\n").filter((l) => /restarting/.test(l)).join("\n"));
       assert("cluster_leaves_no_worker_running",
         pids.size > 1 && survivors.length === 0, `(sampled ${pids.size} worker pids, still alive: ${survivors.join(",")})`);
-      assert("cluster stops accepting new connections once shutdown starts", lateRefused,
-        "(a new connection was still accepted 400ms after the signal)");
+      assert("cluster stops accepting new connections once shutdown starts", late.outcome === "ECONNREFUSED",
+        `(a new connection got ${late.outcome} ${late.waitedMs}ms after the signal; it must be refused)`);
       assert("cluster releases the port after exit", !(await portAccepts(s.port)), "(port still accepting)");
     } finally {
       reapAll();
