@@ -1147,7 +1147,7 @@ Feature: typed streaming events, multimodal AI content, and reusable
   empty part list) raise `AiConfigError` before any request goes on the
   wire.
 
-## Unreleased
+## 3.13.108
 
 Bug fix (dev mode only, no production impact). `tina4 serve` served every static
 `.html` file over the 1024-byte gzip threshold **corrupt**, and browsers refused
@@ -1815,7 +1815,7 @@ severed rather than degraded.
   lab suite and had been failing since the harness landed. The path is now
   resolved from `import.meta.url`.
 
-## Unreleased
+## 3.13.82 to 3.13.95
 
 ### Breaking: the rate limiter keys on the socket peer, not X-Forwarded-For
 
