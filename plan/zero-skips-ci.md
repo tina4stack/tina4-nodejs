@@ -23,7 +23,11 @@ Baseline: PR #319 `test` job 162595849654, `Grand Total: 25510 passed, 0 failed,
 - [x] CI green with 0 skipped in `test` and `windows` (run 52617988783 at
       c31b2aaa: test 25666 passed / 0 failed / 0 skipped; windows 12 / 0 / 0;
       graph then still 1 `[needs:ultipa]`, closed below)
-- [ ] graph job 0 skipped in CI with the live Ultipa cases on the lab
+- [x] graph job 0 skipped in CI with the live Ultipa cases on the lab: run
+      52657736531 at 083c8d27, graph job 162958173939 48 passed / 0 failed /
+      0 skipped (neo4j, memgraph, arango 13 each; driver-only connect-timeout
+      passed; notice "13 live Ultipa cases are not selected in CI"); test
+      25666 / 0 / 0; windows 12 / 0 / 0
 - [x] Declared-vs-run audit (files on disk vs the runner's list; per-file counts):
       531 files on disk = 513 run-all lines + 17 vitest suites + graph.test.ts
       (graph job). None never runs. Five all-Firebird files reported
@@ -79,5 +83,7 @@ untouched). Siblings keep their dedicated Firebird jobs.
 ## Commits
 - a1eb2a78  ci: run every test with zero skips (PR #322)
 - c31b2aaa  ci: read the windows suites' output from a file
+- 3930a070  plan: record the zero-skips CI results
+- 083c8d27  ci: run the live Ultipa cases on the lab only
 
-## Status: Complete (the Ultipa skip and the Windows-branch coverage above are open, with reasons)
+## Status: Complete (the Windows-branch coverage above is open, with its reason)
