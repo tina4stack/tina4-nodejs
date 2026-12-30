@@ -2465,6 +2465,7 @@ import type { ServiceContext } from "tina4-nodejs";
  * Produce from anywhere:  publish${pascal}({ ... })
  * The consumer is a long-running worker wired as a ServiceRunner daemon:
  *   await ServiceRunner.discover("src/services"); ServiceRunner.start();
+ * ServiceRunner.stop() ends it between jobs.
  */
 
 /** Enqueue a ${topic} job for the worker below to process. Returns the job id. */
@@ -2477,16 +2478,27 @@ export async function handle${pascal}(payload: unknown): Promise<void> {
   // tina4:edit implement the per-job handler; return to ack, throw to nack
 ${body}}
 
-/** Long-running ${topic} worker — consume() yields jobs; ack/nack each. */
-export async function consume${pascal}(_context?: ServiceContext): Promise<void> {
+/**
+ * Long-running ${topic} worker: takes one job at a time, acks it with
+ * job.complete(), nacks it with job.fail(). Under ServiceRunner it polls until
+ * ServiceRunner.stop() clears context.running; called with no context it polls
+ * until the process ends.
+ */
+export async function consume${pascal}(context?: ServiceContext): Promise<void> {
   const queue = new Queue({ topic: "${topic}" });
-  for await (const job of queue.consume("${topic}")) {
-    const one = Array.isArray(job) ? job[0] : job;
+  const stopped = (): boolean => context !== undefined && !context.running;
+  while (!stopped()) {
+    const job = queue.pop();
+    if (!job) {
+      // idle: poll about once a second, and notice a stop within 100 ms
+      for (let i = 0; i < 10 && !stopped(); i++) await new Promise((r) => setTimeout(r, 100));
+      continue;
+    }
     try {
-      await handle${pascal}(one.payload);
-      one.complete();          // ack — remove from the queue
+      await handle${pascal}(job.payload);
+      job.complete();          // ack — remove from the queue
     } catch (err) {
-      one.fail(String(err));   // nack — retry / dead-letter
+      job.fail(String(err));   // nack — retry / dead-letter
     }
   }
 }

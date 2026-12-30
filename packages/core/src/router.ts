@@ -121,6 +121,8 @@ interface CompiledRoute {
   requiredPerms?: string[][];
   /** The route's own request body cap in bytes (ADR-0121); undefined keeps TINA4_MAX_UPLOAD_SIZE. */
   maxBodySize?: number;
+  /** Position in this router's registration order (see Router.registrationMark). */
+  seq: number;
 }
 
 /**
@@ -286,6 +288,30 @@ export class RouteRef {
   }
 }
 
+/**
+ * A stored route as a definition another router can register. startServer
+ * copies these into its own router, so a flag left out here is lost on the
+ * live server.
+ */
+function routeDefinition(method: string, route: CompiledRoute): RouteDefinition {
+  return {
+    method,
+    pattern: route.pattern,
+    handler: route.handler,
+    meta: route.meta,
+    filePath: route.filePath,
+    middlewares: route.middlewares,
+    template: route.template,
+    secure: route.secure,
+    cached: route.cached,
+    noAuth: route.noAuth,
+    noCsrf: route.noCsrf,
+    requiredRoles: route.requiredRoles,
+    requiredPerms: route.requiredPerms,
+    maxBodySize: route.maxBodySize,
+  };
+}
+
 /** The marker `responseCache()` stamps on the middleware it returns. */
 const RESPONSE_CACHE_MARK = Symbol.for("tina4.responseCache");
 
@@ -329,6 +355,8 @@ export interface RouteInfo {
 export class Router {
   private routes: Map<string, CompiledRoute[]> = new Map();
   private wsRoutes: WebSocketRouteDefinition[] = [];
+  /** Count of every registration so far, re-registrations included. */
+  private registrations = 0;
 
   /** Class-based middleware registered via `use()` / `Router.use()`. */
   private static _classMiddlewares: any[] = [];
@@ -407,10 +435,34 @@ export class Router {
       requiredRoles: definition.requiredRoles,
       requiredPerms: definition.requiredPerms,
       maxBodySize,
+      seq: ++this.registrations,
     };
     applyRouteCache(compiled);
     routes.push(compiled);
     return compiled;
+  }
+
+  /**
+   * A mark in this router's registration order, for
+   * {@link routesRegisteredSince}. Route discovery takes one before it imports
+   * a route file, so it can see what the file registered as it loaded.
+   */
+  registrationMark(): number {
+    return this.registrations;
+  }
+
+  /**
+   * The routes registered (or re-registered) after `mark` and still in the
+   * table, in the order they were registered.
+   */
+  routesRegisteredSince(mark: number): RouteDefinition[] {
+    const since: Array<[number, RouteDefinition]> = [];
+    for (const [method, routes] of this.routes) {
+      for (const route of routes) {
+        if (route.seq > mark) since.push([route.seq, routeDefinition(method, route)]);
+      }
+    }
+    return since.sort((a, b) => a[0] - b[0]).map(([, definition]) => definition);
   }
 
   /**
@@ -616,26 +668,7 @@ export class Router {
   getRoutes(): RouteDefinition[] {
     const all: RouteDefinition[] = [];
     for (const [method, routes] of this.routes) {
-      for (const route of routes) {
-        all.push({
-          method,
-          pattern: route.pattern,
-          handler: route.handler,
-          meta: route.meta,
-          filePath: route.filePath,
-          middlewares: route.middlewares,
-          template: route.template,
-          secure: route.secure,
-          cached: route.cached,
-          noAuth: route.noAuth,
-          // startServer copies these definitions into its own router, so a
-          // flag left out here is lost on the live server.
-          noCsrf: route.noCsrf,
-          requiredRoles: route.requiredRoles,
-          requiredPerms: route.requiredPerms,
-          maxBodySize: route.maxBodySize,
-        });
-      }
+      for (const route of routes) all.push(routeDefinition(method, route));
     }
     return all;
   }

@@ -12,15 +12,14 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  *
  * No mocks: real files on disk, a real PATH, real child processes. The resolver
  * runs on every platform (it takes the platform as an argument). The batch-file
- * round trip needs cmd.exe, so off Windows it reports a [needs:os=win32] skip.
+ * round trip needs cmd.exe, so it is test/batchSpawnWindows.test.ts, which the
+ * CI `windows` job runs.
  *
  * Mutation proof:
  *  - findExecutable(): drop the isFile check -> "a directory named tool.cmd is
  *    passed over" fails; swap the PATH and PATHEXT loops -> "an earlier PATH
  *    directory wins" fails; drop the .toLowerCase() -> nothing on Linux finds
  *    tool.cmd, so every resolve check fails.
- *  - escapeBatchArgument(): caret-escape once instead of twice -> on Windows the
- *    batch file's %* re-parse runs the `&` argument and the marker file appears.
  *
  * Run with: npx tsx test/batchSpawn.test.ts
  */
@@ -165,34 +164,7 @@ try {
     assert("a program that cannot start throws its spawn error", err?.code === "ENOENT", String(err?.code));
   }
 
-  // -- a real batch file, through cmd.exe --
-  if (process.platform !== "win32") {
-    console.log("  \x1b[33mSKIP\x1b[0m [needs:os=win32] batch-file round trip needs cmd.exe");
-  } else {
-    // The batch file lives in a directory whose name has a space and an `&`
-    // (root above), so the command head is escaped too, not just the arguments.
-    const bin = dir("bin dir");
-    const script = join(root, "print-argv.js");
-    writeFileSync(script, PRINT_ARGV.replace("slice(1)", "slice(2)"));
-    const echo = join(bin, "echo-args.cmd");
-    writeFileSync(echo, `@"${process.execPath}" "${script}" %*\r\n`);
-
-    const marker = join(root, "INJECTED-batch.txt");
-    const args = hostileArgs(marker);
-    const result = spawnSyncAllowingBatch(echo, args, { encoding: "utf-8" });
-    assert("a .cmd gets every hostile argument verbatim",
-      result.status === 0 && String(result.stdout) === JSON.stringify(args),
-      `status=${result.status} error=${result.error} stdout=${result.stdout} stderr=${result.stderr}`);
-    assert("and none of them is executed", !existsSync(marker));
-
-    process.env.PATH = `${bin}${delimiter}${savedPath}`;
-    try {
-      const out = execFileSyncAllowingBatch("echo-args", ["x y", "a&b"]);
-      assert("a bare name resolves to the .cmd and runs it", out === JSON.stringify(["x y", "a&b"]), out);
-    } finally {
-      process.env.PATH = savedPath;
-    }
-  }
+  // The real batch file through cmd.exe is test/batchSpawnWindows.test.ts.
 } finally {
   process.env.PATH = savedPath;
   rmSync(root, { recursive: true, force: true });

@@ -2522,7 +2522,10 @@ export async function startServer(config?: Tina4Config): Promise<{
   // hook other dev tools read.
   (globalThis as any).__tina4_router = router;
 
-  // Merge routes registered via top-level get(), post(), etc.
+  // Merge routes registered via top-level get(), post(), etc. before this
+  // point (an app.ts import). Routes a discovered file registers as it loads
+  // come back from discoverRoutes() below, which watches the default router
+  // while it imports each file.
   for (const route of defaultRouter.getRoutes()) {
     router.addRoute(route);
   }
