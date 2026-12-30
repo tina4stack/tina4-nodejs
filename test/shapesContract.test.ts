@@ -353,7 +353,12 @@ await check("a pattern matches the whole text not a part of it", () => {
     const want = (row.problems ?? []).map((p: ShapeProblem) => p.message);
     if (json(said) !== json(want)) return `${json(row.data)}: the Validator said ${json(said)}`;
   }
-  return rows.length === 6 ? true : `${rows.length} rows`;
+  if (rows.length !== 6) return `${rows.length} rows`;
+  // Swagger publishes the pattern anchored, ^(?:AB|CD)$.
+  const components = new Map<string, Record<string, unknown>>();
+  shapeRef(PatternIn, components);
+  const got = components.get("PatternIn");
+  return sameJson(got, CASES["SHP-28"].then.swagger_component) ? true : `swagger component ${json(got)}`;
 });
 
 // ── Declaring a shape ────────────────────────────────────────────────────

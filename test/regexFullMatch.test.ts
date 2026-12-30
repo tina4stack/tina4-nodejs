@@ -26,6 +26,7 @@ import { Validator } from "../packages/core/src/index.ts";
 import { matchesWhole, wholeRegExp } from "../packages/core/src/validator.ts";
 import { BaseModel, initDatabase, getAdapter, adapterQuery, closeDatabase } from "../packages/orm/src/index.ts";
 import { exitOnceDrained } from "../packages/core/src/server.ts";
+import { generate } from "../packages/swagger/src/generator.ts";
 
 let pass = 0;
 let fail = 0;
@@ -109,6 +110,32 @@ check("a RegExp's own line anchors don't let a second line through",
 
 check("a unicode pattern keeps its u flag",
   matchesWhole(/\p{L}{2}/u, "éé") && !matchesWhole(/\p{L}{2}/u, "ééé"));
+
+{
+  // JSON Schema's pattern matches anywhere, so the field's whole-value rule is
+  // published as ^(?:pattern)$ and a client validates what the server accepts.
+  const spec = generate(
+    [{ method: "POST", pattern: "/api/fullmatch", handler: async () => {} }],
+    [{
+      tableName: "fullmatch_doc", className: "FullMatchDoc",
+      fields: {
+        id: { type: "integer", primaryKey: true, autoIncrement: true },
+        code: { type: "string", pattern: "a|b" },
+        anchored: { type: "string", pattern: "^abc$" },
+        free: { type: "string" },
+      },
+    }],
+  );
+  const props = (spec.components?.schemas as any)?.FullMatchDoc?.properties ?? {};
+  const published = new RegExp(props.code?.pattern ?? "");
+  const answers = ["a", "b", "ab", "xa"].map((v) => [published.test(v), validatorAccepts("a|b", v)]);
+  check("swagger publishes a field pattern anchored",
+    JSON.stringify(props.code) === JSON.stringify({ type: "string", pattern: "^(?:a|b)$" }) &&
+    JSON.stringify(props.anchored) === JSON.stringify({ type: "string", pattern: "^(?:^abc$)$" }) &&
+    props.free?.pattern === undefined &&
+    JSON.stringify(answers) === JSON.stringify([[true, true], [true, true], [false, false], [false, false]]),
+    JSON.stringify({ props, answers }));
+}
 
 async function main(): Promise<void> {
   const tmpDir = mkdtempSync(join(tmpdir(), "tina4-fullmatch-"));

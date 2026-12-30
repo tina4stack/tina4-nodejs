@@ -29,10 +29,10 @@ const SCALAR_SCHEMA: Record<string, Record<string, unknown>> = {
 };
 
 // A field option and the JSON Schema keyword it becomes, written as declared.
+// The pattern is written below, anchored.
 const KEYWORDS: Array<[keyof ShapeScalarDefinition, string]> = [
   ["minLength", "minLength"],
   ["maxLength", "maxLength"],
-  ["pattern", "pattern"],
   ["min", "minimum"],
   ["max", "maximum"],
   ["choices", "enum"],
@@ -44,6 +44,9 @@ function scalarSchema(field: CompiledField): Record<string, unknown> {
   for (const [option, keyword] of KEYWORDS) {
     if (def[option] !== undefined) schema[keyword] = def[option];
   }
+  // JSON Schema's pattern matches anywhere; a shape matches the whole text, so
+  // the declared pattern is published anchored (SHP-28).
+  if (typeof def.pattern === "string") schema.pattern = `^(?:${def.pattern})$`;
   return schema;
 }
 
