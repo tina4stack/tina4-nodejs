@@ -18,9 +18,9 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  * master's single-connection autocommit-suppression contract).
  *
  * This suite hits a REAL Firebird — it is env-gated on TINA4_TEST_FIREBIRD_URL
- * (a full firebird:// connection URL). Firebird is NOT a CI-provisioned service,
- * so when the URL is unset the suite SKIPs cleanly (the run-all service gate
- * excludes "firebird"). Point it at a live server and it RUNS.
+ * (a full firebird:// connection URL). The CI `test` job and the lab both set it;
+ * with it unset the suite reports a [needs:firebird] skip, which the service gate
+ * excuses only while the URL is unset. Point it at a live server and it RUNS.
  *
  *   TINA4_TEST_FIREBIRD_URL=firebird://SYSDBA:masterkey@localhost:3053/var/lib/firebird/data/test.fdb \
  *     npx tsx test/firebirdRollback.test.ts

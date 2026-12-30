@@ -90,11 +90,11 @@ function skip(msg: string): void {
 }
 
 /**
- * Firebird is an OPTIONAL engine for the require-services gate: the main CI
- * job does not provision it, by design, in favour of the dedicated `firebird:`
- * job + the lab. The [needs:firebird] tag is excused only while
- * TINA4_TEST_FIREBIRD_URL is unset (test/_serviceGate.ts), so an unset URL
- * stays a green skip and a set-but-broken one fails.
+ * Firebird is an OPTIONAL engine for the require-services gate. The main CI
+ * `test` job provisions it (TINA4_TEST_FIREBIRD_URL), and so does the lab.
+ * The [needs:firebird] tag is excused only while TINA4_TEST_FIREBIRD_URL is
+ * unset (test/_serviceGate.ts), so an unset URL stays a green skip and a
+ * set-but-broken one fails.
  */
 function skipGated(msg: string): void {
   console.log(`  \x1b[33mSKIP\x1b[0m [needs:firebird] ${msg}`);

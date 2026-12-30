@@ -18,11 +18,17 @@ https://tina4.com/nodejs/36-releases
 ### Fixed
 
 - A GraphQL resolver that returns `db.fetch(...)` gets the selected fields of each row, as a list. The result came back as one empty object.
+- **A `boolean` field reads back as `true` or `false` on every engine.** SQLite, MySQL and Firebird store a boolean as an integer, and every ORM read (`findById`, `where`, `all`, `selectOne`, `toDict`, `toJson`) handed back `1` and `0`, so `lamp.lit === true` never held and JSON sent `0` where Python sends `false`. A NULL still reads as `null`, and an `integer` field is untouched. The constructor reads `1` as `true` too, as Python's does.
+- **A streamed (SSE) response lets go of a client that has left.** A source that produced faster than the client read was waiting for the socket to drain when the client went, and a closed socket never drains: the stream, its source and its heartbeat timer hung on for the life of the process. A source idle on its own wait was pulled again after its client had gone. Every wait in the stream is now raced against the response closing, so the stream ends at once and the source is closed. A source parked on its own `await` is closed the moment that await settles: JavaScript cannot interrupt an await.
+- A client leaving a stream is logged at DEBUG as `SSE/stream client disconnected`, the level and message tina4-python uses. A reset connection (ECONNRESET, WinError 10054) is the same leave. A source that raises is still an ERROR `SSE/stream source error`.
+- **A route a discovered file registers is served.** `Router.get()`, `get()`, `Router.post(...).noAuth()` or `Router.group()` inside a file Tina4 discovers, such as `src/routes/hello/get.ts`, added the route after `startServer()` had already copied the router it serves from, so the route answered 404. Discovery now picks up every route a file registers as it loads, the way a decorator in a discovered Python file is served, and `tina4nodejs routes` and the dev reload list it too. A discovered file may now hold only `Router` calls, with no default export, and no longer warns. Discovery still loads only files named after a method (`get.ts`, `post.ts`, ...). A file like `src/routes/hello.ts` still has to be imported before `startServer()`.
+- The consumer `tina4nodejs generate queue` writes stops when its service stops. It looped over `queue.consume()`, which never ends and never looks at the context, so after `ServiceRunner.stop()` it went on taking jobs. It now takes one job at a time with `pop()` and returns once `context.running` is false, within about 100 ms when the queue is idle. Existing consumer files are not rewritten: generate a new one or copy the loop across.
 
 ### Upgrading
 
 - Run `npm install mysql2@latest`. npm reports a conflict while an older mysql2 is pinned.
 - A MySQL server without TLS still works with `mysql_native_password`. A `caching_sha2_password` account on it is refused, unless the server has already cached that login, until the server has TLS. Python does the same.
+- Code that compared a boolean field to `1` or `0` (`lamp.lit === 1`) now gets `false` every time. Compare to `true` and `false`, or just test the value.
 
 ## 3.13.173 - 2026-12-21
 

@@ -444,7 +444,29 @@ async function runLive(engine: string, cfg: EngineConfig, graph: GraphAdapter): 
 
 // ── driver-run ───────────────────────────────────────────────────────────────
 
+// --exclude-engine=<name>[,<name>] leaves an engine's LIVE cases out of this run
+// and says so on a LAB-ONLY line, which is not a skip. CI's graph job passes
+// --exclude-engine=ultipa: Ultipa CE's licence forbids hosted environments,
+// GitHub's runners included, so the live Ultipa cases run on the lab only
+// (tina4-documentation scripts/lab-verify.sh runs `npm test`, which passes no
+// arguments). The driver-only cases above still run. A name that is not an
+// engine here fails the run, so a typo cannot hide an engine's coverage.
+function excludedEngines(): Set<string> {
+  const names = process.argv
+    .filter((a) => a.startsWith("--exclude-engine="))
+    .flatMap((a) => a.slice("--exclude-engine=".length).split(","))
+    .map((n) => n.trim())
+    .filter(Boolean);
+  const unknown = names.filter((n) => !(n in ENGINES));
+  if (unknown.length > 0) {
+    console.error(`--exclude-engine names no graph engine: ${unknown.join(", ")} (engines: ${Object.keys(ENGINES).join(", ")})`);
+    process.exit(1);
+  }
+  return new Set(names);
+}
+
 (async () => {
+  const excluded = excludedEngines();
   const hasUltipaDriver = await driverInstalled("tina4-ultipa");
 
   testConnectByUrl();
@@ -454,6 +476,10 @@ async function runLive(engine: string, cfg: EngineConfig, graph: GraphAdapter): 
   for (const [engine, cfg] of Object.entries(ENGINES)) {
     const url = process.env[cfg.env];
     const liveName = `graph-live cases [${engine}]`;
+    if (excluded.has(engine)) {
+      console.log(`  LAB-ONLY ${liveName} — not selected in this run (--exclude-engine=${engine}); the lab runs them`);
+      continue;
+    }
     if (!url) {
       skip(liveName, `[needs:${engine}] ${cfg.env} not set`);
       continue;

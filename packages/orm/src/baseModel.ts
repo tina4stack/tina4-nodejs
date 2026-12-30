@@ -64,6 +64,26 @@ export function toDbFieldValue(def: FieldDefinition | undefined, value: unknown)
   return value;
 }
 
+/** Per field type, how a driver value becomes the property value (fromDbFieldValue). */
+const FIELD_READERS: Partial<Record<string, (def: FieldDefinition, value: unknown) => unknown>> = {
+  boolean: (_def, value) => (typeof value === "number" || typeof value === "bigint" ? value != 0 : value),
+  json: (_def, value) => {
+    if (typeof value !== "string") return value;
+    try {
+      return JSON.parse(value);
+    } catch {
+      return value; // leave the raw string in place
+    }
+  },
+  point: (def, value) => {
+    if (value === null || value === undefined) return value;
+    const srid = def.srid ?? DEFAULT_SRID;
+    const point = Point.parse(value, srid);
+    if (point.srid !== srid) throw new TypeError(`Point field expects SRID ${srid}; received ${point.srid}`);
+    return point;
+  },
+};
+
 /**
  * Convert a database value to its in-memory representation for a field.
  * A "json" column comes back from the driver as a JSON string (SQLite TEXT,
@@ -71,21 +91,15 @@ export function toDbFieldValue(def: FieldDefinition | undefined, value: unknown)
  * it to the object/array the property expects (parity with the Python master's
  * JSONField parse-on-read). A value already an object/array is left untouched;
  * null stays null; a non-decodable string keeps its raw form.
+ *
+ * A "boolean" column comes back as INTEGER 0/1 from SQLite, MySQL (TINYINT(1))
+ * and Firebird; PostgreSQL and MSSQL already return true/false. A declared
+ * boolean field reads as true/false on every engine (parity with the Python
+ * master's BooleanField coerce). Only a number (or bigint) is converted.
  */
 export function fromDbFieldValue(def: FieldDefinition | undefined, value: unknown): unknown {
-  if (def?.type === "json" && typeof value === "string") {
-    try {
-      return JSON.parse(value);
-    } catch {
-      return value; // leave the raw string in place
-    }
-  }
-  if (def?.type === "point" && value !== null && value !== undefined) {
-    const point = Point.parse(value, def.srid ?? DEFAULT_SRID);
-    if (point.srid !== (def.srid ?? DEFAULT_SRID)) throw new TypeError(`Point field expects SRID ${def.srid ?? DEFAULT_SRID}; received ${point.srid}`);
-    return point;
-  }
-  return value;
+  const read = def ? FIELD_READERS[def.type] : undefined;
+  return read ? read(def as FieldDefinition, value) : value;
 }
 
 /**
