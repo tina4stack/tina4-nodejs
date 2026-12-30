@@ -695,7 +695,7 @@ already in the box. **Need → Tina4 built-in (verified export) — don't add th
 | Caching | `import { cacheGet, cacheSet, responseCache } from "tina4-nodejs"` + `{% cache %}` template blocks *(don't add `node-cache`)* |
 | OpenAPI / Swagger docs | `import { addSecurityScheme } from "tina4-nodejs/swagger"` — docs metadata only (see N1 / Auth footguns) |
 | WebSockets | `import { websocket } from "tina4-nodejs"` — `websocket("/ws/…", handler)` *(don't add `ws`, `socket.io`)* |
-| GraphQL API from models | `import { GraphQL } from "tina4-nodejs"` *(don't add `apollo-server`, `graphql-yoga`)* |
+| GraphQL API from models | `import { GraphQL } from "tina4-nodejs"` — `new GraphQL().fromOrm(User).registerRoute()` serves `POST /graphql` (public, JSON only, still behind CSRF) *(don't add `apollo-server`, `graphql-yoga`)* |
 | SOAP / WSDL | `import { WSDLService, WSDLOperation } from "tina4-nodejs"` |
 | i18n / localization | `import { I18n } from "tina4-nodejs"`; JSON in `src/locales/` |
 | .env loading + typed env | `import { loadEnv, Env, getEnv, requireEnv } from "tina4-nodejs"` *(don't add `dotenv`)* |

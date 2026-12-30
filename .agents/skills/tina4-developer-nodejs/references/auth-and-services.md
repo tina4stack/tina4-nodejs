@@ -288,21 +288,35 @@ listener is logged and does not abort the rest of `emit`.
 
 `GraphQL` (from `tina4-nodejs`) builds a schema from your models with `fromOrm(Model)` (chainable;
 adds `user(id)`, `users(limit, offset)` and create/update/delete mutations) plus custom resolvers
-registered with `GraphQL.resolve("Query" | "Mutation" | "<Type>", "field", fn)`. Node has no
-`register()` / route helper and no GraphiQL page — mount it yourself as a file route, which keeps the
-default Bearer gate on the POST:
+registered with `GraphQL.resolve("Query" | "Mutation" | "<Type>", "field", fn)`. Serve it with the
+built-in route, `gql.registerRoute()`. Do not hand-write a POST route for it: the built-in route
+already takes care of the request checks below.
 
 ```typescript
-// src/routes/graphql/post.ts
+// src/app/graphql.ts - import it once in app.ts to register: import "./src/app/graphql.js";
 import { GraphQL } from "tina4-nodejs";
-import { User } from "../../models/User.js";
+import { User } from "../models/User.js";
 
 const gql = new GraphQL().fromOrm(User);
-
-export default async function (request, response) {
-  return response.json(await gql.execute(request.body.query, request.body.variables));
-}
+gql.registerRoute();            // POST /graphql
 ```
+
+- **Path:** the argument, else `TINA4_GRAPHQL_ENDPOINT`, else `/graphql`. `registerRoute("api/graphql")`
+  serves `/api/graphql` (a missing leading `/` is added).
+- **Public:** no bearer token is needed. A resolver that needs a user reads it from
+  `context.request` (the request is in the context). To require a token on every call, chain it:
+  `gql.registerRoute().secure()`.
+- **JSON only:** the request's media type must be `application/json` (any case, parameters such as
+  `; charset=utf-8` allowed). Anything else gets 415 and
+  `{"data": null, "errors": [{"message": "GraphQL requires a Content-Type of application/json"}]}`.
+- **CSRF still applies:** with `TINA4_CSRF=true` a browser POST needs a form token (`X-Form-Token`)
+  or a bearer token, like any other write route.
+- **Body and reply:** `{"query": "...", "variables": {...}}` in, the `execute()` envelope
+  `{data, errors}` out. Malformed JSON gets an `Invalid JSON in request body` error.
+- POST only: there is no GET handler and no GraphiQL page.
+
+To run a query in code without HTTP, `await gql.execute(query, variables, context)` returns the
+same envelope.
 
 ## i18n / Localization
 

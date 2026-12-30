@@ -180,9 +180,16 @@ export class RouteRef {
     this.routes = Array.isArray(route) ? route : [route];
   }
 
-  /** Mark this route as requiring bearer-token authentication. */
+  /**
+   * Mark this route as requiring bearer-token authentication. It overrides an
+   * earlier `.noAuth()` (the last of the two wins, as in tina4-python), so a
+   * `.secure()` written after a public default is never silently ignored.
+   */
   secure(): this {
-    for (const route of this.routes) route.secure = true;
+    for (const route of this.routes) {
+      route.secure = true;
+      route.noAuth = false;
+    }
     return this;
   }
 
