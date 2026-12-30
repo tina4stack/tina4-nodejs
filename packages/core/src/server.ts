@@ -1136,10 +1136,16 @@ export function resolveHandlerArgs(
 }
 
 async function invokeRouteHandler(
-  match: { handler: unknown },
+  match: { handler: unknown; accepts?: RouteShape },
   req: Tina4Request,
   res: Tina4Response,
 ): Promise<unknown> {
+  // tina4: ADR-0124 - a route with a shape reads its body here, after the auth
+  // gate and the route's before-middleware, so bad data never reaches the
+  // handler and a caller who can't use the route never learns its shape. A
+  // refused body has already answered 400, so nothing is returned for the
+  // result stages to select. A route without one has no `accepts`.
+  if (match.accepts && !readRouteShape(match.accepts, req, res)) return undefined;
   const routeParams = req.params || {};
   const args = resolveHandlerArgs(match.handler, req, res, routeParams);
   if (args.length === 0) return await (match.handler as any)();
@@ -1221,24 +1227,6 @@ function readRouteShape(shape: RouteShape, req: Tina4Request, res: Tina4Response
   }
 }
 
-/**
- * The route's shape, then its handler, then what the handler returned.
- *
- * tina4: ADR-0124 - a route with a shape reads its body here, after the auth
- * gate and the route's before-middleware, so bad data never reaches the handler
- * and a caller who can't use the route never learns its shape. A route without
- * one has no `accepts` and takes no new step.
- */
-async function runRouteHandler(match: MatchedRouteContext["match"], req: Tina4Request, res: Tina4Response): Promise<void> {
-  if (match.accepts && !readRouteShape(match.accepts, req, res)) return;
-  markHandlerStart(res);
-  const touchesBefore = responseTouches(res);
-  const result = await invokeRouteHandler(match, req, res);
-  // The template's HTML IS the representation of the returned data; the
-  // data is not selected again over it (helpers buffer, the last one wins).
-  if (!(await renderIfTemplateRoute(match, res, result))) coerceHandlerResult(res, result, touchesBefore);
-}
-
 /** State the matched-route pipeline needs. */
 interface MatchedRouteContext {
   req: Tina4Request;
@@ -1312,7 +1300,14 @@ async function runMatchedRoute(ctx: MatchedRouteContext): Promise<void> {
     handlerSkipped = !proceed || isAnswered(res);
   }
 
-  if (!handlerSkipped) await runRouteHandler(match, req, res);
+  if (!handlerSkipped) {
+    markHandlerStart(res);
+    const touchesBefore = responseTouches(res);
+    const result = await invokeRouteHandler(match, req, res);
+    // The template's HTML IS the representation of the returned data; the
+    // data is not selected again over it (helpers buffer, the last one wins).
+    if (!(await renderIfTemplateRoute(match, res, result))) coerceHandlerResult(res, result, touchesBefore);
+  }
 
   // Global afterX hooks (logging / post-processing), over EVERY global
   // middleware - both phases, not just the post-match group - PLUS the route's
