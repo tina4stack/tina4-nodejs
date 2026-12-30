@@ -31,6 +31,7 @@ https://tina4.com/nodejs/36-releases
 - A MySQL server without TLS still works with `mysql_native_password`. A `caching_sha2_password` account on it is refused, unless the server has already cached that login, until the server has TLS. Python does the same.
 - Code that compared a boolean field to `1` or `0` (`lamp.lit === 1`) now gets `false` every time. Compare to `true` and `false`, or just test the value.
 - A pattern that relied on matching a part of the value now refuses the rest. To keep the old answer, say so in the pattern: `"abc.*"` for "starts with", `".*abc.*"` for "contains". A value of several lines needs the `s` flag for `.*` to cross a line break: `/.*abc.*/s`.
+- Swagger publishes an ORM field's `pattern` as `^(?:pattern)$`: `pattern: "a|b"` reads `"pattern": "^(?:a|b)$"` in the model schema, so a client that validates against the OpenAPI document checks the whole value too. A client or snapshot that compares the pattern text sees the new string.
 
 ## 3.13.173 - 2026-12-21
 

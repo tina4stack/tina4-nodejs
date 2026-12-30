@@ -622,7 +622,9 @@ function fieldToSchemaProperty(def: FieldDefinition): Record<string, unknown> {
       prop.type = "string";
       if (def.maxLength) prop.maxLength = def.maxLength;
       if (def.minLength) prop.minLength = def.minLength;
-      if (def.pattern) prop.pattern = def.pattern;
+      // JSON Schema's pattern matches anywhere; the field matches the whole
+      // value, so publish it anchored and a client checks the same rule.
+      if (def.pattern) prop.pattern = `^(?:${def.pattern})$`;
       break;
     case "integer":
       prop.type = "integer";
