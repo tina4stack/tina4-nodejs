@@ -39,6 +39,8 @@ const OPTIONAL_ENGINE_COORDINATES: Record<string, string[]> = {
   postgres: ["TINA4_TEST_PG_URL"],
   postgis: ["TINA4_TEST_POSTGIS_URL"],
   mysql: ["TINA4_TEST_MYSQL_URL"],
+  // A second MySQL 8 started without TLS (test/mysqlNoBackslashEscapes.test.ts).
+  "mysql-notls": ["TINA4_TEST_MYSQL_NOTLS_URL", "TINA4_TEST_MYSQL_NOTLS_SHA2_URL"],
   mssql: ["TINA4_TEST_MSSQL_URL"],
   swoole: ["TINA4_TEST_SWOOLE"],
   oidc: ["TINA4_TEST_OIDC_ISSUER"],

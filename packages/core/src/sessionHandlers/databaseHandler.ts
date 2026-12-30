@@ -50,7 +50,8 @@ import type { SessionHandler } from "../session.js";
 // free to drift from the corpus fixture that keeps all four frameworks honest.
 // databaseUrl.ts imports nothing but node:util, so this adds one pure module to
 // the graph and no package cycle.
-import { DatabaseUrl } from "../../../orm/src/databaseUrl.js";
+import { DatabaseUrl, singleOptions } from "../../../orm/src/databaseUrl.js";
+import { mssqlTlsDefaults, mssqlTlsFromOptions } from "../../../orm/src/adapters/mssqlTls.js";
 import { SQL_SESSION_ENGINES, sqlCommandSync } from "./sqlClient.js";
 import type { BridgedEngine, SqlTarget } from "./sqlClient.js";
 
@@ -331,13 +332,21 @@ export class DatabaseSessionHandler implements SessionHandler {
       throw this.unsupportedEngine(parsed.engine);
     }
 
+    const host = parsed.host ?? "127.0.0.1";
     this.target = {
       engine: parsed.engine as BridgedEngine,
-      host: parsed.host ?? "127.0.0.1",
+      host,
       port: parsed.port ?? 0,
       database: parsed.database,
       username: parsed.username,
       password: parsed.password,
+      // Encrypted by default, with the URL's encrypt / trustServerCertificate
+      // honoured: the same rule as the MSSQL adapter. This used to send
+      // encrypt: false, so the session store's login crossed the network in
+      // clear text.
+      ...(parsed.engine === "mssql"
+        ? { tls: mssqlTlsDefaults(host, mssqlTlsFromOptions(singleOptions(parsed.options))) }
+        : {}),
     };
   }
 
