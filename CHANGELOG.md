@@ -6,6 +6,26 @@ number means the same thing everywhere.
 **The authoritative release notes for every shipped version live in the documentation:**
 https://tina4.com/nodejs/36-releases
 
+## Unreleased
+
+### Security
+
+- **MySQL needs mysql2 3.26 or later.** mysql2 3.24.6 and earlier escaped a quote as `\'` whatever the server's SQL mode was (GHSA-f763-mv98-7rv9). On a server with `NO_BACKSLASH_ESCAPES` in its `sql_mode`, a value bound to an ordinary `?` could end the string and run as SQL. The adapter's peer range is now `^3.26.0`.
+- **MySQL connects over TLS when the server offers it**, and in plaintext only when it doesn't, as Python does. The certificate isn't checked. mysql2 3.26 won't fetch the server's RSA key over plaintext, so a MySQL 8 `caching_sha2_password` login needs TLS; Tina4 never turns that fetch back on.
+- **The database session store on SQL Server encrypts its connection.** It opened its own connection with `encrypt: false`, so its login and the session rows crossed the network in clear text, even after the MSSQL adapter was fixed in 3.13.173. It now follows the adapter's rule: encrypted unless the URL says `?encrypt=false`, and `?trustServerCertificate=` is honoured.
+
+### Fixed
+
+- **A streamed (SSE) response lets go of a client that has left.** A source that produced faster than the client read was waiting for the socket to drain when the client went, and a closed socket never drains: the stream, its source and its heartbeat timer hung on for the life of the process. A source idle on its own wait was pulled again after its client had gone. Every wait in the stream is now raced against the response closing, so the stream ends at once and the source is closed. A source parked on its own `await` is closed the moment that await settles: JavaScript cannot interrupt an await.
+- A client leaving a stream is logged at DEBUG as `SSE/stream client disconnected`, the level and message tina4-python uses. A reset connection (ECONNRESET, WinError 10054) is the same leave. A source that raises is still an ERROR `SSE/stream source error`.
+- **A route a discovered file registers is served.** `Router.get()`, `get()`, `Router.post(...).noAuth()` or `Router.group()` inside a file Tina4 discovers, such as `src/routes/hello/get.ts`, added the route after `startServer()` had already copied the router it serves from, so the route answered 404. Discovery now picks up every route a file registers as it loads, the way a decorator in a discovered Python file is served, and `tina4nodejs routes` and the dev reload list it too. A discovered file may now hold only `Router` calls, with no default export, and no longer warns. Discovery still loads only files named after a method (`get.ts`, `post.ts`, ...). A file like `src/routes/hello.ts` still has to be imported before `startServer()`.
+- The consumer `tina4nodejs generate queue` writes stops when its service stops. It looped over `queue.consume()`, which never ends and never looks at the context, so after `ServiceRunner.stop()` it went on taking jobs. It now takes one job at a time with `pop()` and returns once `context.running` is false, within about 100 ms when the queue is idle. Existing consumer files are not rewritten: generate a new one or copy the loop across.
+
+### Upgrading
+
+- Run `npm install mysql2@latest`. npm reports a conflict while an older mysql2 is pinned.
+- A MySQL server without TLS still works with `mysql_native_password`. A `caching_sha2_password` account on it is refused, unless the server has already cached that login, until the server has TLS. Python does the same.
+
 ## 3.13.173 - 2026-12-21
 
 ### Security
