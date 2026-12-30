@@ -35,6 +35,7 @@ import {
 import { Router } from "../packages/core/src/router.ts";
 import { discoverRoutes, _resetRouteDiscovery } from "../packages/core/src/routeDiscovery.ts";
 import { Validator } from "../packages/core/src/validator.ts";
+import { shapeRef } from "../packages/swagger/src/shapeSchema.ts";
 import { TSX_CLI, killProcessTree } from "./_portableSpawn.ts";
 import { freePort } from "./freePort.ts";
 import { SHAPES, OrderIn, StrictIn, RulesIn, CharsIn, DeepIn, FormIn, FormRequiredIn, LineIn, AddressIn, ValueWhole, ValueDate } from "./_shapesContractShapes.ts";
@@ -408,6 +409,19 @@ await check("a shape inherits the fields of the shape it extends", () => {
 });
 await check("refuseUnknown belongs to the shape that sets it", () =>
   StrictIn.refuseUnknown === true && AddressIn.refuseUnknown === false && OrderIn.refuseUnknown === false);
+
+await check("the swagger schema of a shape registers it and every shape nested in it, once", () => {
+  const shapes = new Map<string, Record<string, unknown>>();
+  const ref = shapeRef(OrderIn, shapes);
+  shapeRef(StrictIn, shapes);
+  const want = CASES["SHP-24"].then.components;
+  if (json(ref) !== json({ $ref: "#/components/schemas/OrderIn" })) return json(ref);
+  if (json([...shapes.keys()].sort()) !== json(Object.keys(want).sort())) return json([...shapes.keys()]);
+  for (const [name, schema] of shapes) {
+    if (!sameJson(schema, want[name])) return `${name}: ${json(schema)}`;
+  }
+  return true;
+});
 
 // ── AC-2, AC-3, AC-8, AC-9, AC-12, AC-13: over a real server ─────────────
 
