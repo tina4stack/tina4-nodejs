@@ -12,7 +12,7 @@ import { pathToFileURL } from "node:url";
 import type { RouteDefinition, RouteHandler, RouteMeta } from "./types.js";
 import { isTruthy } from "./dotenv.js";
 import { isDebugMode } from "./errorOverlay.js";
-import { defaultRouter, validMaxBodySize } from "./router.js";
+import { defaultRouter, validMaxBodySize, validShape } from "./router.js";
 
 const VALID_METHODS = new Set(["get", "post", "put", "delete", "patch"]);
 
@@ -80,6 +80,14 @@ function boolExport(value: unknown): boolean | undefined {
  */
 function maxBodySizeExport(value: unknown): number | undefined {
   return value === undefined ? undefined : validMaxBodySize(value);
+}
+
+/**
+ * A route file's `accepts` export (ADR-0124): absent stays absent, anything else
+ * must be a Shape class or it throws, so the file fails to load.
+ */
+function acceptsExport(value: unknown) {
+  return value === undefined ? undefined : validShape(value);
 }
 
 /**
@@ -170,8 +178,11 @@ export async function discoverRoutes(routesDir: string, options: DiscoverOptions
       //    a whole number >= 0 throws here, so the file fails to load (a strict
       //    boot stops) instead of the route quietly running under the global cap.
       const maxBodySize = maxBodySizeExport(mod.maxBodySize);
+      //  - `accepts`: the route's shape (`.accepts(OrderIn)`, ADR-0124). Like
+      //    maxBodySize it is never ignored: anything but a Shape class throws.
+      const accepts = acceptsExport(mod.accepts);
 
-      definitions.push({ method, pattern, handler, filePath, meta, template, secure, noAuth, noCsrf, maxBodySize });
+      definitions.push({ method, pattern, handler, filePath, meta, template, secure, noAuth, noCsrf, maxBodySize, accepts });
       _seenFiles.add(filePath);
       _seenMtimes.set(filePath, currentMtime);
       registeredFromThisScan++;

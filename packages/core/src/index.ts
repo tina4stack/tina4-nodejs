@@ -12,6 +12,7 @@ export type {
   RouteHandler,
   RouteDefinition,
   RouteMeta,
+  RouteShape,
   Tina4Config,
   Middleware,
   MiddlewareClass,

@@ -218,6 +218,8 @@ export function createRequest(req: IncomingMessage): Tina4Request {
   w.queryString = queryString;
   w.url = fullUrl;
   tReq.body = undefined;
+  // Set by the route's shape, if it has one (ADR-0124).
+  tReq.data = null;
   tReq.files = {};
   w.contentType = (req.headers["content-type"] ?? "") as string;
 

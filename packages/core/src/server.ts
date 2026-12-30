@@ -18,7 +18,7 @@ import { execFile } from "node:child_process";
 import cluster from "node:cluster";
 import os from "node:os";
 import type { Socket } from "node:net";
-import type { Tina4Config, Tina4Request, Tina4Response } from "./types.js";
+import type { RouteShape, Tina4Config, Tina4Request, Tina4Response } from "./types.js";
 import { Router, defaultRouter, runRouteMiddlewares, matchablePath } from "./router.js";
 import { enforceRouteAuth } from "./authGate.js";
 import { discoverRoutes, discoveryFailure, DiscoveryError, strictDiscover } from "./routeDiscovery.js";
@@ -47,6 +47,7 @@ import { runWithCsrfCookie, currentCsrfCookieBinding } from "./csrfCookie.js";
 import {
   createResponse, setDefaultTemplatesDir, wantsJson, negotiatedErrorBody, renderNegotiatedError,
   isAnswered, commitResponse, responseTouches, markHandlerStart, resetResponse, selectNoContent,
+  errorResponse,
 } from "./response.js";
 import { MiddlewareChain, MiddlewareRunner, cors, requestLogger, isMiddlewareClass, attachCsrfFromEnv, SecurityHeadersMiddleware, loadCorsPolicy } from "./middleware.js";
 import { tryServeStatic, staticLookupPath } from "./static.js";
@@ -1199,12 +1200,51 @@ async function renderIfTemplateRoute(
   return true;
 }
 
+/**
+ * Read a route's body against its shape (ADR-0124): the clean data goes on
+ * `request.data` and the handler may run, or the route answers the existing
+ * envelope - VALIDATION_FAILED, 400, its message the first problem's - with
+ * every problem added under `errors`, and the handler doesn't run. The shape is
+ * known by what it throws, so this module never imports the shapes module.
+ */
+function readRouteShape(shape: RouteShape, req: Tina4Request, res: Tina4Response): boolean {
+  try {
+    req.data = shape.read(req.body);
+    return true;
+  } catch (error) {
+    const problems = (error as { problems?: unknown } | null)?.problems;
+    if (!(error instanceof Error) || error.name !== "ShapeError" || !Array.isArray(problems) || problems.length === 0) {
+      throw error;
+    }
+    res.json({ ...errorResponse("VALIDATION_FAILED", String(problems[0].message), 400), errors: problems }, 400);
+    return false;
+  }
+}
+
+/**
+ * The route's shape, then its handler, then what the handler returned.
+ *
+ * tina4: ADR-0124 - a route with a shape reads its body here, after the auth
+ * gate and the route's before-middleware, so bad data never reaches the handler
+ * and a caller who can't use the route never learns its shape. A route without
+ * one has no `accepts` and takes no new step.
+ */
+async function runRouteHandler(match: MatchedRouteContext["match"], req: Tina4Request, res: Tina4Response): Promise<void> {
+  if (match.accepts && !readRouteShape(match.accepts, req, res)) return;
+  markHandlerStart(res);
+  const touchesBefore = responseTouches(res);
+  const result = await invokeRouteHandler(match, req, res);
+  // The template's HTML IS the representation of the returned data; the
+  // data is not selected again over it (helpers buffer, the last one wins).
+  if (!(await renderIfTemplateRoute(match, res, result))) coerceHandlerResult(res, result, touchesBefore);
+}
+
 /** State the matched-route pipeline needs. */
 interface MatchedRouteContext {
   req: Tina4Request;
   res: Tina4Response;
   pathname: string;
-  match: { params?: Record<string, unknown>; handler: unknown; template?: string; middlewares?: unknown[] };
+  match: { params?: Record<string, unknown>; handler: unknown; template?: string; middlewares?: unknown[]; accepts?: RouteShape };
   postMatchMiddleware: unknown[];
   /**
    * EVERY global middleware, both phases. The after pass runs over all of it,
@@ -1272,14 +1312,7 @@ async function runMatchedRoute(ctx: MatchedRouteContext): Promise<void> {
     handlerSkipped = !proceed || isAnswered(res);
   }
 
-  if (!handlerSkipped) {
-    markHandlerStart(res);
-    const touchesBefore = responseTouches(res);
-    const result = await invokeRouteHandler(match, req, res);
-    // The template's HTML IS the representation of the returned data; the
-    // data is not selected again over it (helpers buffer, the last one wins).
-    if (!(await renderIfTemplateRoute(match, res, result))) coerceHandlerResult(res, result, touchesBefore);
-  }
+  if (!handlerSkipped) await runRouteHandler(match, req, res);
 
   // Global afterX hooks (logging / post-processing), over EVERY global
   // middleware - both phases, not just the post-match group - PLUS the route's

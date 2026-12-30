@@ -48,7 +48,7 @@ console.log("=== Package Exports Map Tests (nodejs#32) ===\n");
 
 const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"));
 const exportsMap = pkg.exports ?? {};
-const SUBPATHS = [".", "./orm", "./swagger", "./frond"];
+const SUBPATHS = [".", "./orm", "./swagger", "./frond", "./shapes"];
 
 // --- Contract: every subpath's RUNTIME condition points at built dist .js, not .ts ---
 console.log("--- exports map contract ---");
@@ -87,6 +87,8 @@ const EXPECT: Record<string, string[]> = {
   "./packages/orm/dist/index.js": ["BaseModel", "Database", "initDatabase"],
   "./packages/swagger/dist/index.js": ["generate", "swaggerEnabled"],
   "./packages/frond/dist/index.js": ["Frond"],
+  // Its own bundle, outside the core barrel (ADR-0124).
+  "./packages/core/dist/shapes.js": ["Shape", "ShapeField", "ListField", "ShapeError"],
 };
 
 for (const [rel, expected] of Object.entries(EXPECT)) {

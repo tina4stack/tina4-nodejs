@@ -45,6 +45,11 @@
       "types": "./types/frond/src/engine.d.ts",
       "import": "./packages/frond/dist/index.js",
       "default": "./packages/frond/dist/index.js"
+    },
+    "./shapes": {
+      "types": "./types/core/src/shapes/index.d.ts",
+      "import": "./packages/core/dist/shapes.js",
+      "default": "./packages/core/dist/shapes.js"
     }
   },
   "files": [
