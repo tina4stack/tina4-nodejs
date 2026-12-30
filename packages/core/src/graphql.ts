@@ -30,6 +30,9 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import { Log } from "./logger.js";
 import { isDebugMode } from "./errorOverlay.js";
+import { Router, type RouteRef } from "./router.js";
+import { rawJsonBody } from "./request.js";
+import type { Tina4Request, Tina4Response } from "./types.js";
 
 // ── Types ────────────────────────────────────────────────────
 
@@ -538,6 +541,38 @@ function iterableAsList(value: unknown): unknown {
 /** Thrown when a query's expanded selection count exceeds the node budget (F2). */
 class ComplexityError extends Error {}
 
+// ── HTTP media type ──────────────────────────────────────────
+
+/** The only request media type the built-in route takes. */
+export const JSON_MEDIA_TYPE = "application/json";
+const JSON_REQUIRED_MESSAGE = "GraphQL requires a Content-Type of application/json";
+
+/**
+ * True when a Content-Type header names exactly `application/json`: the media
+ * type before any `;`, trimmed, compared case-insensitively. A substring test is
+ * not enough: `text/plain; application/json` contains it, yet a browser treats
+ * that value as text/plain and sends it cross-site with no CORS preflight.
+ */
+export function isJsonMediaType(contentType: unknown): boolean {
+  return String(contentType ?? "").split(";", 1)[0]!.trim().toLowerCase() === JSON_MEDIA_TYPE;
+}
+
+/**
+ * The GraphQL request object from the JSON body text: `{}` for JSON that is not
+ * an object, or null when the body was empty or is not JSON.
+ */
+function graphqlRequestBody(text: string | undefined): Record<string, unknown> | null {
+  let value: unknown;
+  try {
+    value = JSON.parse(text ?? "");
+  } catch {
+    return null;
+  }
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : {};
+}
+
 // ── GraphQL Engine ───────────────────────────────────────────
 
 export class GraphQL {
@@ -881,6 +916,57 @@ export class GraphQL {
     }
 
     return errors;
+  }
+
+  // ── HTTP route ─────────────────────────────────────────────
+
+  /**
+   * Serve this engine over HTTP: `POST <path>` on the default router. Same
+   * route as tina4-php's `register()` and tina4-ruby's `register_route`.
+   *
+   *   const gql = new GraphQL().fromOrm(Product);
+   *   gql.registerRoute();                 // POST /graphql
+   *   gql.registerRoute("/api/graphql");   // custom path
+   *
+   * `path` falls back to `TINA4_GRAPHQL_ENDPOINT`, then `/graphql`; a missing
+   * leading `/` is added.
+   *
+   * The route is public (no bearer token): a resolver that needs a user reads
+   * `context.request`. Chain `.secure()` on the returned `RouteRef` to require
+   * a token instead.
+   *
+   * It takes only the `application/json` media type (415 for anything else).
+   * A browser sends a cross-site POST without a CORS preflight only as
+   * text/plain, form-urlencoded or multipart, so a forged cross-site form
+   * cannot reach a resolver. It does NOT opt out of CSRF: with `TINA4_CSRF` on,
+   * a browser POST still needs a form token or a bearer token.
+   *
+   * The body is `{"query": ..., "variables": {...}}`; the reply is the
+   * `{data, errors}` envelope `execute()` returns.
+   */
+  registerRoute(path?: string): RouteRef {
+    let endpoint = (path ?? "").trim() || graphqlEndpoint();
+    if (!endpoint.startsWith("/")) endpoint = `/${endpoint}`;
+    return Router.post(endpoint, async (req: Tina4Request, res: Tina4Response) => {
+      if (!isJsonMediaType(req.contentType)) {
+        return res.json({ data: null, errors: [{ message: JSON_REQUIRED_MESSAGE }] }, 415);
+      }
+      // The request parser keeps the JSON text only for a lower-case media type;
+      // for any other case it leaves the body as the raw string.
+      const body = graphqlRequestBody(rawJsonBody(req) ?? (typeof req.body === "string" ? req.body : undefined));
+      if (body === null) {
+        return res.json({ data: null, errors: [{ message: "Invalid JSON in request body" }] });
+      }
+      const variables = body.variables;
+      const result = await this.execute(
+        typeof body.query === "string" ? body.query : "",
+        variables && typeof variables === "object" && !Array.isArray(variables)
+          ? variables as Record<string, unknown>
+          : {},
+        { request: req },
+      );
+      return res.json(result);
+    }).noAuth();
   }
 
   /**

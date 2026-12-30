@@ -155,9 +155,34 @@ export class MemcachedSessionHandler implements SessionHandler {
    * We CONVERT rather than CLAMP. Clamping a 60-day session down to 30 days
    * would silently shorten a lifetime the operator explicitly asked to be
    * longer, which is the same class of lie in the other direction.
+   *
+   * The absolute stamp is anchored on the SERVER's clock, never this host's:
+   * memcached judges it against its own "now" (start time plus a monotonic
+   * tick), which drifts from the wall clock - measured 3s behind on a CI
+   * runner and 118-124s behind on Docker Desktop. See serverNow().
    */
   private expTime(ttl: number): number {
-    return ttl > MAX_RELATIVE_EXPTIME ? Math.floor(Date.now() / 1000) + ttl : ttl;
+    return ttl > MAX_RELATIVE_EXPTIME ? this.serverNow() + ttl : ttl;
+  }
+
+  /** Set once the server ANSWERS `stats` without a clock (a proxy). */
+  private serverHasNoClock = false;
+
+  /**
+   * memcached's own "now": `stats` -> `STAT time <unix seconds>`. Read on
+   * every write that needs an absolute exptime (a slow server clock drifts
+   * away from any offset measured once); a write at or below 30 days never
+   * pays for it. A server that answers without a time falls back to this
+   * host's clock, and is not asked again.
+   */
+  private serverNow(): number {
+    if (!this.serverHasNoClock) {
+      const reply = this.command("stats\r\n", ["END\r\n", "ERROR\r\n"]);
+      const match = /STAT time (\d+)/.exec(reply);
+      if (match) return parseInt(match[1], 10);
+      this.serverHasNoClock = true;
+    }
+    return Math.floor(Date.now() / 1000);
   }
 
   write(sessionId: string, data: SessionData, ttl: number): void {

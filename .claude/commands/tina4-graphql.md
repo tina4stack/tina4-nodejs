@@ -1,87 +1,73 @@
 # Set Up Tina4 GraphQL Endpoint
 
-Create a GraphQL API endpoint with schema, resolvers, and route integration.
+Create a GraphQL API endpoint with schema, resolvers, and the built-in route.
 
 ## Instructions
 
-1. Define your schema with types, queries, and mutations
-2. Register resolvers
-3. Create a route that handles GraphQL requests
+1. Define your schema with types, queries, and mutations (or generate it from a model)
+2. Give each query and mutation its resolver
+3. Serve it with `gql.registerRoute()`; do not hand-write a POST route for it
 
-## Schema & Resolvers (`src/app/graphqlSchema.ts`)
+## Schema, Resolvers and Route (`src/app/graphql.ts`)
+
+Import it once in `app.ts` to register: `import "./src/app/graphql.js";`
 
 ```typescript
-import { GraphQL, Schema } from "tina4-nodejs";
+import { GraphQL } from "tina4-nodejs";
+import User from "../models/User.js";
 
-const schema = new Schema();
+const gql = new GraphQL();
 
-// Define types
-schema.addType("User", {
-    id: "ID!",
-    name: "String!",
-    email: "String!",
-    role: "String",
+// Define a type
+gql.addType("User", {
+    id: { type: "ID!" },
+    name: { type: "String!" },
+    email: { type: "String!" },
+    role: { type: "String" },
 });
 
-// Define queries
-schema.addQuery("user", "User", { id: "ID!" });
-schema.addQuery("users", "[User]", { limit: "Int", offset: "Int" });
-
-// Define mutations
-schema.addMutation("createUser", "User", { name: "String!", email: "String!" });
-
-// Create engine and register resolvers
-const gql = new GraphQL(schema);
-
-gql.resolver("user", async (args: Record<string, any>, context: any) => {
-    const { User } = await import("../orm/User");
-    const user = new User();
-    if (user.load("id = ?", [args.id])) {
-        return user.toDict();
-    }
-    return null;
+// Queries: name, arguments, return type, resolver (root, args, context)
+gql.addQuery("user", { id: "ID!" }, "User", async (_root, args) => {
+    const user = await User.findById(args.id);
+    return user ? user.toDict() : null;
 });
 
-gql.resolver("users", async (args: Record<string, any>, context: any) => {
-    const { User } = await import("../orm/User");
-    const limit = args.limit ?? 20;
-    const offset = args.offset ?? 0;
-    return new User().select({ limit, skip: offset }).toList();
+gql.addQuery("users", { limit: "Int", offset: "Int" }, "[User]", async (_root, args) => {
+    const rows = await User.all(Number(args.limit ?? 20), Number(args.offset ?? 0));
+    return rows.map((user) => user.toDict());
 });
 
-gql.resolver("createUser", async (args: Record<string, any>, context: any) => {
-    const { User } = await import("../orm/User");
-    const user = new User({ name: args.name, email: args.email });
-    user.save();
+// Mutations
+gql.addMutation("createUser", { name: "String!", email: "String!" }, "User", async (_root, args) => {
+    const user = await User.create({ name: args.name, email: args.email });
     return user.toDict();
 });
 
+// Serve it: public POST /graphql (TINA4_GRAPHQL_ENDPOINT or the argument changes the path)
+gql.registerRoute();
+
 export { gql };
-```
-
-## Route (`src/routes/graphql.ts`)
-
-```typescript
-import { Router } from "tina4-nodejs";
-import { gql } from "../app/graphqlSchema";
-
-Router.post("/graphql", async (req, res) => {
-    const result = gql.executeJson(req.rawBody);
-    return res.json(result);
-}, {
-    noAuth: true,
-});
 ```
 
 ## Auto-Generate Schema from ORM
 
 ```typescript
-import { Schema } from "tina4-nodejs";
-import { Product } from "../orm/Product";
+import { GraphQL } from "tina4-nodejs";
+import Product from "../models/Product.js";
 
-const schema = new Schema();
-schema.fromOrm(Product);  // Auto-creates type, query, list query
+const gql = new GraphQL().fromOrm(Product);  // type, product(id), products(limit, offset), create/update/delete
+gql.registerRoute("/api/graphql");
 ```
+
+## What the built-in route does
+
+- **Public:** no bearer token needed. A resolver that needs a user reads `context.request`.
+  `gql.registerRoute().secure()` requires a token instead.
+- **JSON only:** the media type must be `application/json` (any case, parameters allowed); anything
+  else gets 415 with `{"data": null, "errors": [{"message": "GraphQL requires a Content-Type of application/json"}]}`.
+- **CSRF still applies:** with `TINA4_CSRF=true` a browser POST needs a form token or a bearer token.
+- **Envelope:** `{"query", "variables"}` in, `{data, errors}` out.
+- POST only: there is no GET handler and no GraphiQL page.
 
 ## GraphQL Query Syntax Reference
 
@@ -100,7 +86,7 @@ mutation CreateUser($name: String!, $email: String!) {
 }
 
 # Aliases
-{ admins: users(role: "admin") { name } guests: users(role: "guest") { name } }
+{ first: users(limit: 1) { name } page: users(limit: 10, offset: 10) { name } }
 
 # Fragments
 fragment UserFields on User { id name email }
@@ -114,7 +100,7 @@ query ($showEmail: Boolean!) {
 
 ## Key Rules
 
-- Put schema definition in `src/app/`, not in routes
-- Resolvers receive `(args, context)` — use context for auth info
-- Use `executeJson()` for raw JSON string input, `execute()` for parsed objects
-- For protected GraphQL, remove `noAuth: true` and pass token payload as context
+- Put the schema in `src/app/`, not in routes
+- Resolvers receive `(root, args, context)`; `context.request` is the HTTP request
+- `await gql.execute(query, variables, context)` runs a query in code without HTTP
+- For protected GraphQL, chain `.secure()` on `registerRoute()`

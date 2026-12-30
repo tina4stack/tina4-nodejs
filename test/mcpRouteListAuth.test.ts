@@ -81,7 +81,10 @@ async function main(): Promise<void> {
       row.auth_required === refused);
   }
   // Guard against a vacuous pass: the noAuth write routes above must have been reached.
-  assert("noAuth write routes were exercised", publicWrites >= 14, String(publicWrites));
+  // /post-noauth-secure is not one of them: the last of .noAuth() and .secure() wins.
+  assert("noAuth write routes were exercised", publicWrites >= 13, String(publicWrites));
+  assert("/post-noauth-secure is secured (the last of noAuth/secure wins)",
+    rows.some((row) => row.path === "/post-noauth-secure" && row.auth_required === true));
 
   console.log(`\n${pass} passed, ${fail} failed`);
   delete (globalThis as any).__tina4_router;

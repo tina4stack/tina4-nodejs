@@ -42,6 +42,17 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  *     the whole file green. The boundary case therefore also asserts on the
  *     COMPUTED exptime, which is a pure function of its inputs.
  *
+ * WHOSE CLOCK
+ *     An absolute exptime is judged against memcached's OWN "now" (its start
+ *     time plus a monotonic tick, reported as `STAT time`), which drifts from
+ *     the wall clock: measured 3s behind on a CI runner, 5s within two minutes
+ *     under WSL, 118-124s on Docker Desktop. The backend used to stamp the
+ *     expiry from THIS host's clock, so the lifetime moved by the skew, and
+ *     this file skipped its lifetime case whenever the skew passed 2s. The
+ *     backend now anchors on the server's clock, so the lifetime the server
+ *     reports is the ttl whatever the skew - asserted to 2s, no skip path -
+ *     and the anchor case pins that the stamp is serverNow + ttl.
+ *
  * NOTHING HERE IS MOCKED. Every assertion is answered by a real memcached over
  * a real socket, and the expiry control sleeps for real wall-clock time.
  *
@@ -134,21 +145,23 @@ async function serverRemainingTtl(mcKey: string): Promise<number | null> {
 }
 
 /**
- * How far THIS host's clock is ahead of memcached's own clock, in seconds.
- *
- * Past the 30-day cliff the protocol takes an ABSOLUTE unix time, which the
- * backend can only compute from the host clock; memcached then counts down
- * against ITS clock (STAT time), which on Docker Desktop was measured 118-124s
- * behind the host. The lifetime case runs only when the clocks agree within
- * MAX_CLOCK_DRIFT_S; otherwise it is [needs:memcached-clock-in-sync].
+ * memcached's own "now" in unix seconds (`stats` -> `STAT time`), read on an
+ * independent socket. This is the clock an absolute exptime is judged against.
  */
-const MAX_CLOCK_DRIFT_S = 2;
-async function serverClockSkew(): Promise<number> {
+async function serverClock(): Promise<number> {
   const reply = await rawCommand("stats\r\n");
   const match = /STAT time (\d+)/.exec(reply);
   if (!match) throw new Error(`no STAT time in the stats reply: ${JSON.stringify(reply.slice(0, 200))}`);
-  return Math.round(Date.now() / 1000) - parseInt(match[1], 10);
+  return parseInt(match[1], 10);
 }
+
+/**
+ * Remaining lifetime the server may report right after a write of `ttl`.
+ * Anchored on the server's clock it is the ttl, less at most the server ticks
+ * between the write and the read-back - never more. 2s covers a tick boundary
+ * on each side; any clock skew between this host and the server is outside it.
+ */
+const LIFETIME_TOLERANCE_S = 2;
 
 /** Build a REAL memcached backend and refuse a silent fallback to file. */
 async function realMemcached(): Promise<any> {
@@ -190,24 +203,47 @@ async function aTtlBeyondTheCliffKeepsItsFullLifetime(backend: any): Promise<voi
   cases++;
   // THE LOAD-BEARING CASE. A clamp to 2592000 also survives, so only the
   // server's own reported lifetime can tell CONVERT from CLAMP.
+  //
+  // It is also the case that the clock skew used to break. The expiry is now
+  // stamped on the server's clock, so the server reports the ttl to within a
+  // tick whatever this host's clock says - no skew measurement, no skip. A
+  // backend that stamped from this host's clock would report the ttl shifted
+  // by the skew (measured: 86400s off against a server a day behind).
   const key = uniqueKey("lifetime");
   await backend.set(key, { v: "full" }, BEYOND_CLIFF_TTL);
   const mcKey = lastWrittenKey(backend);
-  const drift = await serverClockSkew();
-  if (Math.abs(drift) > MAX_CLOCK_DRIFT_S) {
-    console.log(
-      "  \x1b[33mSKIP\x1b[0m a ttl beyond the cliff keeps its full lifetime - "
-      + `[needs:memcached-clock-in-sync] memcached's clock is ${drift}s behind this host's `
-      + `(more than ${MAX_CLOCK_DRIFT_S}s); an absolute exptime cannot be judged against it`,
-    );
-    return;
-  }
   const remaining = mcKey ? await serverRemainingTtl(mcKey) : null;
+  const skew = (await serverClock()) - Math.floor(Date.now() / 1000);
   assert(
     "a ttl beyond the cliff keeps its full lifetime",
-    remaining !== null && Math.abs(remaining - BEYOND_CLIFF_TTL) <= 60,
-    `the server reports ${remaining}s remaining, expected about ${BEYOND_CLIFF_TTL}s ` +
-    `(${MAX_RELATIVE_EXPTIME}s would mean the ttl was CLAMPED, discarding more than half the configured lifetime)`,
+    remaining !== null && remaining <= BEYOND_CLIFF_TTL && remaining >= BEYOND_CLIFF_TTL - LIFETIME_TOLERANCE_S,
+    `the server reports ${remaining}s remaining, expected ${BEYOND_CLIFF_TTL}s less at most ` +
+    `${LIFETIME_TOLERANCE_S}s (${MAX_RELATIVE_EXPTIME}s would mean the ttl was CLAMPED; ` +
+    `${BEYOND_CLIFF_TTL - skew}s would mean the expiry was stamped from this host's clock, ` +
+    `which is ${-skew}s off the server's)`,
+  );
+}
+
+async function anAbsoluteExptimeIsAnchoredOnTheServersClock(backend: any): Promise<void> {
+  cases++;
+  // The stamp is serverNow + ttl. Two halves, both against what memcached
+  // itself reports:
+  //  - the backend's serverNow() is the server's STAT time, read on our own
+  //    socket (on a skewed server a host-clock serverNow is off by the skew);
+  //  - exptimeFor() adds the ttl to the anchor it is GIVEN. The anchor here is
+  //    the server's time a year back - a server a year behind - so a stamp
+  //    computed from this host's clock cannot equal it on any machine.
+  const before = await serverClock();
+  const reported: number = await backend.serverNow();
+  const after = await serverClock();
+  const yearBehind = before - 365 * 86400;
+  const stamp = backend.exptimeFor(BEYOND_CLIFF_TTL, yearBehind);
+  assert(
+    "an absolute exptime is anchored on the server's clock",
+    reported >= before && reported <= after && stamp === yearBehind + BEYOND_CLIFF_TTL,
+    `serverNow()=${reported} must lie in the server's own [${before}, ${after}] ` +
+    `(this host says ${Math.floor(Date.now() / 1000)}); ` +
+    `exptimeFor(${BEYOND_CLIFF_TTL}, ${yearBehind})=${stamp} must be exactly ${yearBehind + BEYOND_CLIFF_TTL}`,
   );
 }
 
@@ -227,10 +263,10 @@ async function theThirtyDayBoundaryItselfStaysRelative(backend: any): Promise<vo
   //
   // The exptime computation is a pure function of its inputs, so it can be
   // asserted directly - no service, no double, nothing simulated.
-  const boundary = backend.exptimeFor(MAX_RELATIVE_EXPTIME);
-  const justPast = backend.exptimeFor(MAX_RELATIVE_EXPTIME + 1);
-  const justUnder = backend.exptimeFor(MAX_RELATIVE_EXPTIME - 1);
-  const nowSeconds = Math.floor(Date.now() / 1000);
+  const nowSeconds = await serverClock();
+  const boundary = backend.exptimeFor(MAX_RELATIVE_EXPTIME, nowSeconds);
+  const justPast = backend.exptimeFor(MAX_RELATIVE_EXPTIME + 1, nowSeconds);
+  const justUnder = backend.exptimeFor(MAX_RELATIVE_EXPTIME - 1, nowSeconds);
 
   const key = uniqueKey("boundary");
   await backend.set(key, { v: "boundary" }, MAX_RELATIVE_EXPTIME);
@@ -242,12 +278,13 @@ async function theThirtyDayBoundaryItselfStaysRelative(backend: any): Promise<vo
     "the thirty day boundary itself stays relative",
     boundary === MAX_RELATIVE_EXPTIME
       && justUnder === MAX_RELATIVE_EXPTIME - 1
-      && justPast > nowSeconds
+      && justPast === nowSeconds + MAX_RELATIVE_EXPTIME + 1
       && JSON.stringify(readBack) === JSON.stringify({ v: "boundary" })
-      && remaining !== null && Math.abs(remaining - MAX_RELATIVE_EXPTIME) <= 60,
+      && remaining !== null && remaining <= MAX_RELATIVE_EXPTIME
+      && remaining >= MAX_RELATIVE_EXPTIME - LIFETIME_TOLERANCE_S,
     `exptimeFor(${MAX_RELATIVE_EXPTIME})=${boundary} (must be exactly ${MAX_RELATIVE_EXPTIME}, i.e. still RELATIVE), ` +
     `exptimeFor(${MAX_RELATIVE_EXPTIME - 1})=${justUnder} (must be exactly ${MAX_RELATIVE_EXPTIME - 1}), ` +
-    `exptimeFor(${MAX_RELATIVE_EXPTIME + 1})=${justPast} (must be an ABSOLUTE stamp, i.e. > ${nowSeconds}); ` +
+    `exptimeFor(${MAX_RELATIVE_EXPTIME + 1})=${justPast} (must be the ABSOLUTE stamp ${nowSeconds + MAX_RELATIVE_EXPTIME + 1}); ` +
     `round trip read back ${JSON.stringify(readBack)} with ${remaining}s reported remaining`,
   );
 }
@@ -296,6 +333,7 @@ async function main(): Promise<void> {
   const suite: Array<[string, (backend: any) => Promise<void>]> = [
     ["a ttl beyond the thirty day cliff survives", aTtlBeyondTheThirtyDayCliffSurvives],
     ["a ttl beyond the cliff keeps its full lifetime", aTtlBeyondTheCliffKeepsItsFullLifetime],
+    ["an absolute exptime is anchored on the server's clock", anAbsoluteExptimeIsAnchoredOnTheServersClock],
     ["the thirty day boundary itself stays relative", theThirtyDayBoundaryItselfStaysRelative],
     ["a short ttl still expires", aShortTtlStillExpires],
     ["the local write log uses the raw ttl", theLocalWriteLogUsesTheRawTtl],
