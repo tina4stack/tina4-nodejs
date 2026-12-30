@@ -99,6 +99,8 @@ from `lab-env.sh nodejs`.
       loop-block line, a 5s browser-open window).
 - [x] Suite: memcached's own clock drifts (9-375s measured) on Docker Desktop: the
       absolute-exptime cases are `[needs:memcached-clock-in-sync]` beyond 2s of drift.
+      Superseded 2026-12-30: the framework stamps an absolute exptime on memcached's own
+      clock (`stats` time), so the cases assert the lifetime to 2s with no skip path.
 - [x] Suite: Node 25's rmSync does not retry EPERM on Windows; removeDirRetrying() waits for a
       killed child's handles (test/_tempDir.ts).
 - [x] Framework: dev-admin scaffold/run passed the request's generator kind to npx unchecked.
@@ -113,7 +115,6 @@ from `lab-env.sh nodejs`.
 - posix-async-pipes: process.exit() pipe truncation negative (runnerExitFlush).
 - posix-mode-bits: 0775 directory mode (sqlitePathContract).
 - symlinks: symlink cases (EPERM; Developer Mode is off on this box).
-- memcached-clock-in-sync: the absolute-exptime cases while memcached's clock drifts > 2s.
 - odbc-driver: psqlODBC is not installed on this host (odbcProviderContract,
   executeReturnsRows, sqlCrudWritePath).
 - mongo/redis/rabbitmq/kafka-default-port: "default config" cases dial the built-in
