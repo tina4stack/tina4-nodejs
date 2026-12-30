@@ -22,7 +22,8 @@ Baseline: PR #319 `test` job 162595849654, `Grand Total: 25510 passed, 0 failed,
 - [x] `test` job fails when Grand Total reports any skip
 - [x] CI green with 0 skipped in `test` and `windows` (run 52617988783 at
       c31b2aaa: test 25666 passed / 0 failed / 0 skipped; windows 12 / 0 / 0;
-      graph still 1 `[needs:ultipa]`, see below)
+      graph then still 1 `[needs:ultipa]`, closed below)
+- [ ] graph job 0 skipped in CI with the live Ultipa cases on the lab
 - [x] Declared-vs-run audit (files on disk vs the runner's list; per-file counts):
       531 files on disk = 513 run-all lines + 17 vitest suites + graph.test.ts
       (graph job). None never runs. Five all-Firebird files reported
@@ -30,8 +31,15 @@ Baseline: PR #319 `test` job 162595849654, `Grand Total: 25510 passed, 0 failed,
       firebirdPrimaryKey, firebirdProviderContract, firebirdRollback). No
       `.skip`/`.todo`/`.only` in any vitest suite. test/freePort.ts is a helper
       without the `_` prefix (not collected, imported by suites).
-- [ ] Found, not fixed: the graph job's `[needs:ultipa]` skip (no public
-      Ultipa image; provisioning needs a download/licence decision). Windows
+- [x] graph job's `[needs:ultipa]` skip (owner ruling: lab-only, as
+      tina4-python#446 `ultipa_lab` and tina4-php#506): `graph.test.ts
+      --exclude-engine=ultipa` in CI reports the live block on a LAB-ONLY line
+      (not a skip); the job prints a notice with the count and fails on any
+      skip; `tina4-ultipa` joins the driver check so the driver-only
+      connect-timeout case cannot skip; the lab's `npm test` passes no argument
+      and still runs Ultipa. WSL: flag deselects, no flag selects, a misspelt
+      engine exits 1.
+- [ ] Found, not fixed: Windows
       halves of platform-branched suites (healthContract and
       rawTcpServiceContract Ctrl+Break drains, cliDelegatedCommands `.cmd`
       client, initCdHint cmd.exe, browserOpenGate rundll32, responseTypesContract

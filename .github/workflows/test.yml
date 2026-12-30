@@ -559,8 +559,13 @@ jobs:
   # graph.test.ts reports a live engine it cannot reach as one SKIP line, and a
   # plain exit code cannot tell that from a pass, so the guard step counts: each
   # of neo4j, memgraph and arango must pass at least one case and skip none, and
-  # every skip in the run must be a [needs:ultipa] one. The Ultipa community
-  # edition ships no image, so its cases run on the lab (TINA4_TEST_ULTIPA_URL).
+  # the whole run must skip nothing. The live Ultipa cases are not selected here
+  # (--exclude-engine=ultipa, announced with their count): Ultipa CE's licence
+  # forbids hosted environments, GitHub's runners included, so they run on the
+  # lab (TINA4_TEST_ULTIPA_URL, lab/ultipa in tina4-documentation) and nowhere
+  # else. The Ultipa DRIVER does run here: its driver-only cases (the URL
+  # parsing, the missing-driver error, the connect timeout against a black-hole
+  # host) need no server. Same split as tina4-python (ultipa_lab) and tina4-php.
   graph:
     runs-on: ubuntu-latest
 
@@ -621,12 +626,12 @@ jobs:
       # never look like a server problem.
       - name: Assert the graph drivers are installed
         run: |
-          node -e "for (const p of ['neo4j-driver', 'arangojs']) { require.resolve(p, { paths: ['packages/orm'] }); console.log(p + ' ok'); }"
+          node -e "for (const p of ['neo4j-driver', 'arangojs', 'tina4-ultipa']) { require.resolve(p, { paths: ['packages/orm'] }); console.log(p + ' ok'); }"
 
-      - name: Run the graph suite (no-silent-skip guard)
+      - name: Run the graph suite (zero skips; live Ultipa cases on the lab)
         run: |
           set -o pipefail
-          npx tsx test/graph.test.ts 2>&1 | tee "$RUNNER_TEMP/graph.log"
+          npx tsx test/graph.test.ts --exclude-engine=ultipa 2>&1 | tee "$RUNNER_TEMP/graph.log"
           log=$(sed 's/\x1b\[[0-9;]*m//g' "$RUNNER_TEMP/graph.log")
           bad=0
           for e in neo4j memgraph arango; do
@@ -637,12 +642,23 @@ jobs:
               echo "::error::$e did not run every graph case"; bad=1
             fi
           done
-          u=$(printf '%s\n' "$log" | grep -c "SKIP .*\[needs:ultipa\]" || true)
-          echo "ultipa: $u skipped, [needs:ultipa] (lab-only)"
-          stray=$(printf '%s\n' "$log" | grep -E "^[[:space:]]*SKIP " | grep -v "\[needs:ultipa\]" || true)
+          printf '%s\n' "$log" | grep -q "PASS graph-connect-timeout:" || {
+            echo "::error::the driver-only Ultipa connect-timeout case did not pass"; bad=1; }
+          printf '%s\n' "$log" | grep -q "LAB-ONLY graph-live cases \[ultipa\]" || {
+            echo "::error::the live Ultipa cases were not reported as lab-only"; bad=1; }
+          # Every engine runs the same runLive() case list, so the live Ultipa
+          # count is the count of live neo4j cases this run reported.
+          n=$(printf '%s\n' "$log" | grep -cE "^[[:space:]]*(PASS|FAIL) \[neo4j\]" || true)
+          echo "::notice title=Ultipa live cases on the lab::${n} live Ultipa cases are not selected in CI (Ultipa CE's licence forbids hosted environments); the lab runs them"
+          stray=$(printf '%s\n' "$log" | grep -E "^[[:space:]]*SKIP " || true)
           if [ -n "$stray" ]; then
-            echo "::error::untagged or non-Ultipa skip:"; printf '%s\n' "$stray"; bad=1
+            echo "::error::the graph job skipped coverage:"; printf '%s\n' "$stray"; bad=1
           fi
+          summary=$(printf '%s\n' "$log" | grep -Eo '[0-9]+ passed, [0-9]+ failed, [0-9]+ skipped' | tail -1 || true)
+          case "$summary" in
+            *", 0 failed, 0 skipped") echo "graph: $summary" ;;
+            *) echo "::error::graph did not report 0 failed, 0 skipped (got: '${summary:-no summary line}')"; bad=1 ;;
+          esac
           exit $bad
 
   # The Windows-only suites, on a real Windows runner: a real .cmd through a real
