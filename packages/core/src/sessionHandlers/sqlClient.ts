@@ -75,6 +75,8 @@ export interface SqlTarget {
   database: string;
   username: string | null;
   password: string | null;
+  /** SQL Server only: the TLS options, from the same rule as the MSSQL adapter (mssqlTls.ts). */
+  tls?: Record<string, unknown>;
 }
 
 /**
@@ -153,16 +155,34 @@ async function connect() {
     return c;
   }
   if (engine === "mysql") {
-    const c = driver.createConnection({
-      host: target.host,
-      port: target.port,
-      user: target.username === null ? undefined : target.username,
-      password: target.password === null ? undefined : target.password,
-      database: target.database,
-      connectTimeout: ${CONNECT_TIMEOUT_MS},
-    });
-    await new Promise((resolve, reject) => c.connect((err) => (err ? reject(err) : resolve())));
-    return c;
+    // TLS when the server offers it, plaintext only when it does not, like the
+    // MySQL adapter (packages/orm/src/adapters/mysql.ts) and the Python master.
+    // mysql2 >= 3.26 will not fetch the RSA key a caching_sha2_password login
+    // needs over plaintext, and this never asks it to.
+    const open = async (tls) => {
+      const c = driver.createConnection({
+        host: target.host,
+        port: target.port,
+        user: target.username === null ? undefined : target.username,
+        password: target.password === null ? undefined : target.password,
+        database: target.database,
+        connectTimeout: ${CONNECT_TIMEOUT_MS},
+        ...(tls ? { ssl: { rejectUnauthorized: false } } : {}),
+      });
+      try {
+        await new Promise((resolve, reject) => c.connect((err) => (err ? reject(err) : resolve())));
+      } catch (err) {
+        try { c.destroy(); } catch { /* already gone */ }
+        throw err;
+      }
+      return c;
+    };
+    try {
+      return await open(true);
+    } catch (err) {
+      if (!err || err.code !== "HANDSHAKE_NO_SSL_SUPPORT") throw err;
+      return await open(false);
+    }
   }
   if (engine === "mssql") {
     const c = new driver.Connection({
@@ -174,8 +194,7 @@ async function connect() {
       options: {
         database: target.database,
         port: target.port,
-        trustServerCertificate: true,
-        encrypt: false,
+        ...(target.tls || {}),
         connectTimeout: ${CONNECT_TIMEOUT_MS},
       },
     });
@@ -281,7 +300,10 @@ export function sqlCommandSync(
   params: unknown[] = [],
   label = "Database session",
 ): Record<string, unknown>[] {
-  const key = `sql:${target.engine}:${target.host}:${target.port}:${target.database}:${target.username ?? ""}`;
+  // The TLS options are part of the key: two URLs that differ only in
+  // ?encrypt= must not share one connection.
+  const key = `sql:${target.engine}:${target.host}:${target.port}:${target.database}:${target.username ?? ""}`
+    + `:${JSON.stringify(target.tls ?? {})}`;
   const { status, payload } = getBridge(key, SQL_WORKER, {
     target,
     driverPath: driverPath(target.engine),

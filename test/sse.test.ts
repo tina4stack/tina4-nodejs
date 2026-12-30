@@ -27,7 +27,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  * Run with: npx tsx test/sse.test.ts
  */
 import net from "node:net";
-import { mkdtempSync, mkdirSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startServer, Router } from "../packages/core/src/index.ts";
@@ -48,6 +48,25 @@ process.env.TINA4_SSE_HEARTBEAT = "0";
 const PORT = 3793;
 const root = mkdtempSync(join(tmpdir(), "tina4-sse-wire-"));
 mkdirSync(join(root, "src/routes"), { recursive: true });
+// The server's real log, as JSON lines in a real file, so a case can read the
+// level it was logged at (the disconnect line is DEBUG, tina4-python parity).
+const logDir = join(root, "logs");
+process.env.TINA4_LOG_DIR = logDir;
+process.env.TINA4_LOG_OUTPUT = "both";
+process.env.TINA4_LOG_FORMAT = "json";
+process.env.TINA4_LOG_FILE_LEVEL = "DEBUG";
+
+function logRecords(prefix: string): Array<{ level: string; message: string }> {
+  const file = join(logDir, "tina4.log");
+  if (!existsSync(file)) return [];
+  return readFileSync(file, "utf8").split("\n").flatMap((line) => {
+    if (!line.startsWith("{")) return [];
+    try {
+      const record = JSON.parse(line);
+      return String(record.message ?? "").startsWith(prefix) ? [record] : [];
+    } catch { return []; }
+  });
+}
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -60,6 +79,16 @@ const seen = {
   disconnectResolved: false,
   disconnectReturnedTheResponse: false,
   disconnectWrites: 0,
+  floodWrites: 0,
+  floodClosed: false,
+  floodResolved: false,
+  idleWaiting: false,
+  idleClosed: false,
+  idleResolved: false,
+  endIdleWait: null as null | (() => void),
+  resetWrites: 0,
+  resetClosed: false,
+  resetResolved: false,
 };
 
 // ── routes ────────────────────────────────────────────────────────────────
@@ -142,6 +171,64 @@ Router.get("/sse/infinite", async (_req: any, res: any) => {
   return result;
 });
 
+// Never awaits: it produces faster than any client reads, so whenever the
+// client leaves the pump is waiting for the socket to drain.
+Router.get("/sse/flood", async (_req: any, res: any) => {
+  const big = "x".repeat(65536);
+  async function* flood(): AsyncGenerator<string> {
+    try {
+      yield "data: 0\n\n";
+      while (true) {
+        seen.floodWrites++;
+        yield `data: ${big}\n\n`;
+      }
+    } finally {
+      seen.floodClosed = true;
+    }
+  }
+  const result = await res.stream(flood());
+  seen.floodResolved = true;
+  return result;
+});
+
+// One event, then waits on something the client cannot end (an event bus with
+// nothing to say). The test ends the wait itself, after the client has gone.
+Router.get("/sse/idle", async (_req: any, res: any) => {
+  async function* idle(): AsyncGenerator<string> {
+    try {
+      yield "data: 0\n\n";
+      seen.idleWaiting = true;
+      await new Promise<void>((resolve) => { seen.endIdleWait = resolve; });
+      yield "data: late\n\n";
+    } finally {
+      seen.idleClosed = true;
+    }
+  }
+  const result = await res.stream(idle());
+  seen.idleResolved = true;
+  return result;
+});
+
+// Ticks until its client goes; the client RESETS the connection (an RST, not
+// a FIN), which Windows reports as ECONNRESET / WinError 10054.
+Router.get("/sse/reset", async (_req: any, res: any) => {
+  async function* ticks(): AsyncGenerator<string> {
+    try {
+      let i = 0;
+      while (true) {
+        seen.resetWrites++;
+        yield `data: ${i++}\n\n`;
+        await sleep(20);
+      }
+    } finally {
+      seen.resetClosed = true;
+    }
+  }
+  const result = await res.stream(ticks());
+  seen.resetResolved = true;
+  return result;
+});
+
 Router.get("/sse/slow", async (_req: any, res: any) =>
   res.stream((async function* () {
     yield "data: a\n\n";
@@ -214,12 +301,13 @@ function rawGet(path: string, timeoutMs = 10000): Promise<Wire> {
   });
 }
 
-/** Read until the first body chunk arrives, then hang up mid-stream. */
-function getThenHangUp(path: string): Promise<boolean> {
+/** Read until the first body chunk arrives, then hang up mid-stream.
+ *  reset: send an RST (resetAndDestroy) instead of closing. */
+function getThenHangUp(path: string, reset = false): Promise<boolean> {
   return new Promise((resolve) => {
     const sock = net.connect(PORT, "127.0.0.1");
     let raw = Buffer.alloc(0);
-    const done = (gotChunk: boolean) => { sock.destroy(); resolve(gotChunk); };
+    const done = (gotChunk: boolean) => { if (reset) sock.resetAndDestroy(); else sock.destroy(); resolve(gotChunk); };
     const timer = setTimeout(() => done(false), 10000);
     sock.on("connect", () => sock.write(`GET ${path} HTTP/1.1\r\nHost: 127.0.0.1:${PORT}\r\n\r\n`));
     sock.on("data", (d: Buffer) => {
@@ -328,6 +416,62 @@ try {
     assert("disconnect: the generator is not pulled after the client left", seen.disconnectWrites === writesAtClose);
     const after = await rawGet("/sse/plain");
     assert("disconnect: server still serves after a hang-up", after.status === 200);
+  }
+
+  console.log("\n--- Hardening: client leaves a stream that outpaces it ---");
+  {
+    const gotFirst = await getThenHangUp("/sse/flood");
+    assert("flood: the client received the first chunk", gotFirst);
+    assert("flood: the generator was closed (its finally ran)", await waitFor(() => seen.floodClosed));
+    assert("flood: stream() resolved", await waitFor(() => seen.floodResolved));
+    const writesAtClose = seen.floodWrites;
+    await sleep(200);
+    assert("flood: the generator is not pulled after the client left", seen.floodWrites === writesAtClose);
+    const after = await rawGet("/sse/plain");
+    assert("flood: server still serves after a hang-up", after.status === 200);
+  }
+
+  console.log("\n--- Hardening: client leaves an idle stream ---");
+  {
+    const gotFirst = await getThenHangUp("/sse/idle");
+    assert("idle: the client received the first chunk", gotFirst);
+    assert("idle: the generator is waiting", await waitFor(() => seen.idleWaiting));
+    // The generator is parked on its own await, which JavaScript cannot
+    // interrupt: the stream still ends at once and lets go of the request.
+    assert("idle: stream() resolved while the generator was still waiting", await waitFor(() => seen.idleResolved));
+    assert("idle: the generator's finally has not run yet", !seen.idleClosed);
+    // When its wait ends it runs on to its next yield, where the return the
+    // stream queued closes it.
+    seen.endIdleWait?.();
+    assert("idle: the generator is closed once its wait ends", await waitFor(() => seen.idleClosed));
+  }
+
+  console.log("\n--- Hardening: a client that resets the connection ---");
+  {
+    const gotFirst = await getThenHangUp("/sse/reset", true);
+    assert("reset: the client received the first chunk", gotFirst);
+    assert("reset: the generator was closed (its finally ran)", await waitFor(() => seen.resetClosed));
+    assert("reset: stream() resolved", await waitFor(() => seen.resetResolved));
+    const writesAtClose = seen.resetWrites;
+    await sleep(200);
+    assert("reset: the generator is not pulled after the reset", seen.resetWrites === writesAtClose);
+    const after = await rawGet("/sse/plain");
+    assert("reset: server still serves after a reset", after.status === 200);
+  }
+
+  console.log("\n--- Hardening: a client leaving is logged at DEBUG ---");
+  {
+    assert("leave: logged as SSE/stream client disconnected",
+      await waitFor(() => logRecords("SSE/stream client disconnected").length >= 4));
+    const levels = new Set(logRecords("SSE/stream client disconnected").map((r) => r.level));
+    assert("leave: every disconnect line is DEBUG", levels.size === 1 && levels.has("DEBUG"));
+    const sourceErrors = logRecords("SSE/stream source error");
+    assert("leave: never logged as a source error",
+      sourceErrors.every((r) => r.message.includes("generator blew up") || r.message.includes("source failure")));
+    const otherErrors = logRecords("").filter((r) => (r.level === "ERROR" || r.level === "CRITICAL")
+      && !r.message.includes("generator blew up") && !r.message.includes("source failure"));
+    assert("leave: no hang-up or reset reached ERROR", otherErrors.length === 0);
+    assert("leave: a source that raises is still an ERROR", sourceErrors.length >= 1 && sourceErrors.every((r) => r.level === "ERROR"));
   }
 
   console.log("\n--- Hardening: heartbeat opt-out ---");

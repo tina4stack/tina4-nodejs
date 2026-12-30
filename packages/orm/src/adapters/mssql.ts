@@ -19,7 +19,7 @@ import { SQLTranslator } from "../sqlTranslator.js";
 import { Log } from "../../../core/src/index.js";
 import { connectTimeoutMillis, driverConnectTimeoutMillis, withConnectTimeout } from "../connectTimeout.js";
 import { createRequire } from "node:module";
-import { isIP } from "node:net";
+import { mssqlTlsDefaults, mssqlTlsFromOptions } from "./mssqlTls.js";
 
 let tedious: any = null;
 
@@ -50,48 +50,7 @@ export interface MssqlConfig {
   options?: Record<string, unknown>;
 }
 
-/**
- * The URL's `encrypt` / `trustServerCertificate` options (ADR-0113, already
- * checked to be `true` or `false`) as tedious options. An absent option leaves
- * the adapter's default in place.
- */
-export function mssqlTlsFromOptions(options: Record<string, string>): Record<string, boolean> {
-  const tls: Record<string, boolean> = {};
-  for (const key of ["encrypt", "trustServerCertificate"]) {
-    if (options[key] !== undefined) tls[key] = options[key] === "true";
-  }
-  return tls;
-}
-
-/** Hosts already warned about, so a pool or a reconnect logs one line. */
-const uncheckedCertificate = new Set<string>();
-
-/**
- * The TLS options one connection is opened with: encrypted unless the app says
- * `encrypt: false`.
- *
- * The adapter used to pass `encrypt: false`, which tells SQL Server this client
- * cannot encrypt at all, so the login and its password crossed the network in
- * clear text. The certificate is not checked unless the app asks for it: a stock
- * SQL Server presents one it signed itself, so checking by default would refuse
- * most servers. That is said once per host in the log.
- */
-export function mssqlTlsDefaults(host: string, given: Record<string, unknown>): Record<string, unknown> {
-  const tls: Record<string, unknown> = { encrypt: true, trustServerCertificate: true, ...given };
-  if (tls.encrypt === false || tls.trustServerCertificate !== true) return tls;
-  if (given.trustServerCertificate === undefined && !uncheckedCertificate.has(host)) {
-    uncheckedCertificate.add(host);
-    Log.warning(
-      `SQL Server connection to ${host} is encrypted, but the server's certificate is not checked. `
-      + "Set trustServerCertificate=false to check it, or true to accept it without this warning.",
-    );
-  }
-  // tedious sends the host as the TLS server name, and Node refuses an IP address
-  // there. The name is not compared with anything while the certificate is
-  // unchecked, so an IP host gets a neutral one.
-  if (isIP(host) !== 0 && tls.serverName === undefined) tls.serverName = "sqlserver";
-  return tls;
-}
+export { mssqlTlsDefaults, mssqlTlsFromOptions } from "./mssqlTls.js";
 
 export class MssqlAdapter implements DatabaseAdapter {
   /**

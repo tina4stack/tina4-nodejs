@@ -63,6 +63,7 @@ for (const [engine, coordinate] of [
   ["postgis", "TINA4_TEST_POSTGIS_URL"], ["mysql", "TINA4_TEST_MYSQL_URL"], ["mssql", "TINA4_TEST_MSSQL_URL"], ["swoole", "TINA4_TEST_SWOOLE"],
   ["oidc", "TINA4_TEST_OIDC_ISSUER"], ["neo4j", "TINA4_TEST_NEO4J_URL"], ["memgraph", "TINA4_TEST_MEMGRAPH_URL"],
   ["arango", "TINA4_TEST_ARANGO_URL"], ["ultipa", "TINA4_TEST_ULTIPA_URL"],
+  ["mysql-notls", "TINA4_TEST_MYSQL_NOTLS_URL"], ["mysql-notls", "TINA4_TEST_MYSQL_NOTLS_SHA2_URL"],
 ]) {
   assert(`${OPTIONAL}: ${engine} excused while ${coordinate} is unset`, failing(`[needs:${engine}] not set`, {}) === 0);
   assert(`${OPTIONAL}: ${engine} fails once ${coordinate} is set`, failing(`[needs:${engine}] down`, { [coordinate]: "x" }) === 1);
