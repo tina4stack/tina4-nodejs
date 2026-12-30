@@ -14,10 +14,15 @@ https://tina4.com/nodejs/36-releases
 - **MySQL connects over TLS when the server offers it**, and in plaintext only when it doesn't, as Python does. The certificate isn't checked. mysql2 3.26 won't fetch the server's RSA key over plaintext, so a MySQL 8 `caching_sha2_password` login needs TLS; Tina4 never turns that fetch back on.
 - **The database session store on SQL Server encrypts its connection.** It opened its own connection with `encrypt: false`, so its login and the session rows crossed the network in clear text, even after the MSSQL adapter was fixed in 3.13.173. It now follows the adapter's rule: encrypted unless the URL says `?encrypt=false`, and `?trustServerCertificate=` is honoured.
 
+### Fixed
+
+- **A `boolean` field reads back as `true` or `false` on every engine.** SQLite, MySQL and Firebird store a boolean as an integer, and every ORM read (`findById`, `where`, `all`, `selectOne`, `toDict`, `toJson`) handed back `1` and `0`, so `lamp.lit === true` never held and JSON sent `0` where Python sends `false`. A NULL still reads as `null`, and an `integer` field is untouched. The constructor reads `1` as `true` too, as Python's does.
+
 ### Upgrading
 
 - Run `npm install mysql2@latest`. npm reports a conflict while an older mysql2 is pinned.
 - A MySQL server without TLS still works with `mysql_native_password`. A `caching_sha2_password` account on it is refused, unless the server has already cached that login, until the server has TLS. Python does the same.
+- Code that compared a boolean field to `1` or `0` (`lamp.lit === 1`) now gets `false` every time. Compare to `true` and `false`, or just test the value.
 
 ## 3.13.173 - 2026-12-21
 

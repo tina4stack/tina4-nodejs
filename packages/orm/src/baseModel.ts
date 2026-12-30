@@ -71,8 +71,16 @@ export function toDbFieldValue(def: FieldDefinition | undefined, value: unknown)
  * it to the object/array the property expects (parity with the Python master's
  * JSONField parse-on-read). A value already an object/array is left untouched;
  * null stays null; a non-decodable string keeps its raw form.
+ *
+ * A "boolean" column comes back as INTEGER 0/1 from SQLite, MySQL (TINYINT(1))
+ * and Firebird; PostgreSQL and MSSQL already return true/false. A declared
+ * boolean field reads as true/false on every engine (parity with the Python
+ * master's BooleanField coerce). Only a number (or bigint) is converted.
  */
 export function fromDbFieldValue(def: FieldDefinition | undefined, value: unknown): unknown {
+  if (def?.type === "boolean" && (typeof value === "number" || typeof value === "bigint")) {
+    return value != 0;
+  }
   if (def?.type === "json" && typeof value === "string") {
     try {
       return JSON.parse(value);
