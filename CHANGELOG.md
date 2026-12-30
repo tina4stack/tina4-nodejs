@@ -6,6 +6,16 @@ number means the same thing everywhere.
 **The authoritative release notes for every shipped version live in the documentation:**
 https://tina4.com/nodejs/36-releases
 
+## Unreleased
+
+### Security
+
+- **A GraphQL query gets only the fields its type declares.** Nothing checked a selected field against its type. An ORM record holds every column its row has, so a resolver returning `Model.findById(...)` handed over any column a client named, a password hash the type leaves out included, and a field asked for with no selection set was sent whole: `{ users }` on `db.fetch(...)` sent every column. A field the type does not declare is now refused with `Cannot query field "x" on type "T".`, and an object-typed field with no selection set is refused with `Field "x" of type "T" must have a selection of subfields.` Both are the GraphQL spec's rules, and both run before any resolver. A query that relied on either now gets an error instead of data: declare the field on the type. A type the schema does not declare is not checked.
+
+### Fixed
+
+- A GraphQL resolver that returns `db.fetch(...)` gets the selected fields of each row, as a list. The result came back as one empty object.
+
 ## 3.13.173 - 2026-12-21
 
 ### Security

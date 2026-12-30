@@ -752,6 +752,13 @@ export class GraphQL {
 
     const resolvers = op.operation === "query" ? this.queries : this.mutations;
 
+    const rootFields: Record<string, unknown> = {};
+    for (const [rootName, config] of resolvers) rootFields[rootName] = config.returnType;
+    const invalid = this.validateSelections(op.selections, rootFields, null, fragments, 1);
+    if (invalid.length > 0) {
+      return { data: null, errors: invalid };
+    }
+
     // Apply variable defaults
     for (const vdef of op.variables) {
       if (!(vdef.name in vars) && vdef.default !== undefined) {
@@ -1118,6 +1125,81 @@ export class GraphQL {
     return `(${parts.join(", ")})`;
   }
 
+  /**
+   * Check every selection against the type it is made on, before any resolver runs.
+   *
+   * Two rules from the GraphQL spec (5.3.1 and 5.3.3). Together they keep a
+   * response to the fields the schema declares, whatever the resolver returns:
+   *
+   *  - a field must be declared on its type. A resolver may return whole rows
+   *    (`SELECT *`) or an ORM record holding every column, and a client could
+   *    otherwise name any column it holds, a password hash the type leaves out
+   *    included;
+   *  - a field whose type is an object type needs a selection set. Without one
+   *    the resolver's value was sent whole, every column included.
+   *
+   * `fields` maps the names declared on `typeName` to their types. The root
+   * passes its queries or mutations with `typeName` null, and an unknown root
+   * field is not an error here (it resolves to null, as before). A type the
+   * schema does not declare is not checked, and a field with a type resolver
+   * registered for it counts as declared.
+   */
+  private validateSelections(
+    selections: ParsedSelection[],
+    fields: Record<string, unknown>,
+    typeName: string | null,
+    fragments: Map<string, ParsedFragment>,
+    depth: number,
+  ): Array<{ message: string }> {
+    const depthCap = this.maxDepth > 0 ? this.maxDepth : 1000;
+    if (depth > depthCap) return [];
+    const errors: Array<{ message: string }> = [];
+    for (const sel of selections) {
+      if (sel.kind === "fragment_spread" || sel.kind === "inline_fragment") {
+        let on: string | null;
+        let sub: ParsedSelection[];
+        if (sel.kind === "fragment_spread") {
+          const frag = fragments.get(sel.name);
+          if (!frag) continue; // the executor reports the missing fragment
+          on = frag.on;
+          sub = frag.selections;
+        } else {
+          on = sel.on;
+          sub = sel.selections ?? [];
+        }
+        const onFields = typeName !== null && on !== null ? this.types.get(on) : undefined;
+        if (onFields !== undefined && on !== null) {
+          errors.push(...this.validateSelections(sub, onFields, on, fragments, depth + 1));
+        } else {
+          errors.push(...this.validateSelections(sub, fields, typeName, fragments, depth + 1));
+        }
+        continue;
+      }
+
+      const name = sel.name;
+      if (name === "__typename") continue;
+      if (!Object.prototype.hasOwnProperty.call(fields, name)) {
+        if (typeName !== null && !this.fieldResolvers.get(typeName)?.has(name)) {
+          errors.push({ message: `Cannot query field "${name}" on type "${typeName}".` });
+        }
+        continue;
+      }
+      const raw = fields[name];
+      const declared = String(
+        (typeof raw === "object" && raw !== null ? (raw as { type?: unknown }).type : raw) ?? "",
+      );
+      const child = declared.replace(/[!\[\]]/g, "").trim();
+      const childFields = this.types.get(child);
+      if (childFields === undefined) continue;
+      if (!sel.selections || sel.selections.length === 0) {
+        errors.push({ message: `Field "${name}" of type "${declared}" must have a selection of subfields.` });
+        continue;
+      }
+      errors.push(...this.validateSelections(sel.selections, childFields, child, fragments, depth + 1));
+    }
+    return errors;
+  }
+
   private async resolveField(
     sel: ParsedField,
     resolvers: Map<string, QueryConfig>,
@@ -1173,6 +1255,17 @@ export class GraphQL {
 
     if (!sel.selections || sel.selections.length === 0) {
       return [value, errors];
+    }
+
+    // A resolver may return what `db.fetch(...)` returns, a DatabaseResult. It is
+    // iterable but not an Array, so the selection set was applied to the result
+    // object itself and a list field came back as one empty object. Anything
+    // iterable that is not an Array is a list of its items here.
+    if (
+      typeof value === "object" && value !== null && !Array.isArray(value) &&
+      typeof (value as { [Symbol.iterator]?: unknown })[Symbol.iterator] === "function"
+    ) {
+      value = Array.from(value as Iterable<unknown>);
     }
 
     if (Array.isArray(value)) {
