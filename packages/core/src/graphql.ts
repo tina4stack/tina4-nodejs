@@ -525,6 +525,19 @@ export function graphqlMaxNodes(): number {
   return Number.isNaN(n) ? 1000 : n;
 }
 
+/**
+ * The value a selection set is applied to. A resolver may return what
+ * `db.fetch(...)` returns, a DatabaseResult. It is iterable but not an Array, so
+ * the selection set was applied to the result object itself and a list field
+ * came back as one empty object. Anything iterable that is not an Array is a
+ * list of its items here.
+ */
+function iterableAsList(value: unknown): unknown {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return value;
+  const iterator = (value as { [Symbol.iterator]?: unknown })[Symbol.iterator];
+  return typeof iterator === "function" ? Array.from(value as Iterable<unknown>) : value;
+}
+
 /** Thrown when a query's expanded selection count exceeds the node budget (F2). */
 class ComplexityError extends Error {}
 
@@ -786,6 +799,11 @@ export class GraphQL {
     }
 
     const resolvers = op.operation === "query" ? this.queries : this.mutations;
+
+    const invalid = this.validateOperation(op.selections, resolvers, fragments);
+    if (invalid.length > 0) {
+      return { data: null, errors: invalid };
+    }
 
     // Apply variable defaults
     for (const vdef of op.variables) {
@@ -1204,6 +1222,107 @@ export class GraphQL {
     return `(${parts.join(", ")})`;
   }
 
+  /** Check an operation's selections against the schema; the root fields are its resolvers. */
+  private validateOperation(
+    selections: ParsedSelection[],
+    resolvers: Map<string, QueryConfig>,
+    fragments: Map<string, ParsedFragment>,
+  ): Array<{ message: string }> {
+    const rootFields: Record<string, unknown> = {};
+    for (const [rootName, config] of resolvers) rootFields[rootName] = config.returnType;
+    return this.validateSelections(selections, rootFields, null, fragments, 1);
+  }
+
+  /**
+   * Check every selection against the type it is made on, before any resolver runs.
+   *
+   * Two rules from the GraphQL spec (5.3.1 and 5.3.3). Together they keep a
+   * response to the fields the schema declares, whatever the resolver returns:
+   *
+   *  - a field must be declared on its type. A resolver may return whole rows
+   *    (`SELECT *`) or an ORM record holding every column, and a client could
+   *    otherwise name any column it holds, a password hash the type leaves out
+   *    included;
+   *  - a field whose type is an object type needs a selection set. Without one
+   *    the resolver's value was sent whole, every column included.
+   *
+   * `fields` maps the names declared on `typeName` to their types. The root
+   * passes its queries or mutations with `typeName` null, and an unknown root
+   * field is not an error here (it resolves to null, as before). A type the
+   * schema does not declare is not checked, and a field with a type resolver
+   * registered for it counts as declared.
+   */
+  private validateSelections(
+    selections: ParsedSelection[],
+    fields: Record<string, unknown>,
+    typeName: string | null,
+    fragments: Map<string, ParsedFragment>,
+    depth: number,
+  ): Array<{ message: string }> {
+    const depthCap = this.maxDepth > 0 ? this.maxDepth : 1000;
+    if (depth > depthCap) return [];
+    const errors: Array<{ message: string }> = [];
+    for (const sel of selections) {
+      errors.push(...(sel.kind === "field"
+        ? this.validateField(sel, fields, typeName, fragments, depth)
+        : this.validateFragment(sel, fields, typeName, fragments, depth)));
+    }
+    return errors;
+  }
+
+  /** Check a fragment's selections against its type condition, or the enclosing type. */
+  private validateFragment(
+    sel: ParsedFragmentSpread | ParsedInlineFragment,
+    fields: Record<string, unknown>,
+    typeName: string | null,
+    fragments: Map<string, ParsedFragment>,
+    depth: number,
+  ): Array<{ message: string }> {
+    let on: string | null;
+    let sub: ParsedSelection[];
+    if (sel.kind === "fragment_spread") {
+      const frag = fragments.get(sel.name);
+      if (!frag) return []; // the executor reports the missing fragment
+      on = frag.on;
+      sub = frag.selections;
+    } else {
+      on = sel.on;
+      sub = sel.selections ?? [];
+    }
+    const onFields = typeName !== null && on !== null ? this.types.get(on) : undefined;
+    if (onFields !== undefined && on !== null) {
+      return this.validateSelections(sub, onFields, on, fragments, depth + 1);
+    }
+    return this.validateSelections(sub, fields, typeName, fragments, depth + 1);
+  }
+
+  /** Check one field: declared on its type, with a selection set when its type is an object type. */
+  private validateField(
+    sel: ParsedField,
+    fields: Record<string, unknown>,
+    typeName: string | null,
+    fragments: Map<string, ParsedFragment>,
+    depth: number,
+  ): Array<{ message: string }> {
+    const name = sel.name;
+    if (name === "__typename") return [];
+    if (!Object.prototype.hasOwnProperty.call(fields, name)) {
+      if (typeName === null || this.fieldResolvers.get(typeName)?.has(name)) return [];
+      return [{ message: `Cannot query field "${name}" on type "${typeName}".` }];
+    }
+    const raw = fields[name];
+    const declared = String(
+      (typeof raw === "object" && raw !== null ? (raw as { type?: unknown }).type : raw) ?? "",
+    );
+    const child = declared.replace(/[!\[\]]/g, "").trim();
+    const childFields = this.types.get(child);
+    if (childFields === undefined) return [];
+    if (!sel.selections || sel.selections.length === 0) {
+      return [{ message: `Field "${name}" of type "${declared}" must have a selection of subfields.` }];
+    }
+    return this.validateSelections(sel.selections, childFields, child, fragments, depth + 1);
+  }
+
   private async resolveField(
     sel: ParsedField,
     resolvers: Map<string, QueryConfig>,
@@ -1260,6 +1379,8 @@ export class GraphQL {
     if (!sel.selections || sel.selections.length === 0) {
       return [value, errors];
     }
+
+    value = iterableAsList(value);
 
     if (Array.isArray(value)) {
       const result: Record<string, unknown>[] = [];
