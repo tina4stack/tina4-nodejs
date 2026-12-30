@@ -311,6 +311,9 @@ await check("a date whose offset reaches before year one is refused, not thrown"
   expectJson(readProblems(ValueDate, { value: "0001-01-01T00:30:00+01:00" }), [{ field: "value", message: "value must be a valid date" }]));
 await check("a date whose offset reaches past year 9999 is refused", () =>
   expectJson(readProblems(ValueDate, { value: "9999-12-31T23:30:00-01:00" }), [{ field: "value", message: "value must be a valid date" }]));
+await check("a century is a leap year only every 400 years", () =>
+  expectJson(readProblems(ValueDate, { value: "2100-02-29" }), [{ field: "value", message: "value must be a valid date" }]) === true
+  && (ValueDate.read({ value: "2000-02-29" }) as any).value.toISOString() === "2000-02-29T00:00:00.000Z");
 await check("an offset that crosses into a leap day lands on the right day", () =>
   (ValueDate.read({ value: "2028-03-01T00:30+01:00" }) as any).value.toISOString() === "2028-02-29T23:30:00.000Z"
   && (ValueDate.read({ value: "2027-03-01T00:30+01:00" }) as any).value.toISOString() === "2027-02-28T23:30:00.000Z");

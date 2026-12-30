@@ -28,19 +28,22 @@ const SCALAR_SCHEMA: Record<string, Record<string, unknown>> = {
   text: { type: "string" },
 };
 
+// A field option and the JSON Schema keyword it becomes, written as declared.
+const KEYWORDS: Array<[keyof ShapeScalarDefinition, string]> = [
+  ["minLength", "minLength"],
+  ["maxLength", "maxLength"],
+  ["pattern", "pattern"],
+  ["min", "minimum"],
+  ["max", "maximum"],
+  ["choices", "enum"],
+];
+
 function scalarSchema(field: CompiledField): Record<string, unknown> {
   const def = field.definition as ShapeScalarDefinition;
   const schema: Record<string, unknown> = { ...SCALAR_SCHEMA[field.kind] };
-  if (field.kind === "text") {
-    if (typeof def.minLength === "number") schema.minLength = def.minLength;
-    if (typeof def.maxLength === "number") schema.maxLength = def.maxLength;
-    if (typeof def.pattern === "string") schema.pattern = def.pattern;
+  for (const [option, keyword] of KEYWORDS) {
+    if (def[option] !== undefined) schema[keyword] = def[option];
   }
-  if (field.kind === "whole" || field.kind === "number") {
-    if (typeof def.min === "number") schema.minimum = def.min;
-    if (typeof def.max === "number") schema.maximum = def.max;
-  }
-  if (Array.isArray(def.choices)) schema.enum = def.choices;
   return schema;
 }
 
@@ -63,14 +66,12 @@ function fieldSchema(field: CompiledField, shapes: Map<string, Record<string, un
 }
 
 function shapeSchema(shape: RouteShape, shapes: Map<string, Record<string, unknown>>): Record<string, unknown> {
+  const fields = shape.shapeFields() as CompiledField[];
   // Null-prototype, so a field called "__proto__" stays a field.
   const properties: Record<string, unknown> = Object.create(null);
-  const required: string[] = [];
-  for (const field of shape.shapeFields() as CompiledField[]) {
-    properties[field.name] = fieldSchema(field, shapes);
-    if (field.required) required.push(field.name);
-  }
+  for (const field of fields) properties[field.name] = fieldSchema(field, shapes);
   const schema: Record<string, unknown> = { type: "object", properties };
+  const required = fields.filter((field) => field.required).map((field) => field.name);
   if (required.length > 0) schema.required = required;
   if (shape.refuseUnknown === true) schema.additionalProperties = false;
   return schema;
