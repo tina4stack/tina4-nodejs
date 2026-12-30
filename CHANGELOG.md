@@ -30,12 +30,15 @@ https://tina4.com/nodejs/36-releases
 - A client leaving a stream is logged at DEBUG as `SSE/stream client disconnected`, the level and message tina4-python uses. A reset connection (ECONNRESET, WinError 10054) is the same leave. A source that raises is still an ERROR `SSE/stream source error`.
 - **A route a discovered file registers is served.** `Router.get()`, `get()`, `Router.post(...).noAuth()` or `Router.group()` inside a file Tina4 discovers, such as `src/routes/hello/get.ts`, added the route after `startServer()` had already copied the router it serves from, so the route answered 404. Discovery now picks up every route a file registers as it loads, the way a decorator in a discovered Python file is served, and `tina4nodejs routes` and the dev reload list it too. A discovered file may now hold only `Router` calls, with no default export, and no longer warns. Discovery still loads only files named after a method (`get.ts`, `post.ts`, ...). A file like `src/routes/hello.ts` still has to be imported before `startServer()`.
 - The consumer `tina4nodejs generate queue` writes stops when its service stops. It looped over `queue.consume()`, which never ends and never looks at the context, so after `ServiceRunner.stop()` it went on taking jobs. It now takes one job at a time with `pop()` and returns once `context.running` is false, within about 100 ms when the queue is idle. Existing consumer files are not rewritten: generate a new one or copy the loop across.
+- **A pattern has to match the whole value.** `Validator.regex()` and an ORM field's `pattern` used `RegExp.test`, which finds a match anywhere: `"[0-9]{4}"` took `"x1234abc"` and `"a|b"` took `"ab"`. Now the whole value must match, from the first character to the last, and a `RegExp` keeps its flags (`i`, `m`, `s`, `u`, `v`); `g` and `y` are dropped, so a reused pattern answers the same on every call. Python matched from the start only; all four answer the same now.
 
 ### Upgrading
 
 - Run `npm install mysql2@latest`. npm reports a conflict while an older mysql2 is pinned.
 - A MySQL server without TLS still works with `mysql_native_password`. A `caching_sha2_password` account on it is refused, unless the server has already cached that login, until the server has TLS. Python does the same.
 - Code that compared a boolean field to `1` or `0` (`lamp.lit === 1`) now gets `false` every time. Compare to `true` and `false`, or just test the value.
+- A pattern that relied on matching a part of the value now refuses the rest. To keep the old answer, say so in the pattern: `"abc.*"` for "starts with", `".*abc.*"` for "contains". A value of several lines needs the `s` flag for `.*` to cross a line break: `/.*abc.*/s`.
+- Swagger publishes an ORM field's `pattern` as `^(?:pattern)$`: `pattern: "a|b"` reads `"pattern": "^(?:a|b)$"` in the model schema, so a client that validates against the OpenAPI document checks the whole value too. A client or snapshot that compares the pattern text sees the new string.
 
 ## 3.13.173 - 2026-12-21
 
