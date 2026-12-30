@@ -9,6 +9,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 import type { RouteDefinition } from "../../core/src/index.js";
 import { trimSlashes } from "../../core/src/slashTrim.js";
 import type { ModelDefinition, FieldDefinition } from "../../orm/src/index.js";
+import { shapeRef } from "./shapeSchema.js";
 
 interface OpenAPISpecInfo {
   title: string;
@@ -28,6 +29,8 @@ interface OpenAPISpec {
 }
 
 const WRITE_METHODS = new Set(["post", "put", "patch", "delete"]);
+/** The methods whose request body a route's shape describes. */
+const SHAPE_BODY_METHODS = new Set(["post", "put", "patch"]);
 
 /**
  * Framework-internal route prefixes that are NEVER part of an application's
@@ -181,6 +184,8 @@ interface BuildContext {
   refSchemas: Set<string>;
   usedTags: string[];
   seenIds: Set<string>;
+  /** Route shapes (ADR-0124), name -> component, nested shapes included. */
+  shapes: Map<string, Record<string, unknown>>;
 }
 
 export function generate(
@@ -225,6 +230,7 @@ export function generate(
     refSchemas: new Set<string>(),
     usedTags: [],
     seenIds: new Set<string>(),
+    shapes: new Map(),
   };
 
   // Generate paths from routes
@@ -233,6 +239,7 @@ export function generate(
   }
 
   buildRefSchemas(spec, ctx.refSchemas);
+  buildShapeSchemas(spec, ctx.shapes);
   buildTags(spec, ctx.usedTags);
 
   return spec;
@@ -325,6 +332,7 @@ function buildOperation(route: RouteDefinition, spec: OpenAPISpec, ctx: BuildCon
   if (parameters.length > 0) operation.parameters = parameters;
 
   operationRequestBody(route, method, operation, ctx);
+  operationShapeBody(route, method, operation, ctx);
   operationResponseSchemas(route, operation, ctx.refSchemas);
   operationSecurity(route, method, operation, ctx.schemes, ctx.defaultScheme);
 
@@ -429,6 +437,23 @@ function operationRequestBody(
 }
 
 /**
+ * A route's shape is its request body (ADR-0124), with nothing more written. A
+ * registered schema named in meta.requestSchema still wins; the shape replaces a
+ * body inferred from a model or an example.
+ */
+function operationShapeBody(
+  route: RouteDefinition,
+  method: string,
+  operation: Record<string, unknown>,
+  ctx: BuildContext
+): void {
+  if (!route.accepts || route.meta?.requestSchema !== undefined || !SHAPE_BODY_METHODS.has(method)) return;
+  operation.requestBody = {
+    content: { "application/json": mediaWithExample(shapeRef(route.accepts, ctx.shapes), route.meta?.example) },
+  };
+}
+
+/**
  * Registered response schemas ($ref) — explicit and authoritative, keyed by
  * status; each maps to the resource, or an array of it when marked as a list.
  */
@@ -492,6 +517,14 @@ function buildRefSchemas(spec: OpenAPISpec, refSchemas: Set<string>): void {
         schemas[name] = registeredSchemas[name];
       }
     }
+  }
+}
+
+/** The route shapes' components; a model or registered schema of the same name is kept. */
+function buildShapeSchemas(spec: OpenAPISpec, shapes: Map<string, Record<string, unknown>>): void {
+  const schemas = spec.components!.schemas!;
+  for (const [name, schema] of shapes) {
+    if (!(name in schemas)) schemas[name] = schema;
   }
 }
 

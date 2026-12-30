@@ -669,6 +669,50 @@ cache.clear();    // remove everything
 const rows = cache.remember(key, 60, () => db.execute(sql, params));
 ```
 
+## Module: Shapes (`packages/core/src/shapes/`, ADR-0124)
+
+A shape declares what outside data should look like - a request body, a config file, a model's
+reply - and reading against it gives back clean data or every problem at once. It's a model with no
+table: `static fields` in the ORM's form, plus `choices`, `ShapeField` (a nested shape) and
+`ListField` (a list). Imported from `tina4-nodejs/shapes` (`@tina4/core/shapes`), its own bundle
+outside the core barrel, so an app that declares no shape loads nothing new.
+
+```typescript
+import { Shape, ShapeField, ListField, ShapeError } from "tina4-nodejs/shapes";
+
+class LineIn extends Shape {
+  static fields = {
+    product: { type: "string", required: true },
+    quantity: { type: "integer", required: true, min: 1 },
+  };
+}
+class OrderIn extends Shape {
+  static refuseUnknown = false;          // true reports "<path> is not allowed" for an unnamed field
+  static fields = {
+    customer: { type: "string", required: true, maxLength: 80 },
+    lines: new ListField(LineIn, { required: true }),
+    address: new ShapeField(AddressIn),
+    priority: { type: "integer", default: 3, choices: [1, 2, 3, 4, 5] },
+  };
+}
+
+const order = OrderIn.read(body);        // an OrderIn, or throws ShapeError (.problems: {field, message}[])
+post("/api/orders", (req, res) => res.json({ qty: req.data.lines[0].quantity })).accepts(OrderIn);
+```
+
+- Kinds: `integer`/`foreignKey` whole number, `number`/`numeric`/`decimal` number, `boolean` yes/no,
+  `datetime` date (a `Date`, UTC), `string`/`text` text. A `json` or `point` field throws a TypeError
+  when the shape is first used or a route takes it.
+- The conversion table is `test/fixtures/shapes_contract.json` (SHP-16 to SHP-20), the same in all four
+  frameworks: a whole number is a whole JSON number or plain digits, within +/-9007199254740991; yes/no
+  takes `true`/`false`/`1`/`0`, their text, and `"on"`; text counts code points. A form's `""` on a
+  whole-number, number or date field is the field left out.
+- On a route the read runs after the auth gate and the route's middleware. Bad data answers
+  `{error, code: "VALIDATION_FAILED", message, status: 400, errors}` and the handler isn't called.
+  `request.body` is untouched; `request.data` is null on a route without a shape.
+- Data nested past 32 levels is refused before any field is read; the check is iterative.
+- Swagger shows the shape as the request body, nested shapes as their own components.
+
 ## Module: Router (`packages/core/src/router.ts`)
 
 Programmatic route registration. The convention is file-based discovery in `src/routes/`, but a `Router` class and module-level `get`/`post`/etc. helpers are also exported for libraries, plugins, and tests.
@@ -698,9 +742,9 @@ post("/api/files", upload).noAuth().maxBodySize(50 * 1024 * 1024);  // bytes; re
 
 Route chain methods (`RouteRef`, returned by every registration, `any()` and group routes included):
 `.secure()`, `.noAuth()`, `.noCsrf()`, `.role(...)`, `.can(...)`, `.cache(ttl?)`, `.middleware(...)`,
-`.maxBodySize(bytes)`. The raw definition takes the same keys (`router.addRoute({ ..., noAuth: true,
-maxBodySize: n })`), and a file-based route exports `noAuth`, `secure`, `noCsrf` and `maxBodySize`
-(`export const noAuth = true;`, `export const maxBodySize = n;`).
+`.maxBodySize(bytes)`, `.accepts(Shape)`. The raw definition takes the same keys (`router.addRoute({ ..., noAuth: true,
+maxBodySize: n, accepts: OrderIn })`), and a file-based route exports `noAuth`, `secure`, `noCsrf`, `maxBodySize`
+and `accepts` (`export const noAuth = true;`, `export const maxBodySize = n;`, `export const accepts = OrderIn;`).
 
 **`.maxBodySize()` applies before the auth gate (ADR-0121 s8).** The cap is decided from the request
 head, before the dispatcher runs, so a secured route that raises it reads that many bytes from a
@@ -1302,6 +1346,11 @@ No configuration needed — set `TINA4_DEBUG=true` to enable. If you're running 
   ```typescript
   export const noAuth = true;
   export const maxBodySize = 50 * 1024 * 1024;
+  ```
+- **Optionally export** `accepts`, a Shape class the body is read against before the handler
+  (ADR-0124); anything else fails the file's load:
+  ```typescript
+  export const accepts = OrderIn;   // request.data is the clean data
   ```
 - **Optionally export** a `template` string to render a Twig template:
   ```typescript

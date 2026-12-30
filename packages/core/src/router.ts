@@ -6,7 +6,7 @@ License, v. 2.0. If a copy of the MPL was not distributed with this
 file, You can obtain one at https://mozilla.org/MPL/2.0/.
 */
 
-import type { RouteHandler, RouteDefinition, RouteMeta, Middleware, MiddlewareSpec, Tina4Request, Tina4Response, WebSocketRouteHandler, WebSocketRouteDefinition } from "./types.js";
+import type { RouteHandler, RouteDefinition, RouteMeta, Middleware, MiddlewareSpec, RouteShape, Tina4Request, Tina4Response, WebSocketRouteHandler, WebSocketRouteDefinition } from "./types.js";
 import { trimSlashes, rtrimSlashes } from "./slashTrim.js";
 import { isTruthy } from "./dotenv.js";
 import { MiddlewareRunner, isMiddlewareClass } from "./middleware.js";
@@ -98,6 +98,8 @@ interface MatchResult {
   requiredPerms?: string[][];
   /** The route's own request body cap in bytes (ADR-0121); undefined keeps TINA4_MAX_UPLOAD_SIZE. */
   maxBodySize?: number;
+  /** The shape the body is read against before the handler (ADR-0124). */
+  accepts?: RouteShape;
 }
 
 interface CompiledRoute {
@@ -121,6 +123,8 @@ interface CompiledRoute {
   requiredPerms?: string[][];
   /** The route's own request body cap in bytes (ADR-0121); undefined keeps TINA4_MAX_UPLOAD_SIZE. */
   maxBodySize?: number;
+  /** The shape the body is read against before the handler (ADR-0124). */
+  accepts?: RouteShape;
   /** Position in this router's registration order (see Router.registrationMark). */
   seq: number;
 }
@@ -144,6 +148,24 @@ export function validMaxBodySize(limit: unknown): number {
     throw new RangeError(`maxBodySize must be a whole number of bytes >= 0, got ${limit}`);
   }
   return limit;
+}
+
+/** A shape's brand (ADR-0124), read here so the router never imports the shapes module. */
+const SHAPE_BRAND = Symbol.for("tina4.shape");
+
+/**
+ * A route's shape, checked when the route is registered (ADR-0124): a class
+ * extending Shape, whose fields are all ones a shape can read. Anything else
+ * throws TypeError here, so a typo fails the boot instead of leaving a route
+ * that reads nothing.
+ */
+export function validShape(shape: unknown): RouteShape {
+  if (typeof shape !== "function" || (shape as unknown as Record<symbol, unknown>)[SHAPE_BRAND] !== true) {
+    const what = typeof shape === "function" ? `the function ${shape.name || "(anonymous)"}` : shape === null ? "null" : typeof shape;
+    throw new TypeError(`accepts() takes a Shape class, not ${what}`);
+  }
+  (shape as unknown as RouteShape).shapeFields();
+  return shape as unknown as RouteShape;
 }
 
 /**
@@ -276,6 +298,19 @@ export class RouteRef {
   }
 
   /**
+   * Read this route's body against `shape` before the handler runs (ADR-0124).
+   * It runs after the auth gate and the route's middleware. Bad data is
+   * answered with the VALIDATION_FAILED 400 envelope, every problem under
+   * `errors`, and the handler isn't called; good data is `request.data`, and
+   * `request.body` still holds what was sent. Anything but a Shape class throws.
+   */
+  accepts(shape: unknown): this {
+    const valid = validShape(shape);
+    for (const route of this.routes) route.accepts = valid;
+    return this;
+  }
+
+  /**
    * Append middleware to this route. Accepts middleware functions and/or
    * string specs (e.g. `"ResponseCache:300"`), resolved when the route runs.
    */
@@ -309,6 +344,7 @@ function routeDefinition(method: string, route: CompiledRoute): RouteDefinition 
     requiredRoles: route.requiredRoles,
     requiredPerms: route.requiredPerms,
     maxBodySize: route.maxBodySize,
+    accepts: route.accepts,
   };
 }
 
@@ -396,6 +432,7 @@ export class Router {
     // Checked before the route table is touched, so a refused value never
     // leaves a route behind that runs under the global cap.
     const maxBodySize = definition.maxBodySize === undefined ? undefined : validMaxBodySize(definition.maxBodySize);
+    const accepts = definition.accepts === undefined ? undefined : validShape(definition.accepts);
     const { regex, paramNames, paramTypes } = this.compilePattern(definition.pattern);
 
     if (!this.routes.has(method)) {
@@ -435,6 +472,7 @@ export class Router {
       requiredRoles: definition.requiredRoles,
       requiredPerms: definition.requiredPerms,
       maxBodySize,
+      accepts,
       seq: ++this.registrations,
     };
     applyRouteCache(compiled);
@@ -656,6 +694,7 @@ export class Router {
           requiredRoles: route.requiredRoles,
           requiredPerms: route.requiredPerms,
           maxBodySize: route.maxBodySize,
+          accepts: route.accepts,
         };
       }
     }

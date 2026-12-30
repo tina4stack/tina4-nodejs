@@ -7,6 +7,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 */
 
 import type { FieldDefinition } from "./types.js";
+import { wholeRegExp } from "../../core/src/validator.js";
 
 export interface ValidationError {
   field: string;
@@ -115,11 +116,12 @@ export function validate(
 ): ValidationError[] {
   const errors: ValidationError[] = [];
 
-  // Pre-compile regex patterns outside the loop (E005)
+  // Pre-compile regex patterns outside the loop (E005). The whole value must
+  // match the pattern, not a part of it.
   const compiledPatterns = new Map<string, RegExp>();
   for (const [name, def] of Object.entries(fields)) {
     if (def.pattern !== undefined) {
-      compiledPatterns.set(name, new RegExp(def.pattern));
+      compiledPatterns.set(name, wholeRegExp(def.pattern));
     }
   }
 

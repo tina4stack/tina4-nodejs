@@ -1,0 +1,539 @@
+{
+ "nodejs": [
+  {
+   "request": {
+    "method": "GET",
+    "path": "/plain/hello"
+   },
+   "status": 200,
+   "headers": [
+    [
+     "x-request-id",
+     "shapes-ac1"
+    ],
+    [
+     "x-frame-options",
+     "SAMEORIGIN"
+    ],
+    [
+     "x-content-type-options",
+     "nosniff"
+    ],
+    [
+     "content-security-policy",
+     "default-src 'self'; style-src 'self' 'nonce-*'; script-src 'self' 'nonce-*'"
+    ],
+    [
+     "referrer-policy",
+     "strict-origin-when-cross-origin"
+    ],
+    [
+     "x-xss-protection",
+     "0"
+    ],
+    [
+     "permissions-policy",
+     "camera=(), microphone=(), geolocation=()"
+    ],
+    [
+     "cross-origin-opener-policy",
+     "same-origin-allow-popups"
+    ],
+    [
+     "content-type",
+     "application/json"
+    ],
+    [
+     "etag",
+     "\"fbc24bcc7a179475\""
+    ],
+    [
+     "content-length",
+     "17"
+    ],
+    [
+     "connection",
+     "close"
+    ]
+   ],
+   "body": "{\"hello\":\"world\"}"
+  },
+  {
+   "request": {
+    "method": "POST",
+    "path": "/plain/echo",
+    "json": {
+     "a": 1,
+     "b": "2",
+     "is_admin": true
+    }
+   },
+   "status": 200,
+   "headers": [
+    [
+     "x-request-id",
+     "shapes-ac1"
+    ],
+    [
+     "x-frame-options",
+     "SAMEORIGIN"
+    ],
+    [
+     "x-content-type-options",
+     "nosniff"
+    ],
+    [
+     "content-security-policy",
+     "default-src 'self'; style-src 'self' 'nonce-*'; script-src 'self' 'nonce-*'"
+    ],
+    [
+     "referrer-policy",
+     "strict-origin-when-cross-origin"
+    ],
+    [
+     "x-xss-protection",
+     "0"
+    ],
+    [
+     "permissions-policy",
+     "camera=(), microphone=(), geolocation=()"
+    ],
+    [
+     "cross-origin-opener-policy",
+     "same-origin-allow-popups"
+    ],
+    [
+     "content-type",
+     "application/json"
+    ],
+    [
+     "etag",
+     "\"1dfe0c70204faaad\""
+    ],
+    [
+     "content-length",
+     "40"
+    ],
+    [
+     "connection",
+     "close"
+    ]
+   ],
+   "body": "{\"body\":{\"a\":1,\"b\":\"2\",\"is_admin\":true}}"
+  },
+  {
+   "request": {
+    "method": "POST",
+    "path": "/plain/echo",
+    "raw": "a=1&b=2",
+    "content_type": "application/x-www-form-urlencoded"
+   },
+   "status": 200,
+   "headers": [
+    [
+     "x-request-id",
+     "shapes-ac1"
+    ],
+    [
+     "x-frame-options",
+     "SAMEORIGIN"
+    ],
+    [
+     "x-content-type-options",
+     "nosniff"
+    ],
+    [
+     "content-security-policy",
+     "default-src 'self'; style-src 'self' 'nonce-*'; script-src 'self' 'nonce-*'"
+    ],
+    [
+     "referrer-policy",
+     "strict-origin-when-cross-origin"
+    ],
+    [
+     "x-xss-protection",
+     "0"
+    ],
+    [
+     "permissions-policy",
+     "camera=(), microphone=(), geolocation=()"
+    ],
+    [
+     "cross-origin-opener-policy",
+     "same-origin-allow-popups"
+    ],
+    [
+     "content-type",
+     "application/json"
+    ],
+    [
+     "etag",
+     "\"a125d8af74d2afe5\""
+    ],
+    [
+     "content-length",
+     "26"
+    ],
+    [
+     "connection",
+     "close"
+    ]
+   ],
+   "body": "{\"body\":{\"a\":\"1\",\"b\":\"2\"}}"
+  },
+  {
+   "request": {
+    "method": "POST",
+    "path": "/plain/echo",
+    "raw": "{bad",
+    "content_type": "application/json"
+   },
+   "status": 200,
+   "headers": [
+    [
+     "x-request-id",
+     "shapes-ac1"
+    ],
+    [
+     "x-frame-options",
+     "SAMEORIGIN"
+    ],
+    [
+     "x-content-type-options",
+     "nosniff"
+    ],
+    [
+     "content-security-policy",
+     "default-src 'self'; style-src 'self' 'nonce-*'; script-src 'self' 'nonce-*'"
+    ],
+    [
+     "referrer-policy",
+     "strict-origin-when-cross-origin"
+    ],
+    [
+     "x-xss-protection",
+     "0"
+    ],
+    [
+     "permissions-policy",
+     "camera=(), microphone=(), geolocation=()"
+    ],
+    [
+     "cross-origin-opener-policy",
+     "same-origin-allow-popups"
+    ],
+    [
+     "content-type",
+     "application/json"
+    ],
+    [
+     "etag",
+     "\"d8f3efd1a6a60087\""
+    ],
+    [
+     "content-length",
+     "15"
+    ],
+    [
+     "connection",
+     "close"
+    ]
+   ],
+   "body": "{\"body\":\"{bad\"}"
+  },
+  {
+   "request": {
+    "method": "POST",
+    "path": "/plain/echo",
+    "raw": "",
+    "content_type": "application/json"
+   },
+   "status": 200,
+   "headers": [
+    [
+     "x-request-id",
+     "shapes-ac1"
+    ],
+    [
+     "x-frame-options",
+     "SAMEORIGIN"
+    ],
+    [
+     "x-content-type-options",
+     "nosniff"
+    ],
+    [
+     "content-security-policy",
+     "default-src 'self'; style-src 'self' 'nonce-*'; script-src 'self' 'nonce-*'"
+    ],
+    [
+     "referrer-policy",
+     "strict-origin-when-cross-origin"
+    ],
+    [
+     "x-xss-protection",
+     "0"
+    ],
+    [
+     "permissions-policy",
+     "camera=(), microphone=(), geolocation=()"
+    ],
+    [
+     "cross-origin-opener-policy",
+     "same-origin-allow-popups"
+    ],
+    [
+     "content-type",
+     "application/json"
+    ],
+    [
+     "etag",
+     "\"99914b932bd37a50\""
+    ],
+    [
+     "content-length",
+     "2"
+    ],
+    [
+     "connection",
+     "close"
+    ]
+   ],
+   "body": "{}"
+  },
+  {
+   "request": {
+    "method": "POST",
+    "path": "/plain/echo",
+    "json": [
+     1,
+     2,
+     3
+    ]
+   },
+   "status": 200,
+   "headers": [
+    [
+     "x-request-id",
+     "shapes-ac1"
+    ],
+    [
+     "x-frame-options",
+     "SAMEORIGIN"
+    ],
+    [
+     "x-content-type-options",
+     "nosniff"
+    ],
+    [
+     "content-security-policy",
+     "default-src 'self'; style-src 'self' 'nonce-*'; script-src 'self' 'nonce-*'"
+    ],
+    [
+     "referrer-policy",
+     "strict-origin-when-cross-origin"
+    ],
+    [
+     "x-xss-protection",
+     "0"
+    ],
+    [
+     "permissions-policy",
+     "camera=(), microphone=(), geolocation=()"
+    ],
+    [
+     "cross-origin-opener-policy",
+     "same-origin-allow-popups"
+    ],
+    [
+     "content-type",
+     "application/json"
+    ],
+    [
+     "etag",
+     "\"919cd7c4fe4b596d\""
+    ],
+    [
+     "content-length",
+     "16"
+    ],
+    [
+     "connection",
+     "close"
+    ]
+   ],
+   "body": "{\"body\":[1,2,3]}"
+  },
+  {
+   "request": {
+    "method": "POST",
+    "path": "/plain/echo",
+    "nested_list_depth": 40
+   },
+   "status": 200,
+   "headers": [
+    [
+     "x-request-id",
+     "shapes-ac1"
+    ],
+    [
+     "x-frame-options",
+     "SAMEORIGIN"
+    ],
+    [
+     "x-content-type-options",
+     "nosniff"
+    ],
+    [
+     "content-security-policy",
+     "default-src 'self'; style-src 'self' 'nonce-*'; script-src 'self' 'nonce-*'"
+    ],
+    [
+     "referrer-policy",
+     "strict-origin-when-cross-origin"
+    ],
+    [
+     "x-xss-protection",
+     "0"
+    ],
+    [
+     "permissions-policy",
+     "camera=(), microphone=(), geolocation=()"
+    ],
+    [
+     "cross-origin-opener-policy",
+     "same-origin-allow-popups"
+    ],
+    [
+     "content-type",
+     "application/json"
+    ],
+    [
+     "etag",
+     "\"93050f026821f299\""
+    ],
+    [
+     "content-length",
+     "89"
+    ],
+    [
+     "connection",
+     "close"
+    ]
+   ],
+   "body": "{\"body\":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}"
+  },
+  {
+   "request": {
+    "method": "GET",
+    "path": "/plain/missing"
+   },
+   "status": 404,
+   "headers": [
+    [
+     "x-request-id",
+     "shapes-ac1"
+    ],
+    [
+     "x-frame-options",
+     "SAMEORIGIN"
+    ],
+    [
+     "x-content-type-options",
+     "nosniff"
+    ],
+    [
+     "content-security-policy",
+     "default-src 'self'; style-src 'self' 'nonce-*'; script-src 'self' 'nonce-*'"
+    ],
+    [
+     "referrer-policy",
+     "strict-origin-when-cross-origin"
+    ],
+    [
+     "x-xss-protection",
+     "0"
+    ],
+    [
+     "permissions-policy",
+     "camera=(), microphone=(), geolocation=()"
+    ],
+    [
+     "cross-origin-opener-policy",
+     "same-origin-allow-popups"
+    ],
+    [
+     "content-type",
+     "application/json"
+    ],
+    [
+     "content-length",
+     "94"
+    ],
+    [
+     "connection",
+     "close"
+    ]
+   ],
+   "body": "{\"error\":true,\"code\":\"NOT_FOUND\",\"message\":\"Not Found\",\"status\":404,\"request_id\":\"shapes-ac1\"}"
+  },
+  {
+   "request": {
+    "method": "GET",
+    "path": "the app's OpenAPI JSON document"
+   },
+   "status": 200,
+   "headers": [
+    [
+     "x-request-id",
+     "shapes-ac1"
+    ],
+    [
+     "x-frame-options",
+     "SAMEORIGIN"
+    ],
+    [
+     "x-content-type-options",
+     "nosniff"
+    ],
+    [
+     "content-security-policy",
+     "default-src 'self'; style-src 'self' 'nonce-*'; script-src 'self' 'nonce-*'"
+    ],
+    [
+     "referrer-policy",
+     "strict-origin-when-cross-origin"
+    ],
+    [
+     "x-xss-protection",
+     "0"
+    ],
+    [
+     "permissions-policy",
+     "camera=(), microphone=(), geolocation=()"
+    ],
+    [
+     "cross-origin-opener-policy",
+     "same-origin-allow-popups"
+    ],
+    [
+     "content-type",
+     "application/json"
+    ],
+    [
+     "etag",
+     "\"d46fdab57785a065\""
+    ],
+    [
+     "content-length",
+     "954"
+    ],
+    [
+     "connection",
+     "close"
+    ]
+   ],
+   "body": "{\"openapi\":\"3.0.3\",\"info\":{\"title\":\"Tina4 API\",\"version\":\"1.0.0\",\"description\":\"\"},\"servers\":[{\"url\":\"http://127.0.0.1\"}],\"paths\":{\"/plain/hello\":{\"get\":{\"operationId\":\"get_plain_hello\",\"summary\":\"GET /plain/hello\",\"tags\":[\"plain\"],\"responses\":{\"200\":{\"description\":\"Successful response\"}}}},\"/__frond/live/{name}\":{\"get\":{\"operationId\":\"get___frond_live_name\",\"summary\":\"Frond live block refresh\",\"tags\":[\"System\"],\"responses\":{\"200\":{\"description\":\"Successful response\"}},\"description\":\"Re-render a server-rendered {% live %} block by name.\",\"parameters\":[{\"name\":\"name\",\"in\":\"path\",\"required\":true,\"schema\":{\"type\":\"string\"}}]}},\"/plain/echo\":{\"post\":{\"operationId\":\"post_plain_echo\",\"summary\":\"POST /plain/echo\",\"tags\":[\"plain\"],\"responses\":{\"200\":{\"description\":\"Successful response\"}}}}},\"components\":{\"schemas\":{},\"securitySchemes\":{\"bearerAuth\":{\"type\":\"http\",\"scheme\":\"bearer\",\"bearerFormat\":\"JWT\"}}},\"tags\":[{\"name\":\"plain\"},{\"name\":\"System\"}]}"
+  }
+ ]
+}

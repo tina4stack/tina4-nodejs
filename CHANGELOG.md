@@ -8,6 +8,15 @@ https://tina4.com/nodejs/36-releases
 
 ## Unreleased
 
+### Added: shapes (ADR-0124, feature 143)
+
+- **A shape declares what outside data should look like, and reading against it gives back clean data or every problem at once.** `class OrderIn extends Shape` takes `static fields` in the ORM's own form (`{ type: "integer", required: true, min: 1 }`, plus `choices`), with `new ShapeField(AddressIn)` for a nested shape and `new ListField(LineIn)` for a list, from `tina4-nodejs/shapes`. `OrderIn.read(data)` returns an `OrderIn` whose values are their declared types, or throws `ShapeError` whose `problems` lists each `{field, message}`, with paths such as `lines[0].quantity`. A field the shape doesn't name is dropped; a shape with `static refuseUnknown = true` reports it instead. Type hints are never read.
+- **A route takes a shape with `.accepts(OrderIn)`,** the raw definition's `accepts`, or `export const accepts = OrderIn` in a route file. The body will be read after the auth gate and the route's middleware. If it doesn't fit, the answer is the `VALIDATION_FAILED` 400 envelope with every problem under `errors`, and the handler isn't called. If it fits, the clean data is `request.data` and `request.body` still holds what was sent. Anything but a Shape class, or a shape with a field it can't read (a `json` or `point` field), throws when the route is registered.
+- Swagger shows a route's shape as its request body, with nested shapes as their own components.
+- What counts as a whole number, a number, a yes/no, a date and text comes from one table, the same in all four frameworks (`shapes_contract.json`). Lengths count characters, not UTF-16 units. Data nested more than 32 levels deep is refused before any field is read.
+- Form posts read the way a form sends them: a ticked checkbox's `"on"` is yes, and a whole-number, number or date field sent as `""` counts as left out, taking its default or null, or "is required" when it's required. `Validator.integer` still refuses `""`.
+- The shapes module is its own bundle, outside the core barrel, so an app that declares no shape loads nothing new. It answers exactly as it did on 3.13.173, compared against a recording made there.
+
 ### Security
 
 - **MySQL needs mysql2 3.26 or later.** mysql2 3.24.6 and earlier escaped a quote as `\'` whatever the server's SQL mode was (GHSA-f763-mv98-7rv9). On a server with `NO_BACKSLASH_ESCAPES` in its `sql_mode`, a value bound to an ordinary `?` could end the string and run as SQL. The adapter's peer range is now `^3.26.0`.
@@ -26,6 +35,7 @@ https://tina4.com/nodejs/36-releases
 
 ### Upgrading
 
+- **`Validator.integer` refuses more than it did.** A whole number is a JSON number with no fraction, or plain digits with an optional sign, from -9007199254740991 to 9007199254740991, the same table as shapes in all four frameworks (ADR-0124). Node accepted anything `Number()` reads as a whole number, so it now refuses hex and binary text (`"0x1A"`, `"0b101"`), exponents (`"1e3"`), `"1.0"`, a space round the digits, a list such as `[5]`, and whole numbers past that range. `1.5`, `true` and `"1_000"` stay refused. If a client sends one of these, have it send plain digits, or read the field as a number. An out-of-range value reads `<field> must be at most 9007199254740991` (or at least the negative).
 - Run `npm install mysql2@latest`. npm reports a conflict while an older mysql2 is pinned.
 - A MySQL server without TLS still works with `mysql_native_password`. A `caching_sha2_password` account on it is refused, unless the server has already cached that login, until the server has TLS. Python does the same.
 - Code that compared a boolean field to `1` or `0` (`lamp.lit === 1`) now gets `false` every time. Compare to `true` and `false`, or just test the value.

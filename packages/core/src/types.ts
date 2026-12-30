@@ -72,6 +72,11 @@ export interface Tina4Request extends IncomingMessage {
    */
   readonly url: string;
   body: unknown;
+  /**
+   * The clean data a route's shape read from the body (ADR-0124): every
+   * declared field converted to its kind. Null on a route without a shape.
+   */
+  data: any;
   readonly ip: string;
   /**
    * Raw socket peer address - NEVER honours X-Forwarded-For (which any
@@ -240,6 +245,26 @@ export interface RouteDefinition {
   requiredRoles?: string[][];
   /** RBAC permission guard groups (Feature 138) */
   requiredPerms?: string[][];
+  /**
+   * The shape this route reads its body against before the handler runs
+   * (ADR-0124). Bad data is answered 400 VALIDATION_FAILED and the handler
+   * isn't called; good data is `request.data`.
+   */
+  accepts?: RouteShape;
+}
+
+/**
+ * A shape class as the router and the server see it (ADR-0124). They know it
+ * by its brand, Symbol.for("tina4.shape"), so neither imports the shapes
+ * module and an app that declares no shape never loads it.
+ */
+export interface RouteShape {
+  readonly name: string;
+  readonly refuseUnknown?: boolean;
+  /** The clean data, or throws a ShapeError carrying `problems`. */
+  read(data: unknown): unknown;
+  /** The compiled fields; throws TypeError on a field a shape can't read. */
+  shapeFields(): unknown[];
 }
 
 export interface RouteMeta {
