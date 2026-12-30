@@ -149,24 +149,27 @@ async function rawRemainingTtl(key: string): Promise<number> {
 }
 
 /**
- * How far THIS host's clock is ahead of memcached's own clock, in seconds.
+ * How far memcached's own clock is from THIS host's, in seconds (server minus
+ * host), read from `stats` -> `STAT time` on our own socket.
  *
- * Past 30 days the protocol takes an ABSOLUTE unix time, which the handler can
- * only compute from the host clock; memcached then counts down against ITS
- * clock (STAT time). On Docker Desktop memcached's clock was measured ~120s
- * behind the host, so a correct conversion read back as "asked 2592001s,
- * 2592123s remain". The case that depends on the two clocks agreeing runs only
- * when they agree within MAX_CLOCK_DRIFT_S; otherwise it is reported as
- * [needs:memcached-clock-in-sync] with the measured drift.
+ * Past 30 days the protocol takes an ABSOLUTE unix time, and memcached judges
+ * it against ITS clock, which drifts from the wall clock (measured 3s behind on
+ * a CI runner, ~120s on Docker Desktop). The handler stamps the expiry from the
+ * server's clock, so the lifetime the server reports does not depend on this
+ * number; it is read only to name the skew when the assertion fails.
  */
 async function serverClockSkew(): Promise<number> {
   const reply = await rawCommand("stats\r\n", (buf) => buf.includes("END\r\n"));
   const match = /STAT time (\d+)/.exec(reply);
   if (!match) throw new Error(`no STAT time in the stats reply: ${JSON.stringify(reply.slice(0, 200))}`);
-  return Math.round(Date.now() / 1000) - parseInt(match[1], 10);
+  return parseInt(match[1], 10) - Math.floor(Date.now() / 1000);
 }
 
-const MAX_CLOCK_DRIFT_S = 2;
+/**
+ * The server reports the ttl, less at most the ticks between the write and the
+ * read-back. Any skew between the two clocks lies outside this.
+ */
+const LIFETIME_TOLERANCE_S = 2;
 
 const deepEqual = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
 const PAYLOAD = { seeded: true };
@@ -205,15 +208,11 @@ if (!(await reachable(HOST, PORT))) {
   // tell the two apart - but a clamp silently turns the 60-day session the
   // operator asked for into a 30-day one. Asking the SERVER for the remaining
   // ttl makes that visible: convert reports ~5184000, clamp reports 2592000.
-  const drift = await serverClockSkew();
-  if (Math.abs(drift) > MAX_CLOCK_DRIFT_S) {
-    console.log(
-      "  \x1b[33mSKIP\x1b[0m session_ttl_above_the_memcached_thirty_day_boundary_survives - "
-      + `[needs:memcached-clock-in-sync] memcached's clock is ${drift}s behind this host's `
-      + `(more than ${MAX_CLOCK_DRIFT_S}s); an absolute exptime cannot be judged against it`,
-    );
-    skipped++;
-  } else {
+  //
+  // The expiry is stamped on the SERVER's clock, so the reported lifetime is the
+  // ttl whatever the skew between the two clocks - this case never skips. A
+  // handler stamping from this host's clock would be off by the skew.
+  {
     let ok = true;
     const detail: string[] = [];
     for (const overTheBoundary of [MAX_RELATIVE_EXPTIME + 1, 5184000]) {
@@ -243,12 +242,15 @@ if (!(await reachable(HOST, PORT))) {
       }
 
       const remaining = await rawRemainingTtl(storedKey(sessionId));
-      if (Math.abs(remaining - overTheBoundary) >= 60) {
+      if (remaining > overTheBoundary || remaining < overTheBoundary - LIFETIME_TOLERANCE_S) {
+        const skew = await serverClockSkew();
         ok = false;
         detail.push(
           `asked for a ${overTheBoundary}s session; the server says ${remaining}s `
-          + "remain. A clamp to the 30-day ceiling silently shortens a lifetime the "
-          + "operator explicitly asked to be longer.",
+          + `remain (expected at most ${LIFETIME_TOLERANCE_S}s less). A clamp to the 30-day `
+          + "ceiling silently shortens a lifetime the operator explicitly asked to be "
+          + `longer; ${overTheBoundary - skew}s would mean the expiry was stamped from this `
+          + `host's clock, which is ${-skew}s off the server's.`,
         );
       }
     }

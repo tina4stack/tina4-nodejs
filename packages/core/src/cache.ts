@@ -1134,17 +1134,55 @@ class MemcachedBackend implements CacheBackend {
    */
   private static readonly MAX_RELATIVE_EXPTIME = 2592000;
 
-  private exptimeFor(ttl: number): number {
+  /**
+   * The exptime field for a ttl, given the SERVER's own "now" in unix seconds.
+   *
+   * An absolute exptime is judged against memcached's clock, not ours.
+   * memcached keeps its own time (its start time plus a monotonic tick), which
+   * falls behind the wall clock whenever its VM pauses or its monotonic clock
+   * runs slow: measured 3s behind on a CI runner, 5s within two minutes under
+   * WSL, and 118-124s behind on Docker Desktop. Stamping the expiry from THIS
+   * host's clock moved every long entry's death by the skew between the two -
+   * a server a day behind kept a 60-day entry for 61 days. Anchoring on the
+   * server's own now makes the lifetime exactly the ttl the caller asked for.
+   */
+  private exptimeFor(ttl: number, serverNow: number): number {
     if (ttl <= 0) return 0;
     if (ttl > MemcachedBackend.MAX_RELATIVE_EXPTIME) {
-      return Math.floor(Date.now() / 1000) + ttl;
+      return serverNow + ttl;
     }
     return ttl;
   }
 
+  /**
+   * Set once a server ANSWERS `stats` without a clock (a proxy that does not
+   * forward it). Asking again would cost a reply timeout on every long write,
+   * so from then on this host's clock is the anchor - the old behaviour.
+   */
+  private serverHasNoClock = false;
+
+  /**
+   * memcached's own "now": `stats` -> `STAT time <unix seconds>`.
+   *
+   * Read on every write that needs an absolute exptime, never cached: a
+   * server whose clock runs slow drifts away from any offset measured once.
+   * Writes at or below 30 days never pay for it. With no time in the reply,
+   * this host's clock is the best anchor left.
+   */
+  private async serverNow(): Promise<number> {
+    if (!this.serverHasNoClock) {
+      const reply = await this.client.command("stats\r\n", "END\r\n");
+      const match = /STAT time (\d+)/.exec(reply);
+      if (match) return parseInt(match[1], 10);
+      if (reply !== "") this.serverHasNoClock = true;
+    }
+    return Math.floor(Date.now() / 1000);
+  }
+
   async set(key: string, value: unknown, ttl: number): Promise<void> {
     const data = JSON.stringify(value);
-    const exptime = this.exptimeFor(ttl);
+    const serverNow = ttl > MemcachedBackend.MAX_RELATIVE_EXPTIME ? await this.serverNow() : 0;
+    const exptime = this.exptimeFor(ttl, serverNow);
     const mcKey = await this.mcKey(key);
     const payload = `set ${mcKey} 0 ${exptime} ${Buffer.byteLength(data)}\r\n${data}\r\n`;
     await this.client.command(payload, "\r\n");
