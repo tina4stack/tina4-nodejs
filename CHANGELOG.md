@@ -10,11 +10,19 @@ https://tina4.com/nodejs/36-releases
 
 ### Security
 
+- **MySQL needs mysql2 3.26 or later.** mysql2 3.24.6 and earlier escaped a quote as `\'` whatever the server's SQL mode was (GHSA-f763-mv98-7rv9). On a server with `NO_BACKSLASH_ESCAPES` in its `sql_mode`, a value bound to an ordinary `?` could end the string and run as SQL. The adapter's peer range is now `^3.26.0`.
+- **MySQL connects over TLS when the server offers it**, and in plaintext only when it doesn't, as Python does. The certificate isn't checked. mysql2 3.26 won't fetch the server's RSA key over plaintext, so a MySQL 8 `caching_sha2_password` login needs TLS; Tina4 never turns that fetch back on.
+- **The database session store on SQL Server encrypts its connection.** It opened its own connection with `encrypt: false`, so its login and the session rows crossed the network in clear text, even after the MSSQL adapter was fixed in 3.13.173. It now follows the adapter's rule: encrypted unless the URL says `?encrypt=false`, and `?trustServerCertificate=` is honoured.
 - **A GraphQL query gets only the fields its type declares.** Nothing checked a selected field against its type. An ORM record holds every column its row has, so a resolver returning `Model.findById(...)` handed over any column a client named, a password hash the type leaves out included, and a field asked for with no selection set was sent whole: `{ users }` on `db.fetch(...)` sent every column. A field the type does not declare is now refused with `Cannot query field "x" on type "T".`, and an object-typed field with no selection set is refused with `Field "x" of type "T" must have a selection of subfields.` Both are the GraphQL spec's rules, and both run before any resolver. A query that relied on either now gets an error instead of data: declare the field on the type. A type the schema does not declare is not checked.
 
 ### Fixed
 
 - A GraphQL resolver that returns `db.fetch(...)` gets the selected fields of each row, as a list. The result came back as one empty object.
+
+### Upgrading
+
+- Run `npm install mysql2@latest`. npm reports a conflict while an older mysql2 is pinned.
+- A MySQL server without TLS still works with `mysql_native_password`. A `caching_sha2_password` account on it is refused, unless the server has already cached that login, until the server has TLS. Python does the same.
 
 ## 3.13.173 - 2026-12-21
 
