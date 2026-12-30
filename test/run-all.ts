@@ -133,7 +133,9 @@ const VITEST_FILES = new Set(allTestFiles.filter(isVitestSuite));
 // RELOCATED files run in another CI job, the one that provisions what they need.
 // TINA4_RELOCATED_TESTS names them (comma-separated test/ file names): the main
 // `test` job sets it to graph.test.ts, because Neo4j, Memgraph and ArangoDB are
-// provisioned only in the `graph` job, where that file runs. With it unset (the
+// provisioned only in the `graph` job, where that file runs, plus the
+// Windows-only suites (WINDOWS_ONLY_TESTS in the workflow: cmd.exe, a real
+// CTRL_BREAK_EVENT), which run in the `windows` job. With it unset (the
 // lab, a local run) every file runs. A relocated file is listed in the summary,
 // never dropped silently, and a name that matches no test file fails the run,
 // so a typo cannot hide a suite.
