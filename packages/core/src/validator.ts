@@ -35,6 +35,49 @@ export interface ValidationError {
 
 const EMAIL_REGEX = /^[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}$/;
 
+// tina4: ADR-0124 - what counts as a whole number, the shapes conversion table's
+// first row (shapes_contract.json, SHP-16). It lives here, not in the shapes
+// module, so the core barrel that loads the Validator loads no new module; the
+// shapes converter imports it from here.
+
+/** The largest whole number JavaScript holds exactly. Past it no framework accepts one. */
+export const WHOLE_MAX = 9007199254740991;
+const WHOLE_TEXT = /^[+-]?[0-9]+$/;
+
+/** A converter's answer: the value, or the problem's words after the field name. */
+export type Converted<T> = readonly [true, T] | readonly [false, string];
+
+function wholeInRange(n: number): Converted<number> {
+  if (n > WHOLE_MAX) return [false, `must be at most ${WHOLE_MAX}`];
+  if (n < -WHOLE_MAX) return [false, `must be at least ${-WHOLE_MAX}`];
+  // -0 is 0: a whole number has no sign at zero.
+  return [true, n === 0 ? 0 : n];
+}
+
+/**
+ * Text of plain decimal digits. Number() can't hold "9007199254740993" exactly,
+ * but it rounds every digit string past 9007199254740991 to 2^53 or more (and a
+ * thousand digits to Infinity), never below, so the range check on the rounded
+ * value refuses exactly the strings past the limit, and every string within it
+ * converts exactly.
+ */
+function wholeText(text: string): Converted<number> {
+  if (!WHOLE_TEXT.test(text)) return [false, "must be an integer"];
+  return wholeInRange(Number(text));
+}
+
+/**
+ * A whole JSON number, or plain decimal digits with an optional sign, held to
+ * +/-9007199254740991. A JSON 1.0 or 1e3 reaches JavaScript as 1 or 1000, so a
+ * number is judged by its value; 1.5, true, "0x1A", "1_000", "1e3", " 12" and
+ * a list are refused.
+ */
+export function toWhole(value: unknown): Converted<number> {
+  if (typeof value === "string") return wholeText(value);
+  if (typeof value === "number" && Number.isInteger(value)) return wholeInRange(value);
+  return [false, "must be an integer"];
+}
+
 export class Validator {
   private data: Record<string, unknown>;
   private validationErrors: ValidationError[] = [];
@@ -86,13 +129,17 @@ export class Validator {
     return this;
   }
 
-  /** Check that a field is an integer (or can be parsed as one). */
+  /**
+   * Check that a field is a whole number, by the shapes conversion table
+   * (ADR-0124): a whole JSON number, or plain decimal digits with an optional
+   * sign, held to +/-9007199254740991. Hex, exponents, a space round the digits,
+   * "1.0" and a list are refused; before 3.13.175 Node accepted them.
+   */
   integer(field: string): this {
     const value = this.data[field];
     if (value === undefined || value === null) return this;
-    if (typeof value === "boolean" || !Number.isInteger(Number(value)) || String(value).trim() === "") {
-      this.validationErrors.push({ field, message: `${field} must be an integer` });
-    }
+    const [ok, problem] = toWhole(value);
+    if (!ok) this.validationErrors.push({ field, message: `${field} ${problem}` });
     return this;
   }
 

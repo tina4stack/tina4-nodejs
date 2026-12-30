@@ -23,6 +23,7 @@ https://tina4.com/nodejs/36-releases
 
 ### Upgrading
 
+- **`Validator.integer` refuses more than it did.** A whole number is a JSON number with no fraction, or plain digits with an optional sign, from -9007199254740991 to 9007199254740991, the same table as shapes in all four frameworks (ADR-0124). Node accepted anything `Number()` reads as a whole number, so it now refuses hex and binary text (`"0x1A"`, `"0b101"`), exponents (`"1e3"`), `"1.0"`, a space round the digits, a list such as `[5]`, and whole numbers past that range. `1.5`, `true` and `"1_000"` stay refused. If a client sends one of these, have it send plain digits, or read the field as a number. An out-of-range value reads `<field> must be at most 9007199254740991` (or at least the negative).
 - Run `npm install mysql2@latest`. npm reports a conflict while an older mysql2 is pinned.
 - A MySQL server without TLS still works with `mysql_native_password`. A `caching_sha2_password` account on it is refused, unless the server has already cached that login, until the server has TLS. Python does the same.
 
