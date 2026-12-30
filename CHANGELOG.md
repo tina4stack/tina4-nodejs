@@ -8,8 +8,14 @@ https://tina4.com/nodejs/36-releases
 
 ## Unreleased
 
+### Added
+
+- **`gql.registerRoute(path?)` serves the GraphQL engine over HTTP**, the same route tina4-php's `register()`, tina4-ruby's `register_route` and tina4-python's `register_route` serve. It registers a public `POST /graphql` (the path argument, else `TINA4_GRAPHQL_ENDPOINT`, else `/graphql`), takes `{"query", "variables"}` and answers with the `{data, errors}` envelope `execute()` returns. Resolvers get the request as `context.request`. The request's media type must be exactly `application/json` (any case, parameters allowed); anything else gets 415. With `TINA4_CSRF=true` the route is still behind the CSRF check. It returns the `RouteRef`, so `.secure()` requires a token.
+
 ### Security
 
+- **If you serve GraphQL from a route you wrote yourself, switch to `gql.registerRoute()`.** The route our docs and skills showed (a POST route opened with `.noAuth()` or `noAuth: true`) accepted a request sent in a way a browser allows from another site, so another site could run a mutation as your visitor. The built-in route accepts only `application/json`, which a browser cannot send to another site without asking it first, and it stays behind the CSRF check. The docs and the skills now use it. A client that posts GraphQL with any other content type must send `application/json`.
+- **`.secure()` after `.noAuth()` now requires a token.** `post(path, h).noAuth().secure()` left the route public: the `.secure()` was ignored. The last of the two now wins, as in tina4-python, so that route requires a token and `.secure().noAuth()` stays public.
 - **MySQL needs mysql2 3.26 or later.** mysql2 3.24.6 and earlier escaped a quote as `\'` whatever the server's SQL mode was (GHSA-f763-mv98-7rv9). On a server with `NO_BACKSLASH_ESCAPES` in its `sql_mode`, a value bound to an ordinary `?` could end the string and run as SQL. The adapter's peer range is now `^3.26.0`.
 - **MySQL connects over TLS when the server offers it**, and in plaintext only when it doesn't, as Python does. The certificate isn't checked. mysql2 3.26 won't fetch the server's RSA key over plaintext, so a MySQL 8 `caching_sha2_password` login needs TLS; Tina4 never turns that fetch back on.
 - **The database session store on SQL Server encrypts its connection.** It opened its own connection with `encrypt: false`, so its login and the session rows crossed the network in clear text, even after the MSSQL adapter was fixed in 3.13.173. It now follows the adapter's rule: encrypted unless the URL says `?encrypt=false`, and `?trustServerCertificate=` is honoured.
