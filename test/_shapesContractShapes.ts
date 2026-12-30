@@ -62,6 +62,10 @@ export class CharsIn extends Shape {
   static fields = { word: { type: "string", maxLength: 4 } };
 }
 
+export class PatternIn extends Shape {
+  static fields = { code: { type: "string", pattern: "AB|CD" } };
+}
+
 export class DeepIn extends Shape {
   static fields = { name: { type: "string" } };
 }
@@ -105,6 +109,6 @@ export class ValueText extends Shape {
 }
 
 export const SHAPES: Record<string, typeof Shape> = {
-  LineIn, AddressIn, OrderIn, StrictIn, RulesIn, CharsIn, DeepIn, FormIn, FormRequiredIn,
+  LineIn, AddressIn, OrderIn, StrictIn, RulesIn, CharsIn, PatternIn, DeepIn, FormIn, FormRequiredIn,
   ValueWhole, ValueNumber, ValueYesNo, ValueDate, ValueText,
 };

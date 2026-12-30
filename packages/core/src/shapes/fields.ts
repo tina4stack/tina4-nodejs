@@ -15,6 +15,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  * left unchecked.
  */
 import type { Shape } from "./index.js";
+import { wholeRegExp } from "../validator.js";
 
 /** What the router and the server look for, so neither has to import the shapes module. */
 export const SHAPE_BRAND = Symbol.for("tina4.shape");
@@ -153,7 +154,9 @@ function compileScalar(name: string, definition: ShapeFieldDefinition, where: st
   }
   return {
     name, kind: KIND_OF_TYPE[type as ShapeScalarType], required: scalar.required === true, default: scalar.default,
-    definition, regex: typeof scalar.pattern === "string" ? new RegExp(scalar.pattern) : undefined,
+    definition,
+    // The whole text must match the pattern, not a part of it (SHP-28).
+    regex: typeof scalar.pattern === "string" ? wholeRegExp(scalar.pattern) : undefined,
   };
 }
 

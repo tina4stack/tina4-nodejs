@@ -38,7 +38,7 @@ import { Validator } from "../packages/core/src/validator.ts";
 import { shapeRef } from "../packages/swagger/src/shapeSchema.ts";
 import { TSX_CLI, killProcessTree } from "./_portableSpawn.ts";
 import { freePort } from "./freePort.ts";
-import { SHAPES, OrderIn, StrictIn, RulesIn, CharsIn, DeepIn, FormIn, FormRequiredIn, LineIn, AddressIn, ValueWhole, ValueDate } from "./_shapesContractShapes.ts";
+import { SHAPES, OrderIn, StrictIn, RulesIn, CharsIn, PatternIn, DeepIn, FormIn, FormRequiredIn, LineIn, AddressIn, ValueWhole, ValueDate } from "./_shapesContractShapes.ts";
 
 const FIXTURE = JSON.parse(readFileSync(join(import.meta.dirname, "fixtures", "shapes_contract.json"), "utf8"));
 const CASES: Record<string, any> = Object.fromEntries(
@@ -341,6 +341,19 @@ await check("problem messages use the validator's existing words", () => {
     }
   }
   return true;
+});
+
+await check("a pattern matches the whole text not a part of it", () => {
+  const verdict = expectRows("SHP-28", PatternIn);
+  if (verdict !== true) return verdict;
+  const rows = CASES["SHP-28"].given.rows;
+  for (const row of rows) {
+    if (row.validator !== "regex(code, AB|CD)") return `unexpected validator ${row.validator}`;
+    const said = new Validator(row.data).regex("code", "AB|CD").errors().map((e) => e.message);
+    const want = (row.problems ?? []).map((p: ShapeProblem) => p.message);
+    if (json(said) !== json(want)) return `${json(row.data)}: the Validator said ${json(said)}`;
+  }
+  return rows.length === 6 ? true : `${rows.length} rows`;
 });
 
 // ── Declaring a shape ────────────────────────────────────────────────────
