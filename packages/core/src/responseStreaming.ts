@@ -236,30 +236,77 @@ function startHeartbeat(raw: ServerResponse, contentType: string): () => void {
   return () => clearInterval(timer);
 }
 
+/** What the race below resolves to once the client has gone. */
+const CLIENT_GONE = Symbol("client gone");
+
+/** Resolves to CLIENT_GONE once the response closes - at once if it already has. */
+async function clientClosed(raw: ServerResponse, signal: AbortSignal): Promise<typeof CLIENT_GONE> {
+  if (!gone(raw)) await once(raw, "close", { signal }).catch(ignore);
+  return CLIENT_GONE;
+}
+
+/**
+ * Pump every chunk: wait for the next one, write it, and on a full buffer wait
+ * for drain - each wait raced against the client leaving. True when the client
+ * left first, false when the source ran out.
+ */
+async function pumpChunks(raw: ServerResponse, iterator: AsyncIterator<string | Uint8Array>, closed: Promise<typeof CLIENT_GONE>, signal: AbortSignal): Promise<boolean> {
+  while (true) {
+    const next = iterator.next();
+    next.catch(ignore); // still pending when the client leaves first
+    const step = await Promise.race([next, closed]);
+    if (step === CLIENT_GONE || gone(raw)) return true;
+    if (step.done) return false;
+    if (!raw.write(step.value) && !gone(raw)) {
+      await Promise.race([once(raw, "drain", { signal }).catch(ignore), closed]);
+    }
+    if (gone(raw)) return true;
+  }
+}
+
 /**
  * Pump a stream source to a response whose head has gone out: a string as
  * UTF-8, bytes as they are (decoding bytes to text turned every non-UTF-8 byte
- * into U+FFFD, #228). When the client disconnects mid-stream the source is
- * closed and the pump stops; when write() reports a full buffer it waits for
- * drain instead of buffering ahead of a slow client; a source that raises is
- * logged and the stream ended cleanly, never crashing the worker.
+ * into U+FFFD, #228). When write() reports a full buffer it waits for drain
+ * instead of buffering ahead of a slow client; a source that raises is logged
+ * and the stream ended cleanly, never crashing the worker.
+ *
+ * The client can leave at any moment. Every wait - for the source's next
+ * chunk, for the socket to drain - is raced against the response closing, so
+ * a client that leaves ends the stream at once, the source is closed, and the
+ * leave is logged at DEBUG (tina4-python parity). Before, a source faster than
+ * the client waited for a drain that never came, and an idle source was
+ * pulled again after its client had gone.
  */
 export async function pumpStream(raw: ServerResponse, source: AsyncIterable<string | Uint8Array>, contentType: string): Promise<void> {
   const stopHeartbeat = startHeartbeat(raw, contentType);
+  const listening = new AbortController();
+  const closed = clientClosed(raw, listening.signal);
+  const iterator = source[Symbol.asyncIterator]();
+  let clientLeft = false;
   try {
-    for await (const chunk of source) {
-      if (gone(raw)) {
-        await closeSource(source);
-        break;
-      }
-      if (!raw.write(chunk) && !gone(raw)) await once(raw, "drain").catch(ignore);
-    }
+    clientLeft = await pumpChunks(raw, iterator, closed, listening.signal);
   } catch (err) {
     const { Log } = await import("./logger.js");
     Log.error(`SSE/stream source error: ${err instanceof Error ? err.message : String(err)}`);
     await closeSource(source);
   } finally {
+    listening.abort();
     stopHeartbeat();
+  }
+  if (clientLeft) {
+    // Let go of the source without waiting for it. A generator parked at a
+    // yield runs its finally now; one parked on its own await takes the return
+    // the moment that await settles (JavaScript cannot interrupt an await), so
+    // it is never pulled again.
+    try {
+      const done = typeof iterator.return === "function" ? iterator.return() : closeSource(source);
+      Promise.resolve(done).catch(ignore);
+    } catch {
+      /* cleanup is best-effort */
+    }
+    const { Log } = await import("./logger.js");
+    Log.debug("SSE/stream client disconnected");
   }
   if (!raw.writableEnded) raw.end();
 }

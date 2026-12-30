@@ -17,6 +17,8 @@ https://tina4.com/nodejs/36-releases
 ### Fixed
 
 - **A `boolean` field reads back as `true` or `false` on every engine.** SQLite, MySQL and Firebird store a boolean as an integer, and every ORM read (`findById`, `where`, `all`, `selectOne`, `toDict`, `toJson`) handed back `1` and `0`, so `lamp.lit === true` never held and JSON sent `0` where Python sends `false`. A NULL still reads as `null`, and an `integer` field is untouched. The constructor reads `1` as `true` too, as Python's does.
+- **A streamed (SSE) response lets go of a client that has left.** A source that produced faster than the client read was waiting for the socket to drain when the client went, and a closed socket never drains: the stream, its source and its heartbeat timer hung on for the life of the process. A source idle on its own wait was pulled again after its client had gone. Every wait in the stream is now raced against the response closing, so the stream ends at once and the source is closed. A source parked on its own `await` is closed the moment that await settles: JavaScript cannot interrupt an await.
+- A client leaving a stream is logged at DEBUG as `SSE/stream client disconnected`, the level and message tina4-python uses. A reset connection (ECONNRESET, WinError 10054) is the same leave. A source that raises is still an ERROR `SSE/stream source error`.
 
 ### Upgrading
 

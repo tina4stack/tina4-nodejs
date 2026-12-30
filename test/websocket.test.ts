@@ -10,8 +10,10 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
  * Unit tests for the WebSocket module (Phase 5).
  * Run with: npx tsx test/websocket.test.ts
  *
- * These are unit tests for the WebSocket utilities and server API.
- * No actual socket connections are made.
+ * Frame/handshake helpers are pure functions, tested directly. Everything that
+ * touches a connection (the client registry, rooms, room delivery, sendJson)
+ * runs over REAL sockets: a real server on 127.0.0.1 and real clients doing a
+ * real upgrade. No test doubles.
  */
 import { createServer } from "node:http";
 import { createConnection } from "node:net";
@@ -34,11 +36,12 @@ import {
   CLOSE_PROTOCOL_ERROR,
 } from "../packages/core/src/index.ts";
 import type {
-  WebSocketClient,
   WebSocketConnection,
   WebSocketRouteHandler,
 } from "../packages/core/src/index.ts";
 import { exitOnceDrained } from "../packages/core/src/server.ts";
+import { waitFor, startServer, connectClient, clientIdOnPath } from "./_wsClients.ts";
+import type { RecordingClient } from "./_wsClients.ts";
 
 let pass = 0;
 let fail = 0;
@@ -177,23 +180,25 @@ assert(
 const onResult = wss.on("open", () => {});
 assert("on() returns WebSocketServer (chaining)", onResult === wss);
 
-// Behavioural: getClients() is the live client registry. Inject a real client
-// record into the server's map (same internal path the rooms tests use), then
-// prove the map reflects it by id and size — the empty-map case is the
-// precondition, not an instanceof probe.
+// Behavioural: getClients() is the live client registry. Connect a REAL client
+// to a REAL server and prove the map reflects it by id, path and size, then
+// close it and prove the close path takes it out again.
 {
-  const before = wss.getClients().size;
-  (wss as unknown as Record<string, unknown>)["clients"] = new Map();
-  const injected = { id: "c1", socket: {}, ip: "127.0.0.1", connectedAt: Date.now(), closed: false, path: "/" } as unknown as WebSocketClient;
-  ((wss as unknown as Record<string, unknown>)["clients"] as Map<string, WebSocketClient>).set("c1", injected);
-  const clients = wss.getClients();
+  const { server, port } = await startServer();
+  const before = server.getClients().size;
+  const probe = await connectClient(port, "/api-probe");
+  await waitFor(() => server.getClients().size === 1);
+  const id = clientIdOnPath(server, "/api-probe");
+  const clients = server.getClients();
   assert(
-    "getClients reflects injected client by id + size",
-    clients.get("c1")?.id === "c1" && clients.size === 1 && before === 0,
+    "getClients reflects a connected client by id + size",
+    id !== undefined && clients.get(id)?.id === id && clients.get(id)?.path === "/api-probe" &&
+      clients.size === 1 && before === 0,
   );
-  // Restore an empty registry so later assertions about a fresh server hold.
-  (wss as unknown as Record<string, unknown>)["clients"] = new Map();
-  assert("getClients is empty again after reset", wss.getClients().size === 0);
+  probe.socket.close();
+  assert("getClients is empty again after the client closes",
+    (await waitFor(() => server.getClients().size === 0)) && probe.closed);
+  server.stop();
 }
 
 // --- Close Frame ---
@@ -369,187 +374,235 @@ assert("truncated 64-bit frame returns null", parsedTrunc64 === null);
 // --- WebSocket Rooms ---
 console.log("\n--- WebSocket Rooms ---");
 
-// Mock socket that records written data
-class MockSocket {
-  written: Buffer[] = [];
-  closed = false;
-  remoteAddress = "127.0.0.1";
-  write(data: Buffer): boolean { this.written.push(data); return true; }
-  end(): void { this.closed = true; }
-  on(): void {}
+// Every case below that needs a member stands up a REAL WebSocketServer on an
+// ephemeral port and connects REAL clients over 127.0.0.1 (a real upgrade, a
+// real client id from the server). Room calls are made against those ids and
+// delivery is read from what each client actually received.
+
+/** A real server with one real client per path; `done()` closes all of it. */
+async function liveServer(paths: string[]): Promise<{
+  server: WebSocketServer;
+  clients: RecordingClient[];
+  ids: string[];
+  done: () => Promise<void>;
+}> {
+  const { server, port } = await startServer();
+  const clients: RecordingClient[] = [];
+  for (const path of paths) clients.push(await connectClient(port, path));
+  await waitFor(() => server.getClients().size === paths.length);
+  const ids = paths.map((path) => clientIdOnPath(server, path)!);
+  const done = async () => {
+    for (const client of clients) client.socket.close();
+    await waitFor(() => clients.every((c) => c.closed));
+    server.stop();
+  };
+  return { server, clients, ids, done };
 }
 
-function makeTestServer(): WebSocketServer {
-  return new WebSocketServer({ port: 0 });
+/**
+ * Push a sentinel to `client` through the server and wait for it. TCP keeps
+ * order, so anything the server sent before the sentinel has arrived by then:
+ * this is how "nothing was sent" is proven without a fixed sleep.
+ */
+async function drained(server: WebSocketServer, id: string, client: RecordingClient): Promise<boolean> {
+  const marker = `sentinel-${randomBytes(4).toString("hex")}`;
+  server.sendTo(id, marker);
+  const arrived = await waitFor(() => client.received.includes(marker));
+  client.received.splice(client.received.indexOf(marker), 1);
+  return arrived;
 }
 
-function injectClient(server: WebSocketServer, id: string, path = "/"): MockSocket {
-  const socket = new MockSocket();
-  (server as unknown as Record<string, unknown>)["clients"].set(id, {
-    id, socket, ip: "127.0.0.1", connectedAt: Date.now(), closed: false, path,
-  } as WebSocketClient);
-  return socket;
-}
+const count = (client: RecordingClient, message: string): number =>
+  client.received.filter((m) => m === message).length;
 
 // getRoomConnections returns empty array for unknown room
 {
-  const s = makeTestServer();
+  const s = new WebSocketServer({ port: 0 });
   const conns = s.getRoomConnections("chat");
   assert("getRoomConnections returns [] for unknown room", Array.isArray(conns) && conns.length === 0);
 }
 
 // roomCount returns 0 for unknown room
 {
-  const s = makeTestServer();
+  const s = new WebSocketServer({ port: 0 });
   assert("roomCount returns 0 for unknown room", s.roomCount("chat") === 0);
 }
 
 // joinRoom adds client to room
 {
-  const s = makeTestServer();
-  injectClient(s, "c1");
-  s.joinRoom("c1", "chat");
-  assert("joinRoom: client appears in room", s.getRoomConnections("chat").includes("c1"));
+  const live = await liveServer(["/c1"]);
+  live.server.joinRoom(live.ids[0], "chat");
+  assert("joinRoom: client appears in room", live.server.getRoomConnections("chat").includes(live.ids[0]));
+  await live.done();
 }
 
 // roomCount reflects membership
 {
-  const s = makeTestServer();
-  injectClient(s, "c1");
-  injectClient(s, "c2");
-  s.joinRoom("c1", "chat");
-  s.joinRoom("c2", "chat");
-  assert("roomCount is 2 after two joins", s.roomCount("chat") === 2);
+  const live = await liveServer(["/c1", "/c2"]);
+  live.server.joinRoom(live.ids[0], "chat");
+  live.server.joinRoom(live.ids[1], "chat");
+  assert("roomCount is 2 after two joins", live.server.roomCount("chat") === 2);
+  await live.done();
 }
 
 // joinRoom is idempotent
 {
-  const s = makeTestServer();
-  injectClient(s, "c1");
-  s.joinRoom("c1", "chat");
-  s.joinRoom("c1", "chat");
-  assert("joinRoom idempotent: roomCount stays 1", s.roomCount("chat") === 1);
+  const live = await liveServer(["/c1"]);
+  live.server.joinRoom(live.ids[0], "chat");
+  live.server.joinRoom(live.ids[0], "chat");
+  assert("joinRoom idempotent: roomCount stays 1", live.server.roomCount("chat") === 1);
+  await live.done();
 }
 
 // leaveRoom removes client from room
 {
-  const s = makeTestServer();
-  injectClient(s, "c1");
-  s.joinRoom("c1", "chat");
-  s.leaveRoom("c1", "chat");
-  assert("leaveRoom: client removed from room", !s.getRoomConnections("chat").includes("c1"));
+  const live = await liveServer(["/c1"]);
+  live.server.joinRoom(live.ids[0], "chat");
+  live.server.leaveRoom(live.ids[0], "chat");
+  assert("leaveRoom: client removed from room", !live.server.getRoomConnections("chat").includes(live.ids[0]));
+  await live.done();
 }
 
 // leaveRoom on non-member is no-op
 {
-  const s = makeTestServer();
+  const s = new WebSocketServer({ port: 0 });
   s.leaveRoom("nobody", "chat");
   assert("leaveRoom on non-member: no error", s.roomCount("chat") === 0);
 }
 
 // getClientRooms returns room names for a client
 {
-  const s = makeTestServer();
-  injectClient(s, "c1");
-  s.joinRoom("c1", "chat");
-  s.joinRoom("c1", "sports");
-  const rooms = s.getClientRooms("c1");
+  const live = await liveServer(["/c1"]);
+  live.server.joinRoom(live.ids[0], "chat");
+  live.server.joinRoom(live.ids[0], "sports");
+  const rooms = live.server.getClientRooms(live.ids[0]);
   assert("getClientRooms returns both rooms",
     rooms.includes("chat") && rooms.includes("sports") && rooms.length === 2);
+  await live.done();
 }
 
 // getClientRooms returns [] for unknown client
 {
-  const s = makeTestServer();
+  const s = new WebSocketServer({ port: 0 });
   assert("getClientRooms returns [] for unknown client",
     Array.isArray(s.getClientRooms("ghost")) && s.getClientRooms("ghost").length === 0);
 }
 
 // client can be in multiple rooms
 {
-  const s = makeTestServer();
-  injectClient(s, "c1");
-  s.joinRoom("c1", "room-a");
-  s.joinRoom("c1", "room-b");
-  s.joinRoom("c1", "room-c");
-  assert("client can join 3 rooms", s.getClientRooms("c1").length === 3);
+  const live = await liveServer(["/c1"]);
+  live.server.joinRoom(live.ids[0], "room-a");
+  live.server.joinRoom(live.ids[0], "room-b");
+  live.server.joinRoom(live.ids[0], "room-c");
+  assert("client can join 3 rooms", live.server.getClientRooms(live.ids[0]).length === 3);
+  await live.done();
 }
 
 // multiple clients in same room
 {
-  const s = makeTestServer();
-  injectClient(s, "c1");
-  injectClient(s, "c2");
-  injectClient(s, "c3");
-  s.joinRoom("c1", "lobby");
-  s.joinRoom("c2", "lobby");
-  s.joinRoom("c3", "lobby");
-  const conns = s.getRoomConnections("lobby");
-  assert("3 clients in same room",
-    conns.includes("c1") && conns.includes("c2") && conns.includes("c3"));
+  const live = await liveServer(["/c1", "/c2", "/c3"]);
+  for (const id of live.ids) live.server.joinRoom(id, "lobby");
+  const conns = live.server.getRoomConnections("lobby");
+  assert("3 clients in same room", live.ids.every((id) => conns.includes(id)) && conns.length === 3);
+  await live.done();
 }
 
 // room is empty after last member leaves
 {
-  const s = makeTestServer();
-  injectClient(s, "c1");
-  s.joinRoom("c1", "quiet");
-  s.leaveRoom("c1", "quiet");
-  assert("room is empty after last member leaves", s.roomCount("quiet") === 0);
+  const live = await liveServer(["/c1"]);
+  live.server.joinRoom(live.ids[0], "quiet");
+  live.server.leaveRoom(live.ids[0], "quiet");
+  assert("room is empty after last member leaves", live.server.roomCount("quiet") === 0);
+  await live.done();
 }
 
 // broadcastToRoom sends to all room members
 {
-  const s = makeTestServer();
-  const sock1 = injectClient(s, "c1");
-  const sock2 = injectClient(s, "c2");
-  injectClient(s, "c3");  // not in room
-  s.joinRoom("c1", "vip");
-  s.joinRoom("c2", "vip");
-  s.broadcastToRoom("vip", "hello");
+  const live = await liveServer(["/c1", "/c2", "/c3"]);
+  const [c1, c2, c3] = live.clients;
+  live.server.joinRoom(live.ids[0], "vip");
+  live.server.joinRoom(live.ids[1], "vip");
+  live.server.broadcastToRoom("vip", "hello");
+  await waitFor(() => c1.received.includes("hello") && c2.received.includes("hello"));
   assert("broadcastToRoom sends to room members",
-    sock1.written.length === 1 && sock2.written.length === 1);
+    (await drained(live.server, live.ids[0], c1)) && (await drained(live.server, live.ids[1], c2)) &&
+      count(c1, "hello") === 1 && count(c2, "hello") === 1,
+    JSON.stringify([c1.received, c2.received]));
+  assert("broadcastToRoom skips the connected non-member",
+    (await drained(live.server, live.ids[2], c3)) && c3.received.length === 0, JSON.stringify(c3.received));
+  await live.done();
 }
 
 // broadcastToRoom does not send to non-members
 {
-  const s = makeTestServer();
-  injectClient(s, "c1");
-  const sock2 = injectClient(s, "c2");
-  s.joinRoom("c1", "vip");
+  const live = await liveServer(["/c1", "/c2"]);
+  const [c1, c2] = live.clients;
+  live.server.joinRoom(live.ids[0], "vip");
   // c2 not in room
-  s.broadcastToRoom("vip", "hello");
-  assert("broadcastToRoom does not send to non-members", sock2.written.length === 0);
+  live.server.broadcastToRoom("vip", "hello");
+  await waitFor(() => c1.received.includes("hello"));
+  assert("broadcastToRoom does not send to non-members",
+    (await drained(live.server, live.ids[1], c2)) && c2.received.length === 0, JSON.stringify(c2.received));
+  await live.done();
 }
 
 // broadcastToRoom with exclude list
 {
-  const s = makeTestServer();
-  const sock1 = injectClient(s, "c1");
-  const sock2 = injectClient(s, "c2");
-  s.joinRoom("c1", "room");
-  s.joinRoom("c2", "room");
-  s.broadcastToRoom("room", "msg", ["c1"]);
+  const live = await liveServer(["/c1", "/c2"]);
+  const [c1, c2] = live.clients;
+  live.server.joinRoom(live.ids[0], "room");
+  live.server.joinRoom(live.ids[1], "room");
+  live.server.broadcastToRoom("room", "msg", [live.ids[0]]);
+  await waitFor(() => c2.received.includes("msg"));
   assert("broadcastToRoom excludes specified client",
-    sock1.written.length === 0 && sock2.written.length === 1);
+    (await drained(live.server, live.ids[0], c1)) && count(c1, "msg") === 0 && count(c2, "msg") === 1,
+    JSON.stringify([c1.received, c2.received]));
+  await live.done();
 }
 
 // broadcastToRoom to empty room is no-op
 {
-  const s = makeTestServer();
-  s.broadcastToRoom("ghost-room", "hello");
-  assert("broadcastToRoom on empty room is no-op", true);
+  const live = await liveServer(["/c1"]);
+  const [c1] = live.clients;
+  let threw = false;
+  try {
+    live.server.broadcastToRoom("ghost-room", "hello");
+  } catch {
+    threw = true;
+  }
+  assert("broadcastToRoom on empty room is no-op",
+    !threw && (await drained(live.server, live.ids[0], c1)) && c1.received.length === 0, JSON.stringify(c1.received));
+  await live.done();
 }
 
 // rooms are cleaned up when client leaves all rooms
 {
-  const s = makeTestServer();
-  injectClient(s, "c1");
-  s.joinRoom("c1", "a");
-  s.joinRoom("c1", "b");
-  s.leaveRoom("c1", "a");
-  s.leaveRoom("c1", "b");
-  assert("client has no rooms after leaving all", s.getClientRooms("c1").length === 0);
+  const live = await liveServer(["/c1"]);
+  live.server.joinRoom(live.ids[0], "a");
+  live.server.joinRoom(live.ids[0], "b");
+  live.server.leaveRoom(live.ids[0], "a");
+  live.server.leaveRoom(live.ids[0], "b");
+  assert("client has no rooms after leaving all", live.server.getClientRooms(live.ids[0]).length === 0);
+  await live.done();
+}
+
+// a client that closes its connection leaves every room it was in
+{
+  const live = await liveServer(["/c1", "/c2"]);
+  const [c1, c2] = live.clients;
+  live.server.joinRoom(live.ids[0], "a");
+  live.server.joinRoom(live.ids[0], "b");
+  live.server.joinRoom(live.ids[1], "a");
+  c1.socket.close();
+  await waitFor(() => c1.closed && live.server.getClients().size === 1);
+  assert("closing a connection removes it from every room",
+    !live.server.getRoomConnections("a").includes(live.ids[0]) && live.server.roomCount("b") === 0 &&
+      live.server.getClientRooms(live.ids[0]).length === 0,
+    JSON.stringify({ a: live.server.getRoomConnections("a"), b: live.server.getRoomConnections("b") }));
+  live.server.broadcastToRoom("a", "after-close");
+  assert("NEGATIVE: the member that stayed still gets room traffic",
+    (await waitFor(() => c2.received.includes("after-close"))) && live.server.getRoomConnections("a").includes(live.ids[1]));
+  await live.done();
 }
 
 // --- WebSocketConnection.sendJson over a LIVE connection (real send path) ---
