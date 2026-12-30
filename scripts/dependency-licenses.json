@@ -1778,16 +1778,7 @@
     {
       "ecosystem": "npm",
       "name": "mysql2",
-      "version": "3.24.6",
-      "platform": "",
-      "lock_license": "MIT",
-      "upstream_declaration": "MIT",
-      "evidence": "package-lock.json"
-    },
-    {
-      "ecosystem": "npm",
-      "name": "named-placeholders",
-      "version": "1.1.6",
+      "version": "3.27.0",
       "platform": "",
       "lock_license": "MIT",
       "upstream_declaration": "MIT",
@@ -2228,7 +2219,7 @@
     {
       "ecosystem": "npm",
       "name": "sql-escaper",
-      "version": "1.5.2",
+      "version": "1.10.6",
       "platform": "",
       "lock_license": "MIT",
       "upstream_declaration": "MIT",
